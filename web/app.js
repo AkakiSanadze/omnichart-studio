@@ -1082,17 +1082,55 @@
 
     applyAppTheme(state.currentTheme);
 
+    function positionThemeMenu() {
+      const rect = btnSwitcher.getBoundingClientRect();
+      menuSwitcher.style.top = `${rect.bottom + 4}px`;
+      const rightSpace = window.innerWidth - rect.right;
+      if (rightSpace >= 0 && rect.right >= 280) {
+        menuSwitcher.style.right = `${Math.max(8, rightSpace)}px`;
+        menuSwitcher.style.left = 'auto';
+      } else {
+        menuSwitcher.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 290))}px`;
+        menuSwitcher.style.right = 'auto';
+      }
+    }
+
     btnSwitcher.addEventListener('click', (e) => {
       e.stopPropagation();
-      menuSwitcher.classList.toggle('hidden');
+      const isHidden = menuSwitcher.classList.contains('hidden');
+      const menuChartType = document.getElementById('menu-chart-type');
+      if (menuChartType) menuChartType.classList.add('hidden');
+
+      if (isHidden) {
+        positionThemeMenu();
+        menuSwitcher.classList.remove('hidden');
+      } else {
+        menuSwitcher.classList.add('hidden');
+      }
     });
 
     window.addEventListener('click', () => {
       menuSwitcher.classList.add('hidden');
     });
 
+    window.addEventListener('resize', () => {
+      if (!menuSwitcher.classList.contains('hidden')) {
+        positionThemeMenu();
+      }
+    });
+
+    const headerControls = document.querySelector('.header-controls');
+    if (headerControls) {
+      headerControls.addEventListener('scroll', () => {
+        if (!menuSwitcher.classList.contains('hidden')) {
+          positionThemeMenu();
+        }
+      }, { passive: true });
+    }
+
     menuSwitcher.querySelectorAll('.theme-option').forEach(opt => {
-      opt.addEventListener('click', () => {
+      opt.addEventListener('click', (e) => {
+        e.stopPropagation();
         const themeKey = opt.dataset.theme;
         if (themeKey) {
           applyAppTheme(themeKey);
@@ -1461,17 +1499,50 @@
     // Chart Type dropdown
     const btnChartType = document.getElementById('btn-chart-type');
     const menuChartType = document.getElementById('menu-chart-type');
+
+    function positionChartTypeMenu() {
+      const rect = btnChartType.getBoundingClientRect();
+      menuChartType.style.top = `${rect.bottom + 4}px`;
+      menuChartType.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 160))}px`;
+      menuChartType.style.right = 'auto';
+    }
+
     btnChartType.addEventListener('click', (e) => {
       e.stopPropagation();
-      menuChartType.classList.toggle('hidden');
+      const isHidden = menuChartType.classList.contains('hidden');
+      const menuTheme = document.getElementById('menu-theme-switcher');
+      if (menuTheme) menuTheme.classList.add('hidden');
+
+      if (isHidden) {
+        positionChartTypeMenu();
+        menuChartType.classList.remove('hidden');
+      } else {
+        menuChartType.classList.add('hidden');
+      }
     });
 
     window.addEventListener('click', () => {
       menuChartType.classList.add('hidden');
     });
 
+    window.addEventListener('resize', () => {
+      if (!menuChartType.classList.contains('hidden')) {
+        positionChartTypeMenu();
+      }
+    });
+
+    const headerControls = document.querySelector('.header-controls');
+    if (headerControls) {
+      headerControls.addEventListener('scroll', () => {
+        if (!menuChartType.classList.contains('hidden')) {
+          positionChartTypeMenu();
+        }
+      }, { passive: true });
+    }
+
     menuChartType.querySelectorAll('button').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
         const type = btn.dataset.type;
         const activePane = state.panes[state.activeSlotIndex];
         if (activePane) {
