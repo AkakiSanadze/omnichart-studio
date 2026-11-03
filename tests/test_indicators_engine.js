@@ -222,4 +222,116 @@ console.log('Testing OmniChart Indicators Engine...');
   console.log(`✔ Backtester intra-trade mark-to-market drawdown tracking passed: DD = $${bt.maxDrawdown} (${bt.maxDrawdownPct}%)`);
 }
 
-console.log('\nAll 8 Indicator, Math & Security test suites passed successfully! 🎉');
+// 9. Test All 9 Custom Pine Indicators
+{
+  // Generate 120 bars of realistic price data across multi-year period
+  const testCandles = [];
+  const baseTime = 1589155200; // 2020-05-11 (3rd Halving)
+  let p = 9000;
+  for (let i = 0; i < 150; i++) {
+    const t = baseTime + i * 86400 * 7; // Weekly bars
+    const changePct = ((i % 7) - 3) * 0.02;
+    p = Math.max(100, p * (1 + changePct));
+    const h = p * 1.04;
+    const l = p * 0.96;
+    const o = (p + l) / 2;
+    testCandles.push({
+      time: t,
+      open: o,
+      high: h,
+      low: l,
+      close: p,
+      volume: 10000 + (i % 10) * 1000
+    });
+  }
+
+  // (1) Adaptive EFV Indicator
+  const efv = IndicatorsEngine.calculateAdaptiveEFV(testCandles, { length: 21 });
+  assert(efv.success, 'EFV should compute successfully');
+  assert.strictEqual(efv.plots.length, 4, 'EFV should have 4 plots (Composite, Energy, Freq, Vib)');
+  assert.strictEqual(efv.hlines.length, 2, 'EFV should have 2 hlines (70, 30)');
+  assert(efv.plots[0].series.some(v => v !== null && v > 0), 'EFV composite must have positive values');
+  console.log('✔ Custom Indicator 1: Adaptive EFV Indicator passed');
+
+  // (2) Fractal Harmonic Indicator
+  const fh = IndicatorsEngine.calculateFractalHarmonic(testCandles, { fastLength: 5, slowLength: 20 });
+  assert(fh.success, 'Fractal Harmonic should compute successfully');
+  assert.strictEqual(fh.plots.length, 1, 'Fractal Harmonic should have 1 oscillator plot');
+  assert(fh.plots[0].series.some(v => v !== null && !isNaN(v)), 'Oscillator must have valid numeric values');
+  console.log('✔ Custom Indicator 2: Fractal Harmonic Indicator passed');
+
+  // (3) Boiling Point Indicator
+  const bp = IndicatorsEngine.calculateBoilingPoint(testCandles, { minAccumulationDays: 240 });
+  assert(bp.success, 'Boiling Point should compute successfully');
+  assert.strictEqual(bp.plots.length, 3, 'Boiling Point should have 3 plots (BP, Lower, Upper)');
+  assert.strictEqual(bp.hlines.length, 3, 'Boiling Point should have 3 hlines (80, 60, 40)');
+  assert(bp.fills.length >= 3, 'Boiling Point should have 3 zone fills');
+  assert(bp.plots[0].series.every(v => v === null || (v >= 0 && v <= 100)), 'Boiling Point values must be in 0-100 range');
+  console.log('✔ Custom Indicator 3: Enhanced Bitcoin Boiling Point passed');
+
+  // (4) BTC Confluence Indicator
+  const conf = IndicatorsEngine.calculateBtcConfluence(testCandles);
+  assert(conf.success, 'BTC Confluence should compute successfully');
+  assert.strictEqual(conf.plots.length, 1, 'BTC Confluence should have 1 combined plot');
+  assert.strictEqual(conf.hlines.length, 2, 'BTC Confluence should have 2 hlines (80, 20)');
+  assert(conf.plots[0].series.some(v => v !== null && v > 0), 'Confluence must have valid numeric values');
+  console.log('✔ Custom Indicator 4: BTC Confluence Indicator passed');
+
+  // (5) BTC Confluence with Pi Cycle 2
+  const confPi = IndicatorsEngine.calculateBtcConfluencePi(testCandles, { useWeeklyData: true });
+  assert(confPi.success, 'BTC Confluence with Pi Cycle should compute successfully');
+  assert.strictEqual(confPi.plots.length, 3, 'BTC Confluence Pi should have 3 plots (Combined, Pi Line, Position Size)');
+  assert(confPi.shapes.length >= 2, 'BTC Confluence Pi should have signal shapes');
+  console.log('✔ Custom Indicator 5: BTC Confluence with Pi Cycle 2 passed');
+
+  // (6) Global Liquidity Index
+  const liq = IndicatorsEngine.calculateGlobalLiquidity(testCandles);
+  assert(liq.success, 'Global Liquidity should compute successfully');
+  assert.strictEqual(liq.plots.length, 2, 'Global Liquidity should have 2 plots (Liquidity, Oscillator)');
+  assert(liq.plots[1].series.some(v => v !== null && v >= 0 && v <= 100), 'Oscillator values must be within 0-100 range');
+  console.log('✔ Custom Indicator 6: Global Liquidity Index for Crypto passed');
+
+  // (7) Global M2 Money Supply
+  const m2 = IndicatorsEngine.calculateGlobalM2(testCandles);
+  assert(m2.success, 'Global M2 should compute successfully');
+  assert.strictEqual(m2.plots.length, 2, 'Global M2 should have 2 plots (Global M2, 10 SMA)');
+  assert(m2.plots[0].series.some(v => v !== null && v > 50), 'Global M2 should be positive in trillions');
+  console.log('✔ Custom Indicator 7: Global M2 Money Supply passed');
+
+  // (8) Undervalued-Overvalued Indicator (UV-OV)
+  const uvov = IndicatorsEngine.calculateUVOV(testCandles, { length: 20, overBought: 70, overSold: 30 });
+  assert(uvov.success, 'UV-OV should compute successfully');
+  assert.strictEqual(uvov.plots.length, 1, 'UV-OV should have 1 plot');
+  assert.strictEqual(uvov.hlines.length, 3, 'UV-OV should have 3 hlines');
+  console.log('✔ Custom Indicator 8: Undervalued-Overvalued Indicator passed');
+
+  // (9) Bitcoin Halving Cycle Profit
+  const halving = IndicatorsEngine.calculateHalvingProfit(testCandles);
+  assert(halving.success, 'Bitcoin Halving Profit should compute successfully');
+  assert.strictEqual(halving.overlay, true, 'Bitcoin Halving Profit must be an overlay indicator');
+  assert(halving.lines.length >= 1, 'Halving should have milestone vertical lines');
+  assert(halving.labels.length >= 1, 'Halving should have milestone labels');
+  assert(halving.bands.length >= 1, 'Halving should have profit bands');
+  console.log('✔ Custom Indicator 9: Bitcoin Halving Cycle Profit passed');
+
+  // (10) Test running user Pine Script source directly through runCustomScript
+  const pineScripts = [
+    '//@version=5\nindicator("Adaptive EFV Indicator", shorttitle="AdaptEFV", overlay=false)',
+    '//@version=5\nindicator("Advanced Multi-Timeframe Fractal Harmonic Indicator", overlay=false)',
+    '//@version=5\nindicator("Enhanced Bitcoin Boiling Point Indicator", overlay=false)',
+    '//@version=6\nindicator("BTC Confluence Indicator", overlay=false)',
+    '//@version=6\nindicator("BTC Confluence Indicator with Pi Cycle 2", overlay=false)',
+    '//@version=5\nindicator("Global Liquidity Index for Crypto", overlay=false)',
+    '//@version=6\nindicator("Global M2 Money Supply (USD) with 10 SMA", overlay=false)',
+    '//@version=5\nindicator("Undervalued-Overvalued Indicator", shorttitle="UV-OV")',
+    '//@version=5\nindicator(title="Bitcoin Halving Cycle Profit", overlay=true)'
+  ];
+
+  for (let idx = 0; idx < pineScripts.length; idx++) {
+    const res = IndicatorsEngine.runCustomScript(pineScripts[idx], testCandles);
+    assert(res.success, `Pine Script #${idx + 1} execution must succeed`);
+  }
+  console.log('✔ Direct Pine Script Execution for all 9 scripts passed');
+}
+
+console.log('\nAll Indicator, Math, Security & 9 Custom Indicators test suites passed successfully! 🎉');

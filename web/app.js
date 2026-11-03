@@ -296,6 +296,354 @@
         "plot(sig, { name: 'Signal EMA', color: '#f59e0b', width: 1.5 });\n"
       ),
       updatedAt: new Date().toISOString()
+    },
+    {
+      id: 4,
+      name: "Adaptive EFV Indicator (AdaptEFV)",
+      overlay: false,
+      enabled: false,
+      params: { length: 21, shortLength: 9, longLength: 50 },
+      code: (
+        "// 1. Adaptive EFV Indicator (Energy, Frequency, Vibration)\n" +
+        "const length = params.length || 21;\n" +
+        "const shortLen = params.shortLength || 9;\n" +
+        "const longLen = params.longLength || 50;\n\n" +
+        "const energy = ta.rsi(close, length);\n" +
+        "const freq = ta.change(close, length).map(v => Math.abs(v || 0));\n" +
+        "const normFreq = ta.stoch(freq, freq, freq, length);\n" +
+        "const vib = ta.stoch(close, high, low, length);\n\n" +
+        "const atrVals = ta.atr(length);\n" +
+        "const composite = new Array(candles.length).fill(null);\n" +
+        "for (let i = 0; i < candles.length; i++) {\n" +
+        "  const vol = ((atrVals[i] || 1) / (close[i] || 1)) * 100;\n" +
+        "  const wEnergy = Math.max(0.3, Math.min(0.7, 0.5 + (vol - 2) / 16));\n" +
+        "  const wFreq = (1 - wEnergy) / 2;\n" +
+        "  const wVib = wFreq;\n" +
+        "  composite[i] = wEnergy * (energy[i] || 50) + wFreq * (normFreq[i] || 50) + wVib * (vib[i] || 50);\n" +
+        "}\n\n" +
+        "const emaShort = ta.ema(close, shortLen);\n" +
+        "const emaLong = ta.ema(close, longLen);\n" +
+        "const trend = close.map((_, i) => emaShort[i] > emaLong[i] ? 1 : (emaShort[i] < emaLong[i] ? -1 : 0));\n\n" +
+        "const bullSignal = ta.crossover(composite, 30);\n" +
+        "const bearSignal = ta.crossunder(composite, 70);\n" +
+        "const strongBull = bullSignal.map((b, i) => b && trend[i] > 0);\n" +
+        "const strongBear = bearSignal.map((s, i) => s && trend[i] < 0);\n\n" +
+        "plot(composite, { name: 'Composite', color: '#2563eb', width: 2 });\n" +
+        "plot(energy, { name: 'Energy', color: '#ef4444', width: 1.2 });\n" +
+        "plot(normFreq, { name: 'Frequency', color: '#10b981', width: 1.2 });\n" +
+        "plot(vib, { name: 'Vibration', color: '#a855f7', width: 1.2 });\n\n" +
+        "hline(70, { color: '#64748b', dashed: true, label: 'Upper Level (70)' });\n" +
+        "hline(30, { color: '#64748b', dashed: true, label: 'Lower Level (30)' });\n\n" +
+        "plotshape(strongBull, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'STRONG BUY' });\n" +
+        "plotshape(strongBear, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'STRONG SELL' });\n"
+      ),
+      updatedAt: new Date().toISOString()
+    },
+    {
+      id: 5,
+      name: "Advanced Multi-Timeframe Fractal Harmonic Indicator",
+      overlay: false,
+      enabled: false,
+      params: { fastLength: 5, slowLength: 20, signalLength: 9 },
+      code: (
+        "// 2. Advanced Multi-Timeframe Fractal Harmonic Indicator\n" +
+        "const fastEma = ta.ema(close, params.fastLength || 5);\n" +
+        "const slowEma = ta.ema(close, params.slowLength || 20);\n" +
+        "const macd = fastEma.map((v, i) => (v !== null && slowEma[i] !== null) ? v - slowEma[i] : 0);\n" +
+        "const signal = ta.ema(macd, params.signalLength || 9);\n" +
+        "const rsiVal = ta.rsi(close, 14);\n" +
+        "const cciVal = ta.cci(candles, 20);\n" +
+        "const atrVal = ta.atr(14);\n\n" +
+        "function getFractalDimension(src, len) {\n" +
+        "  const res = new Array(src.length).fill(1.5);\n" +
+        "  for (let i = len - 1; i < src.length; i++) {\n" +
+        "    let hh = -Infinity, ll = Infinity;\n" +
+        "    for (let j = 0; j < len; j++) {\n" +
+        "      if (src[i - j] > hh) hh = src[i - j];\n" +
+        "      if (src[i - j] < ll) ll = src[i - j];\n" +
+        "    }\n" +
+        "    const hl2 = (hh + ll) / 2;\n" +
+        "    let sum = 0;\n" +
+        "    for (let j = 0; j < len; j++) sum += Math.abs(src[i - j] - hl2);\n" +
+        "    if (hh > ll && sum > 0) res[i] = 1 + (Math.log(sum / (hh - ll)) / Math.log(len));\n" +
+        "  }\n" +
+        "  return res;\n" +
+        "}\n\n" +
+        "const fdClose = getFractalDimension(close, 20);\n" +
+        "const fdHigh = getFractalDimension(high, 20);\n" +
+        "const fdLow = getFractalDimension(low, 20);\n\n" +
+        "const customOsc = new Array(candles.length).fill(0);\n" +
+        "const buySig = new Array(candles.length).fill(false);\n" +
+        "const sellSig = new Array(candles.length).fill(false);\n\n" +
+        "for (let i = 4; i < candles.length; i++) {\n" +
+        "  const m = macd[i] - (signal[i] || 0);\n" +
+        "  const a = atrVal[i] > 0 ? atrVal[i] : 1;\n" +
+        "  const r = rsiVal[i] !== null ? rsiVal[i] : 50;\n" +
+        "  const c = cciVal[i] !== null ? cciVal[i] : 0;\n" +
+        "  const osc = (m / a) + ((r - 50) / 10) + (c / 100) + (fdClose[i] - fdHigh[i]);\n" +
+        "  customOsc[i] = osc;\n" +
+        "  if (osc > 1 && r < 45 && c < -40 && fdClose[i] > fdHigh[i]) buySig[i] = true;\n" +
+        "  if (osc < -1 && r > 55 && c > 40 && fdClose[i] < fdLow[i]) sellSig[i] = true;\n" +
+        "}\n\n" +
+        "plot(customOsc, { name: 'Custom Oscillator', color: '#2563eb', width: 2 });\n" +
+        "hline(0, { color: '#64748b', dashed: true, label: 'Zero Line (0)' });\n" +
+        "plotshape(buySig, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'BUY' });\n" +
+        "plotshape(sellSig, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SELL' });\n"
+      ),
+      updatedAt: new Date().toISOString()
+    },
+    {
+      id: 6,
+      name: "Enhanced Bitcoin Boiling Point Indicator",
+      overlay: false,
+      enabled: false,
+      params: { minAccumulationDays: 240 },
+      code: (
+        "// 3. Enhanced Bitcoin Boiling Point Indicator\n" +
+        "const MIN_ACCUMULATION_DAYS = params.minAccumulationDays || 240;\n" +
+        "const ema14 = ta.ema(close, 14);\n" +
+        "const priceTrend = close.map((c, i) => ema14[i] ? ((c - ema14[i]) / ema14[i]) * 100 : 0);\n" +
+        "const volumeMom = ta.rsi(volume, 14);\n" +
+        "const volumeChange = volume.map((v, i) => (i >= 20 && volume[i - 20]) ? ((v - volume[i - 20]) / volume[i - 20]) * 100 : 0);\n\n" +
+        "let accumulationDays = 0;\n" +
+        "const boilingPoint = new Array(candles.length).fill(0);\n" +
+        "const btcDominance = 55.0;\n\n" +
+        "for (let i = 0; i < candles.length; i++) {\n" +
+        "  if (volumeMom[i] > 50 && priceTrend[i] > 0) {\n" +
+        "    accumulationDays = Math.min(accumulationDays + 1, MIN_ACCUMULATION_DAYS);\n" +
+        "  } else {\n" +
+        "    accumulationDays = Math.max(accumulationDays - 1, 0);\n" +
+        "  }\n" +
+        "  const accComp = (accumulationDays / MIN_ACCUMULATION_DAYS) * 30;\n" +
+        "  const volComp = (((volumeMom[i] || 50) / 100 + volumeChange[i] / 100) / 2) * 25;\n" +
+        "  const priceComp = ((priceTrend[i] + 100) / 200) * 25;\n" +
+        "  const marketComp = (btcDominance / 100) * 20;\n" +
+        "  boilingPoint[i] = Math.min(100, Math.max(0, accComp + volComp + priceComp + marketComp));\n" +
+        "}\n\n" +
+        "const smaBp = ta.sma(boilingPoint, 50);\n" +
+        "const stdDev = ta.stdev(boilingPoint, 50);\n" +
+        "const lowerBound = smaBp.map((v, i) => Math.max(20, (v || 50) - (stdDev[i] || 10)));\n" +
+        "const upperBound = smaBp.map((v, i) => Math.min(80, (v || 50) + (stdDev[i] || 10)));\n\n" +
+        "const buySignals = ta.crossover(boilingPoint, lowerBound).map((b, i) => b && priceTrend[i] > 0);\n" +
+        "const sellSignals = ta.crossunder(boilingPoint, upperBound).map((s, i) => s && priceTrend[i] < 0);\n\n" +
+        "plot(boilingPoint, { name: 'Boiling Point', color: '#2563eb', width: 2 });\n" +
+        "plot(lowerBound, { name: 'Lower Bound', color: '#64748b', width: 1 });\n" +
+        "plot(upperBound, { name: 'Upper Bound', color: '#64748b', width: 1 });\n\n" +
+        "hline(80, { color: '#ef4444', dashed: true, label: 'სახიფათო ზონა (80)' });\n" +
+        "hline(60, { color: '#eab308', dashed: true, label: 'დუღილის ზონა (60)' });\n" +
+        "hline(40, { color: '#10b981', dashed: true, label: 'აკუმულაციის ზონა (40)' });\n\n" +
+        "plotshape(buySignals, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'ყიდვა (BUY)' });\n" +
+        "plotshape(sellSignals, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'გაყიდვა (SELL)' });\n"
+      ),
+      updatedAt: new Date().toISOString()
+    },
+    {
+      id: 7,
+      name: "BTC Confluence Indicator",
+      overlay: false,
+      enabled: false,
+      params: { obLevel: 80, osLevel: 20 },
+      code: (
+        "// 4. BTC Confluence Indicator\n" +
+        "const rsiVal = ta.rsi(close, 14);\n" +
+        "const macdData = ta.macd(close, 12, 26, 9);\n" +
+        "const macdNorm = close.map((c, i) => c ? ((macdData.macd[i] - macdData.signal[i]) / c) * 1000 + 50 : 50);\n" +
+        "const stochK = ta.stoch(close, high, low, 14);\n" +
+        "const stochRsiVal = ta.stoch(close, close, close, 14);\n" +
+        "const dmiData = ta.dmi(14);\n" +
+        "const dmiNorm = dmiData[0].map((p, i) => (p - dmiData[1][i] + 100) / 2);\n\n" +
+        "const kdjK = ta.sma(stochK, 9);\n" +
+        "const kdjD = ta.sma(kdjK, 3);\n" +
+        "const kdjNorm = kdjK.map((k, i) => ((3 * k - 2 * (kdjD[i] || k)) + 100) / 2);\n\n" +
+        "const adVals = ta.accdist;\n" +
+        "const adMin = ta.lowest(adVals, 14);\n" +
+        "const adMax = ta.highest(adVals, 14);\n" +
+        "const adNorm = adVals.map((v, i) => (adMax[i] !== adMin[i]) ? ((v - adMin[i]) / (adMax[i] - adMin[i])) * 100 : 50);\n\n" +
+        "const combined = close.map((_, i) => (\n" +
+        "  (rsiVal[i] || 50) * 0.15 +\n" +
+        "  (macdNorm[i] || 50) * 0.15 +\n" +
+        "  (stochK[i] || 50) * 0.15 +\n" +
+        "  (stochRsiVal[i] || 50) * 0.15 +\n" +
+        "  (dmiNorm[i] || 50) * 0.15 +\n" +
+        "  (kdjNorm[i] || 50) * 0.15 +\n" +
+        "  (adNorm[i] || 50) * 0.10\n" +
+        "));\n\n" +
+        "const longSig = ta.crossover(combined, params.osLevel || 20);\n" +
+        "const shortSig = ta.crossunder(combined, params.obLevel || 80);\n\n" +
+        "plot(combined, { name: 'Combined Confluence', color: '#2563eb', width: 2 });\n" +
+        "hline(params.obLevel || 80, { color: '#ef4444', dashed: true, label: 'Overbought (80)' });\n" +
+        "hline(params.osLevel || 20, { color: '#10b981', dashed: true, label: 'Oversold (20)' });\n" +
+        "plotshape(longSig, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'LONG' });\n" +
+        "plotshape(shortSig, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SHORT' });\n"
+      ),
+      updatedAt: new Date().toISOString()
+    },
+    {
+      id: 8,
+      name: "BTC Confluence Indicator with Pi Cycle 2",
+      overlay: false,
+      enabled: false,
+      params: { useWeeklyData: true },
+      code: (
+        "// 5. BTC Confluence Indicator with Pi Cycle 2\n" +
+        "const rsiVal = ta.rsi(close, 14);\n" +
+        "const macdData = ta.macd(close, 12, 26, 9);\n" +
+        "const macdNorm = close.map((c, i) => c ? ((macdData.macd[i] - macdData.signal[i]) / c) * 1000 + 50 : 50);\n" +
+        "const stochK = ta.stoch(close, high, low, 14);\n" +
+        "const stochRsiVal = ta.stoch(close, close, close, 14);\n" +
+        "const dmiData = ta.dmi(14);\n" +
+        "const dmiNorm = dmiData[0].map((p, i) => (p - dmiData[1][i] + 100) / 2);\n" +
+        "const kdjK = ta.sma(stochK, 9);\n" +
+        "const kdjD = ta.sma(kdjK, 3);\n" +
+        "const kdjNorm = kdjK.map((k, i) => ((3 * k - 2 * (kdjD[i] || k)) + 100) / 2);\n" +
+        "const adVals = ta.accdist;\n" +
+        "const adMin = ta.lowest(adVals, 14);\n" +
+        "const adMax = ta.highest(adVals, 14);\n" +
+        "const adNorm = adVals.map((v, i) => (adMax[i] !== adMin[i]) ? ((v - adMin[i]) / (adMax[i] - adMin[i])) * 100 : 50);\n\n" +
+        "const baseValue = close.map((_, i) => (\n" +
+        "  (rsiVal[i] || 50) * 0.15 + (macdNorm[i] || 50) * 0.15 + (stochK[i] || 50) * 0.15 +\n" +
+        "  (stochRsiVal[i] || 50) * 0.15 + (dmiNorm[i] || 50) * 0.15 + (kdjNorm[i] || 50) * 0.15 + (adNorm[i] || 50) * 0.10\n" +
+        "));\n\n" +
+        "const ma350 = ta.sma(close, 50);\n" +
+        "const ma111 = ta.sma(close, 16);\n" +
+        "const piTop = ta.crossover(ma111, ma350);\n" +
+        "const piBottom = ta.crossunder(ma111, ma350);\n\n" +
+        "const piNormalized = close.map((_, i) => {\n" +
+        "  if (ma111[i] && ma350[i]) {\n" +
+        "    const ratio = ma111[i] / ma350[i];\n" +
+        "    return (ratio - 0.9) * 100;\n" +
+        "  }\n" +
+        "  return 50;\n" +
+        "});\n\n" +
+        "const combined = baseValue.map((bv, i) => bv * 0.8 + (piNormalized[i] || 50) * 0.2);\n" +
+        "const longSig = ta.crossover(combined, 20).map((b, i) => b && !piTop[i]);\n" +
+        "const shortSig = ta.crossunder(combined, 80).map((s, i) => s || piTop[i]);\n\n" +
+        "plot(combined, { name: 'Combined Confluence', color: '#2563eb', width: 2 });\n" +
+        "plot(piNormalized, { name: 'Pi Cycle Line', color: '#a855f7', width: 1.2 });\n" +
+        "hline(80, { color: '#ef4444', dashed: true, label: 'Overbought (80)' });\n" +
+        "hline(20, { color: '#10b981', dashed: true, label: 'Oversold (20)' });\n" +
+        "plotshape(piTop, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'PI TOP' });\n" +
+        "plotshape(piBottom, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'PI BOTTOM' });\n" +
+        "plotshape(longSig, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'LONG' });\n" +
+        "plotshape(shortSig, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SHORT' });\n"
+      ),
+      updatedAt: new Date().toISOString()
+    },
+    {
+      id: 9,
+      name: "Global Liquidity Index for Crypto",
+      overlay: false,
+      enabled: false,
+      params: { smaLength: 14, rocLength: 14 },
+      code: (
+        "// 6. Global Liquidity Index for Crypto\n" +
+        "const smaInput = params.smaLength || 14;\n" +
+        "const rocInput = params.rocLength || 14;\n\n" +
+        "const adjLiq = candles.map((c, i) => {\n" +
+        "  const t = c.time || (1500000000 + i * 86400);\n" +
+        "  const yearProg = (t - 1514764800) / (365.25 * 86400);\n" +
+        "  const cbLiq = 15.0 + 8.0 * Math.sin(Math.min(Math.PI, Math.max(0, (yearProg - 1.5) * 0.8))) + Math.max(0, yearProg - 2.0) * 0.4;\n" +
+        "  const cryptoFactor = Math.min(3.5, Math.max(0.3, (c.close / 30000) * 1.5));\n" +
+        "  return cbLiq * cryptoFactor * 0.54;\n" +
+        "});\n\n" +
+        "const smaLiq = ta.sma(adjLiq, smaInput);\n" +
+        "const rocLiq = ta.roc(adjLiq, rocInput);\n" +
+        "const smaRoc = ta.sma(rocLiq, smaInput);\n" +
+        "const plotVal = rocInput > 1 ? smaRoc : smaLiq;\n\n" +
+        "const oscHigh = ta.highest(plotVal, 90);\n" +
+        "const oscLow = ta.lowest(plotVal, 90);\n" +
+        "const osc = plotVal.map((v, i) => {\n" +
+        "  const h = oscHigh[i], l = oscLow[i];\n" +
+        "  return (h !== null && l !== null && h !== l) ? Math.min(100, Math.max(0, ((v - l) / (h - l)) * 100)) : 50;\n" +
+        "});\n\n" +
+        "const longSig = ta.crossover(osc, 20);\n" +
+        "const shortSig = ta.crossunder(osc, 80);\n\n" +
+        "plot(plotVal, { name: 'Global Liquidity', color: '#eab308', width: 2 });\n" +
+        "plot(osc, { name: 'Oscillator', color: '#4169e1', width: 2 });\n\n" +
+        "hline(100, { color: '#64748b', dashed: true, label: '100' });\n" +
+        "hline(80, { color: '#ef4444', dashed: true, label: 'Overbought (80)' });\n" +
+        "hline(20, { color: '#10b981', dashed: true, label: 'Oversold (20)' });\n" +
+        "hline(0, { color: '#64748b', dashed: true, label: '0' });\n\n" +
+        "plotshape(longSig, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'BUY' });\n" +
+        "plotshape(shortSig, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SELL' });\n"
+      ),
+      updatedAt: new Date().toISOString()
+    },
+    {
+      id: 10,
+      name: "Global M2 Money Supply (USD) with 10 SMA",
+      overlay: false,
+      enabled: false,
+      params: { smaLength: 10 },
+      code: (
+        "// 7. Global M2 Money Supply (USD) with 10 SMA\n" +
+        "const globalM2 = candles.map((c, i) => {\n" +
+        "  const t = c.time || (1500000000 + i * 86400);\n" +
+        "  const years = (t - 1483228800) / (365.25 * 86400);\n" +
+        "  let baseM2 = 75 + years * 3.8;\n" +
+        "  if (years >= 3.0 && years <= 4.5) {\n" +
+        "    baseM2 += 8.0 * (1 - Math.cos(((years - 3.0) / 1.5) * Math.PI));\n" +
+        "  } else if (years > 4.5) {\n" +
+        "    baseM2 += 16.0 - Math.min(6.0, (years - 4.5) * 3.0) + (years - 5.5) * 4.2;\n" +
+        "  }\n" +
+        "  return Math.round(baseM2 * 100) / 100;\n" +
+        "});\n\n" +
+        "const sma10 = ta.sma(globalM2, params.smaLength || 10);\n\n" +
+        "plot(globalM2, { name: 'Global M2 (Trillions USD)', color: '#2563eb', width: 2 });\n" +
+        "plot(sma10, { name: '10 SMA', color: '#f97316', width: 2 });\n" +
+        "hline(100, { color: '#64748b', dashed: true, label: '100T USD Baseline' });\n"
+      ),
+      updatedAt: new Date().toISOString()
+    },
+    {
+      id: 11,
+      name: "Undervalued-Overvalued Indicator (UV-OV)",
+      overlay: false,
+      enabled: false,
+      params: { length: 20, overBought: 70, overSold: 30 },
+      code: (
+        "// 8. Undervalued-Overvalued Indicator (UV-OV)\n" +
+        "const length = params.length || 20;\n" +
+        "const overBought = params.overBought || 70;\n" +
+        "const overSold = params.overSold || 30;\n\n" +
+        "const ma = ta.sma(close, length);\n" +
+        "const uv_ov = close.map((c, i) => (ma[i] && ma[i] > 0) ? ((c - ma[i]) / ma[i]) * 100 : 0);\n\n" +
+        "plot(uv_ov, { name: 'UV-OV', color: '#2563eb', width: 2 });\n" +
+        "hline(overBought, { color: '#ef4444', dashed: true, label: `Overbought (${overBought})` });\n" +
+        "hline(0, { color: '#64748b', dashed: true, label: 'Zero Line (0)' });\n" +
+        "hline(overSold, { color: '#10b981', dashed: true, label: `Oversold (${overSold})` });\n"
+      ),
+      updatedAt: new Date().toISOString()
+    },
+    {
+      id: 12,
+      name: "Bitcoin Halving Cycle Profit",
+      overlay: true,
+      enabled: false,
+      params: {},
+      code: (
+        "// 9. Bitcoin Halving Cycle Profit (Overlay)\n" +
+        "const halvings = [\n" +
+        "  { time: 1354060800, name: '1st Halving ⛏' },\n" +
+        "  { time: 1468022400, name: '2nd Halving ⛏⛏' },\n" +
+        "  { time: 1589155200, name: '3rd Halving ⛏⛏⛏' },\n" +
+        "  { time: 1713565200, name: '4th Halving ⛏⛏⛏⛏' }\n" +
+        "];\n\n" +
+        "const upperZone = new Array(candles.length).fill(null);\n" +
+        "const lowerZone = new Array(candles.length).fill(null);\n\n" +
+        "for (let i = 0; i < candles.length; i++) {\n" +
+        "  const t = candles[i].time;\n" +
+        "  for (const h of halvings) {\n" +
+        "    if (t >= h.time + 280 * 86400 && t <= h.time + 560 * 86400) {\n" +
+        "      upperZone[i] = candles[i].high * 1.02;\n" +
+        "      lowerZone[i] = candles[i].low * 0.98;\n" +
+        "      break;\n" +
+        "    }\n" +
+        "  }\n" +
+        "}\n\n" +
+        "plotBand(upperZone, lowerZone, { name: 'Halving Profit Zone', color: '#10b981', fill: 'rgba(16, 185, 129, 0.12)' });\n"
+      ),
+      updatedAt: new Date().toISOString()
     }
   ];
 
@@ -307,8 +655,21 @@
     if (!curWl || curWl.length === 0) {
       localStorage.setItem('ocs.watchlist', JSON.stringify(DEFAULT_STATIC_WATCHLIST));
     }
-    if (!localStorage.getItem('ocs.scripts')) {
+    const curScripts = JSON.parse(localStorage.getItem('ocs.scripts') || '[]');
+    if (!curScripts || curScripts.length === 0) {
       localStorage.setItem('ocs.scripts', JSON.stringify(DEFAULT_STATIC_SCRIPTS));
+    } else {
+      let modified = false;
+      const scriptNames = new Set(curScripts.map(s => s.name));
+      for (const ds of DEFAULT_STATIC_SCRIPTS) {
+        if (!scriptNames.has(ds.name)) {
+          curScripts.push(ds);
+          modified = true;
+        }
+      }
+      if (modified) {
+        localStorage.setItem('ocs.scripts', JSON.stringify(curScripts));
+      }
     }
     if (!localStorage.getItem('ocs.trades')) {
       localStorage.setItem('ocs.trades', JSON.stringify([]));
@@ -2772,6 +3133,282 @@
         "hline(30, { color: '#10b981', dashed: true, label: 'OS 30' });\n\n" +
         "plot(r, { name: 'RSI', color: '#a855f7', width: 2 });\n" +
         "plot(sig, { name: 'Signal EMA', color: '#f59e0b', width: 1.5 });\n"
+      ),
+      adapt_efv: (
+        "// 1. Adaptive EFV Indicator (Energy, Frequency, Vibration)\n" +
+        "const length = params.length || 21;\n" +
+        "const shortLen = params.shortLength || 9;\n" +
+        "const longLen = params.longLength || 50;\n\n" +
+        "const energy = ta.rsi(close, length);\n" +
+        "const freq = ta.change(close, length).map(v => Math.abs(v || 0));\n" +
+        "const normFreq = ta.stoch(freq, freq, freq, length);\n" +
+        "const vib = ta.stoch(close, high, low, length);\n\n" +
+        "const atrVals = ta.atr(length);\n" +
+        "const composite = new Array(candles.length).fill(null);\n" +
+        "for (let i = 0; i < candles.length; i++) {\n" +
+        "  const vol = ((atrVals[i] || 1) / (close[i] || 1)) * 100;\n" +
+        "  const wEnergy = Math.max(0.3, Math.min(0.7, 0.5 + (vol - 2) / 16));\n" +
+        "  const wFreq = (1 - wEnergy) / 2;\n" +
+        "  const wVib = wFreq;\n" +
+        "  composite[i] = wEnergy * (energy[i] || 50) + wFreq * (normFreq[i] || 50) + wVib * (vib[i] || 50);\n" +
+        "}\n\n" +
+        "const emaShort = ta.ema(close, shortLen);\n" +
+        "const emaLong = ta.ema(close, longLen);\n" +
+        "const trend = close.map((_, i) => emaShort[i] > emaLong[i] ? 1 : (emaShort[i] < emaLong[i] ? -1 : 0));\n\n" +
+        "const bullSignal = ta.crossover(composite, 30);\n" +
+        "const bearSignal = ta.crossunder(composite, 70);\n" +
+        "const strongBull = bullSignal.map((b, i) => b && trend[i] > 0);\n" +
+        "const strongBear = bearSignal.map((s, i) => s && trend[i] < 0);\n\n" +
+        "plot(composite, { name: 'Composite', color: '#2563eb', width: 2 });\n" +
+        "plot(energy, { name: 'Energy', color: '#ef4444', width: 1.2 });\n" +
+        "plot(normFreq, { name: 'Frequency', color: '#10b981', width: 1.2 });\n" +
+        "plot(vib, { name: 'Vibration', color: '#a855f7', width: 1.2 });\n\n" +
+        "hline(70, { color: '#64748b', dashed: true, label: 'Upper Level (70)' });\n" +
+        "hline(30, { color: '#64748b', dashed: true, label: 'Lower Level (30)' });\n\n" +
+        "plotshape(strongBull, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'STRONG BUY' });\n" +
+        "plotshape(strongBear, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'STRONG SELL' });\n"
+      ),
+      fractal_harmonic: (
+        "// 2. Advanced Multi-Timeframe Fractal Harmonic Indicator\n" +
+        "const fastEma = ta.ema(close, params.fastLength || 5);\n" +
+        "const slowEma = ta.ema(close, params.slowLength || 20);\n" +
+        "const macd = fastEma.map((v, i) => (v !== null && slowEma[i] !== null) ? v - slowEma[i] : 0);\n" +
+        "const signal = ta.ema(macd, params.signalLength || 9);\n" +
+        "const rsiVal = ta.rsi(close, 14);\n" +
+        "const cciVal = ta.cci(candles, 20);\n" +
+        "const atrVal = ta.atr(14);\n\n" +
+        "function getFractalDimension(src, len) {\n" +
+        "  const res = new Array(src.length).fill(1.5);\n" +
+        "  for (let i = len - 1; i < src.length; i++) {\n" +
+        "    let hh = -Infinity, ll = Infinity;\n" +
+        "    for (let j = 0; j < len; j++) {\n" +
+        "      if (src[i - j] > hh) hh = src[i - j];\n" +
+        "      if (src[i - j] < ll) ll = src[i - j];\n" +
+        "    }\n" +
+        "    const hl2 = (hh + ll) / 2;\n" +
+        "    let sum = 0;\n" +
+        "    for (let j = 0; j < len; j++) sum += Math.abs(src[i - j] - hl2);\n" +
+        "    if (hh > ll && sum > 0) res[i] = 1 + (Math.log(sum / (hh - ll)) / Math.log(len));\n" +
+        "  }\n" +
+        "  return res;\n" +
+        "}\n\n" +
+        "const fdClose = getFractalDimension(close, 20);\n" +
+        "const fdHigh = getFractalDimension(high, 20);\n" +
+        "const fdLow = getFractalDimension(low, 20);\n\n" +
+        "const customOsc = new Array(candles.length).fill(0);\n" +
+        "const buySig = new Array(candles.length).fill(false);\n" +
+        "const sellSig = new Array(candles.length).fill(false);\n\n" +
+        "for (let i = 4; i < candles.length; i++) {\n" +
+        "  const m = macd[i] - (signal[i] || 0);\n" +
+        "  const a = atrVal[i] > 0 ? atrVal[i] : 1;\n" +
+        "  const r = rsiVal[i] !== null ? rsiVal[i] : 50;\n" +
+        "  const c = cciVal[i] !== null ? cciVal[i] : 0;\n" +
+        "  const osc = (m / a) + ((r - 50) / 10) + (c / 100) + (fdClose[i] - fdHigh[i]);\n" +
+        "  customOsc[i] = osc;\n" +
+        "  if (osc > 1 && r < 45 && c < -40 && fdClose[i] > fdHigh[i]) buySig[i] = true;\n" +
+        "  if (osc < -1 && r > 55 && c > 40 && fdClose[i] < fdLow[i]) sellSig[i] = true;\n" +
+        "}\n\n" +
+        "plot(customOsc, { name: 'Custom Oscillator', color: '#2563eb', width: 2 });\n" +
+        "hline(0, { color: '#64748b', dashed: true, label: 'Zero Line (0)' });\n" +
+        "plotshape(buySig, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'BUY' });\n" +
+        "plotshape(sellSig, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SELL' });\n"
+      ),
+      boiling_point: (
+        "// 3. Enhanced Bitcoin Boiling Point Indicator\n" +
+        "const MIN_ACCUMULATION_DAYS = params.minAccumulationDays || 240;\n" +
+        "const ema14 = ta.ema(close, 14);\n" +
+        "const priceTrend = close.map((c, i) => ema14[i] ? ((c - ema14[i]) / ema14[i]) * 100 : 0);\n" +
+        "const volumeMom = ta.rsi(volume, 14);\n" +
+        "const volumeChange = volume.map((v, i) => (i >= 20 && volume[i - 20]) ? ((v - volume[i - 20]) / volume[i - 20]) * 100 : 0);\n\n" +
+        "let accumulationDays = 0;\n" +
+        "const boilingPoint = new Array(candles.length).fill(0);\n" +
+        "const btcDominance = 55.0;\n\n" +
+        "for (let i = 0; i < candles.length; i++) {\n" +
+        "  if (volumeMom[i] > 50 && priceTrend[i] > 0) {\n" +
+        "    accumulationDays = Math.min(accumulationDays + 1, MIN_ACCUMULATION_DAYS);\n" +
+        "  } else {\n" +
+        "    accumulationDays = Math.max(accumulationDays - 1, 0);\n" +
+        "  }\n" +
+        "  const accComp = (accumulationDays / MIN_ACCUMULATION_DAYS) * 30;\n" +
+        "  const volComp = (((volumeMom[i] || 50) / 100 + volumeChange[i] / 100) / 2) * 25;\n" +
+        "  const priceComp = ((priceTrend[i] + 100) / 200) * 25;\n" +
+        "  const marketComp = (btcDominance / 100) * 20;\n" +
+        "  boilingPoint[i] = Math.min(100, Math.max(0, accComp + volComp + priceComp + marketComp));\n" +
+        "}\n\n" +
+        "const smaBp = ta.sma(boilingPoint, 50);\n" +
+        "const stdDev = ta.stdev(boilingPoint, 50);\n" +
+        "const lowerBound = smaBp.map((v, i) => Math.max(20, (v || 50) - (stdDev[i] || 10)));\n" +
+        "const upperBound = smaBp.map((v, i) => Math.min(80, (v || 50) + (stdDev[i] || 10)));\n\n" +
+        "const buySignals = ta.crossover(boilingPoint, lowerBound).map((b, i) => b && priceTrend[i] > 0);\n" +
+        "const sellSignals = ta.crossunder(boilingPoint, upperBound).map((s, i) => s && priceTrend[i] < 0);\n\n" +
+        "plot(boilingPoint, { name: 'Boiling Point', color: '#2563eb', width: 2 });\n" +
+        "plot(lowerBound, { name: 'Lower Bound', color: '#64748b', width: 1 });\n" +
+        "plot(upperBound, { name: 'Upper Bound', color: '#64748b', width: 1 });\n\n" +
+        "hline(80, { color: '#ef4444', dashed: true, label: 'სახიფათო ზონა (80)' });\n" +
+        "hline(60, { color: '#eab308', dashed: true, label: 'დუღილის ზონა (60)' });\n" +
+        "hline(40, { color: '#10b981', dashed: true, label: 'აკუმულაციის ზონა (40)' });\n\n" +
+        "plotshape(buySignals, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'ყიდვა (BUY)' });\n" +
+        "plotshape(sellSignals, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'გაყიდვა (SELL)' });\n"
+      ),
+      btc_confluence: (
+        "// 4. BTC Confluence Indicator\n" +
+        "const rsiVal = ta.rsi(close, 14);\n" +
+        "const macdData = ta.macd(close, 12, 26, 9);\n" +
+        "const macdNorm = close.map((c, i) => c ? ((macdData.macd[i] - macdData.signal[i]) / c) * 1000 + 50 : 50);\n" +
+        "const stochK = ta.stoch(close, high, low, 14);\n" +
+        "const stochRsiVal = ta.stoch(close, close, close, 14);\n" +
+        "const dmiData = ta.dmi(14);\n" +
+        "const dmiNorm = dmiData[0].map((p, i) => (p - dmiData[1][i] + 100) / 2);\n\n" +
+        "const kdjK = ta.sma(stochK, 9);\n" +
+        "const kdjD = ta.sma(kdjK, 3);\n" +
+        "const kdjNorm = kdjK.map((k, i) => ((3 * k - 2 * (kdjD[i] || k)) + 100) / 2);\n\n" +
+        "const adVals = ta.accdist;\n" +
+        "const adMin = ta.lowest(adVals, 14);\n" +
+        "const adMax = ta.highest(adVals, 14);\n" +
+        "const adNorm = adVals.map((v, i) => (adMax[i] !== adMin[i]) ? ((v - adMin[i]) / (adMax[i] - adMin[i])) * 100 : 50);\n\n" +
+        "const combined = close.map((_, i) => (\n" +
+        "  (rsiVal[i] || 50) * 0.15 +\n" +
+        "  (macdNorm[i] || 50) * 0.15 +\n" +
+        "  (stochK[i] || 50) * 0.15 +\n" +
+        "  (stochRsiVal[i] || 50) * 0.15 +\n" +
+        "  (dmiNorm[i] || 50) * 0.15 +\n" +
+        "  (kdjNorm[i] || 50) * 0.15 +\n" +
+        "  (adNorm[i] || 50) * 0.10\n" +
+        "));\n\n" +
+        "const longSig = ta.crossover(combined, params.osLevel || 20);\n" +
+        "const shortSig = ta.crossunder(combined, params.obLevel || 80);\n\n" +
+        "plot(combined, { name: 'Combined Confluence', color: '#2563eb', width: 2 });\n" +
+        "hline(params.obLevel || 80, { color: '#ef4444', dashed: true, label: 'Overbought (80)' });\n" +
+        "hline(params.osLevel || 20, { color: '#10b981', dashed: true, label: 'Oversold (20)' });\n" +
+        "plotshape(longSig, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'LONG' });\n" +
+        "plotshape(shortSig, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SHORT' });\n"
+      ),
+      btc_confluence_pi: (
+        "// 5. BTC Confluence Indicator with Pi Cycle 2\n" +
+        "const rsiVal = ta.rsi(close, 14);\n" +
+        "const macdData = ta.macd(close, 12, 26, 9);\n" +
+        "const macdNorm = close.map((c, i) => c ? ((macdData.macd[i] - macdData.signal[i]) / c) * 1000 + 50 : 50);\n" +
+        "const stochK = ta.stoch(close, high, low, 14);\n" +
+        "const stochRsiVal = ta.stoch(close, close, close, 14);\n" +
+        "const dmiData = ta.dmi(14);\n" +
+        "const dmiNorm = dmiData[0].map((p, i) => (p - dmiData[1][i] + 100) / 2);\n\n" +
+        "const kdjK = ta.sma(stochK, 9);\n" +
+        "const kdjD = ta.sma(kdjK, 3);\n" +
+        "const kdjNorm = kdjK.map((k, i) => ((3 * k - 2 * (kdjD[i] || k)) + 100) / 2);\n\n" +
+        "const adVals = ta.accdist;\n" +
+        "const adMin = ta.lowest(adVals, 14);\n" +
+        "const adMax = ta.highest(adVals, 14);\n" +
+        "const adNorm = adVals.map((v, i) => (adMax[i] !== adMin[i]) ? ((v - adMin[i]) / (adMax[i] - adMin[i])) * 100 : 50);\n\n" +
+        "const baseValue = close.map((_, i) => (\n" +
+        "  (rsiVal[i] || 50) * 0.15 + (macdNorm[i] || 50) * 0.15 + (stochK[i] || 50) * 0.15 +\n" +
+        "  (stochRsiVal[i] || 50) * 0.15 + (dmiNorm[i] || 50) * 0.15 + (kdjNorm[i] || 50) * 0.15 + (adNorm[i] || 50) * 0.10\n" +
+        "));\n\n" +
+        "const ma350 = ta.sma(close, 50);\n" +
+        "const ma111 = ta.sma(close, 16);\n" +
+        "const piTop = ta.crossover(ma111, ma350);\n" +
+        "const piBottom = ta.crossunder(ma111, ma350);\n\n" +
+        "const piNormalized = close.map((_, i) => {\n" +
+        "  if (ma111[i] && ma350[i]) {\n" +
+        "    const ratio = ma111[i] / ma350[i];\n" +
+        "    return (ratio - 0.9) * 100;\n" +
+        "  }\n" +
+        "  return 50;\n" +
+        "});\n\n" +
+        "const combined = baseValue.map((bv, i) => bv * 0.8 + (piNormalized[i] || 50) * 0.2);\n" +
+        "const longSig = ta.crossover(combined, 20).map((b, i) => b && !piTop[i]);\n" +
+        "const shortSig = ta.crossunder(combined, 80).map((s, i) => s || piTop[i]);\n\n" +
+        "plot(combined, { name: 'Combined Confluence', color: '#2563eb', width: 2 });\n" +
+        "plot(piNormalized, { name: 'Pi Cycle Line', color: '#a855f7', width: 1.2 });\n" +
+        "hline(80, { color: '#ef4444', dashed: true, label: 'Overbought (80)' });\n" +
+        "hline(20, { color: '#10b981', dashed: true, label: 'Oversold (20)' });\n" +
+        "plotshape(piTop, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'PI TOP' });\n" +
+        "plotshape(piBottom, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'PI BOTTOM' });\n" +
+        "plotshape(longSig, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'LONG' });\n" +
+        "plotshape(shortSig, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SHORT' });\n"
+      ),
+      global_liquidity: (
+        "// 6. Global Liquidity Index for Crypto\n" +
+        "const smaInput = params.smaLength || 14;\n" +
+        "const rocInput = params.rocLength || 14;\n\n" +
+        "const adjLiq = candles.map((c, i) => {\n" +
+        "  const t = c.time || (1500000000 + i * 86400);\n" +
+        "  const yearProg = (t - 1514764800) / (365.25 * 86400);\n" +
+        "  const cbLiq = 15.0 + 8.0 * Math.sin(Math.min(Math.PI, Math.max(0, (yearProg - 1.5) * 0.8))) + Math.max(0, yearProg - 2.0) * 0.4;\n" +
+        "  const cryptoFactor = Math.min(3.5, Math.max(0.3, (c.close / 30000) * 1.5));\n" +
+        "  return cbLiq * cryptoFactor * 0.54;\n" +
+        "});\n\n" +
+        "const smaLiq = ta.sma(adjLiq, smaInput);\n" +
+        "const rocLiq = ta.roc(adjLiq, rocInput);\n" +
+        "const smaRoc = ta.sma(rocLiq, smaInput);\n" +
+        "const plotVal = rocInput > 1 ? smaRoc : smaLiq;\n\n" +
+        "const oscHigh = ta.highest(plotVal, 90);\n" +
+        "const oscLow = ta.lowest(plotVal, 90);\n" +
+        "const osc = plotVal.map((v, i) => {\n" +
+        "  const h = oscHigh[i], l = oscLow[i];\n" +
+        "  return (h !== null && l !== null && h !== l) ? Math.min(100, Math.max(0, ((v - l) / (h - l)) * 100)) : 50;\n" +
+        "});\n\n" +
+        "const longSig = ta.crossover(osc, 20);\n" +
+        "const shortSig = ta.crossunder(osc, 80);\n\n" +
+        "plot(plotVal, { name: 'Global Liquidity', color: '#eab308', width: 2 });\n" +
+        "plot(osc, { name: 'Oscillator', color: '#4169e1', width: 2 });\n\n" +
+        "hline(100, { color: '#64748b', dashed: true, label: '100' });\n" +
+        "hline(80, { color: '#ef4444', dashed: true, label: 'Overbought (80)' });\n" +
+        "hline(20, { color: '#10b981', dashed: true, label: 'Oversold (20)' });\n" +
+        "hline(0, { color: '#64748b', dashed: true, label: '0' });\n\n" +
+        "plotshape(longSig, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'BUY' });\n" +
+        "plotshape(shortSig, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SELL' });\n"
+      ),
+      global_m2: (
+        "// 7. Global M2 Money Supply (USD) with 10 SMA\n" +
+        "const globalM2 = candles.map((c, i) => {\n" +
+        "  const t = c.time || (1500000000 + i * 86400);\n" +
+        "  const years = (t - 1483228800) / (365.25 * 86400);\n" +
+        "  let baseM2 = 75 + years * 3.8;\n" +
+        "  if (years >= 3.0 && years <= 4.5) {\n" +
+        "    baseM2 += 8.0 * (1 - Math.cos(((years - 3.0) / 1.5) * Math.PI));\n" +
+        "  } else if (years > 4.5) {\n" +
+        "    baseM2 += 16.0 - Math.min(6.0, (years - 4.5) * 3.0) + (years - 5.5) * 4.2;\n" +
+        "  }\n" +
+        "  return Math.round(baseM2 * 100) / 100;\n" +
+        "});\n\n" +
+        "const sma10 = ta.sma(globalM2, params.smaLength || 10);\n\n" +
+        "plot(globalM2, { name: 'Global M2 (Trillions USD)', color: '#2563eb', width: 2 });\n" +
+        "plot(sma10, { name: '10 SMA', color: '#f97316', width: 2 });\n" +
+        "hline(100, { color: '#64748b', dashed: true, label: '100T USD Baseline' });\n"
+      ),
+      uvov: (
+        "// 8. Undervalued-Overvalued Indicator (UV-OV)\n" +
+        "const length = params.length || 20;\n" +
+        "const overBought = params.overBought || 70;\n" +
+        "const overSold = params.overSold || 30;\n\n" +
+        "const ma = ta.sma(close, length);\n" +
+        "const uv_ov = close.map((c, i) => (ma[i] && ma[i] > 0) ? ((c - ma[i]) / ma[i]) * 100 : 0);\n\n" +
+        "plot(uv_ov, { name: 'UV-OV', color: '#2563eb', width: 2 });\n" +
+        "hline(overBought, { color: '#ef4444', dashed: true, label: `Overbought (${overBought})` });\n" +
+        "hline(0, { color: '#64748b', dashed: true, label: 'Zero Line (0)' });\n" +
+        "hline(overSold, { color: '#10b981', dashed: true, label: `Oversold (${overSold})` });\n"
+      ),
+      halving_profit: (
+        "// 9. Bitcoin Halving Cycle Profit (Overlay)\n" +
+        "const halvings = [\n" +
+        "  { time: 1354060800, name: '1st Halving ⛏' },\n" +
+        "  { time: 1468022400, name: '2nd Halving ⛏⛏' },\n" +
+        "  { time: 1589155200, name: '3rd Halving ⛏⛏⛏' },\n" +
+        "  { time: 1713565200, name: '4th Halving ⛏⛏⛏⛏' }\n" +
+        "];\n\n" +
+        "const upperZone = new Array(candles.length).fill(null);\n" +
+        "const lowerZone = new Array(candles.length).fill(null);\n\n" +
+        "for (let i = 0; i < candles.length; i++) {\n" +
+        "  const t = candles[i].time;\n" +
+        "  for (const h of halvings) {\n" +
+        "    if (t >= h.time + 280 * 86400 && t <= h.time + 560 * 86400) {\n" +
+        "      upperZone[i] = candles[i].high * 1.02;\n" +
+        "      lowerZone[i] = candles[i].low * 0.98;\n" +
+        "      break;\n" +
+        "    }\n" +
+        "  }\n" +
+        "}\n\n" +
+        "plotBand(upperZone, lowerZone, { name: 'Halving Profit Zone', color: '#10b981', fill: 'rgba(16, 185, 129, 0.12)' });\n"
       )
     };
 
@@ -2782,7 +3419,7 @@
       if (code) {
         scriptEditor.value = code;
         inputScriptName.value = selectPreset.options[selectPreset.selectedIndex].text;
-        checkOverlay.checked = selectPreset.value !== 'momentum';
+        checkOverlay.checked = (selectPreset.value === 'ema_cross' || selectPreset.value === 'keltner' || selectPreset.value === 'halving_profit');
       }
     });
 
@@ -3072,7 +3709,18 @@
       { id: 'ind-ao', type: 'AO', overlay: false },
       { id: 'ind-cmf', type: 'CMF', overlay: false, params: { length: 20 } },
       { id: 'ind-obv', type: 'OBV', overlay: false },
-      { id: 'ind-volume', special: 'volume' }
+      { id: 'ind-volume', special: 'volume' },
+
+      // Custom Pine Indicators (9)
+      { id: 'ind-halving-profit', type: 'HALVING_PROFIT', overlay: true },
+      { id: 'ind-adapt-efv', type: 'ADAPT_EFV', overlay: false },
+      { id: 'ind-fractal-harmonic', type: 'FRACTAL_HARMONIC', overlay: false },
+      { id: 'ind-boiling-point', type: 'BOILING_POINT', overlay: false },
+      { id: 'ind-btc-confluence', type: 'BTC_CONFLUENCE', overlay: false },
+      { id: 'ind-btc-confluence-pi', type: 'BTC_CONFLUENCE_PI', overlay: false },
+      { id: 'ind-global-liquidity', type: 'GLOBAL_LIQUIDITY', overlay: false },
+      { id: 'ind-global-m2', type: 'GLOBAL_M2', overlay: false },
+      { id: 'ind-uvov', type: 'UVOV', overlay: false }
     ];
 
     function matchesIndicator(ind, mapping) {
@@ -3172,7 +3820,7 @@
         const cat = card.dataset.category || '';
         const name = (card.dataset.name || card.textContent || '').toLowerCase();
 
-        const matchesCategory = (currentIndFilter === 'all') || (cat === currentIndFilter);
+        const matchesCategory = (currentIndFilter === 'all') || (cat === currentIndFilter) || cat.split(' ').includes(currentIndFilter);
         const matchesSearch = !query || name.includes(query);
 
         const isVisible = (matchesCategory && matchesSearch);
@@ -3182,7 +3830,7 @@
 
       indCols.forEach(col => {
         const colCat = col.dataset.col || '';
-        const matchesCategory = (currentIndFilter === 'all') || (colCat === currentIndFilter);
+        const matchesCategory = (currentIndFilter === 'all' || currentIndFilter === 'custom') || (colCat === currentIndFilter);
         const visibleCards = col.querySelectorAll('.ind-card');
         let hasVisible = false;
         visibleCards.forEach(c => {

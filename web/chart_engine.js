@@ -1548,6 +1548,15 @@ class ChartPane {
         this._drawLineSeries(ichi.spanA, visRange, priceRange, areaH, '#10b981', 1.0, true, disp);
         this._drawLineSeries(ichi.spanB, visRange, priceRange, areaH, '#ef4444', 1.0, true, disp);
         this._fillIchimokuCloud(ichi.spanA, ichi.spanB, visRange, priceRange, areaH, disp);
+      } else if (ind.type === 'HALVING_PROFIT') {
+        let hp = cache.overlays.get(indKey);
+        if (!hp) {
+          hp = IndicatorsEngine.calculateHalvingProfit(candles, params);
+          cache.overlays.set(indKey, hp);
+        }
+        if (hp && hp.success) {
+          this._renderCustomScriptOverlayData(hp, candles, visRange, priceRange, areaH);
+        }
       }
     }
   }
@@ -1730,21 +1739,27 @@ class ChartPane {
   }
 
   _renderCustomScriptOverlay(candles, visRange, priceRange, areaH) {
-    const res = this.customScriptResults;
+    if (this.customScriptResults && this.customScriptResults.success && this.customScriptResults.overlay !== false) {
+      this._renderCustomScriptOverlayData(this.customScriptResults, candles, visRange, priceRange, areaH);
+    }
+  }
+
+  _renderCustomScriptOverlayData(res, candles, visRange, priceRange, areaH) {
+    if (!res) return;
     const ctx = this.ctx;
 
-    // Plots
-    for (const p of res.plots) {
-      this._drawLineSeries(p.series, visRange, priceRange, areaH, p.color, p.width);
-    }
-
-    // Bands
-    for (const b of res.bands) {
+    // 1. Bands
+    for (const b of (res.bands || [])) {
       this._fillBandSeries(b.upper, b.lower, visRange, priceRange, areaH, b.fill);
     }
 
-    // Horizontal Lines
-    for (const h of res.hlines) {
+    // 2. Plots
+    for (const p of (res.plots || [])) {
+      this._drawLineSeries(p.series, visRange, priceRange, areaH, p.color, p.width);
+    }
+
+    // 3. Horizontal Lines
+    for (const h of (res.hlines || [])) {
       if (h.value >= priceRange.min && h.value <= priceRange.max) {
         const y = this.priceToY(h.value, priceRange, areaH);
         ctx.save();
@@ -1759,11 +1774,83 @@ class ChartPane {
       }
     }
 
-    // Shapes / Signals
-    for (const shp of res.shapes) {
+    // 4. Vertical Milestone Lines (e.g. Halvings, Milestones)
+    for (const l of (res.lines || [])) {
+      let bIdx = l.barIndex;
+      if (bIdx === undefined && l.time) {
+        bIdx = this.timeToBarIndex(l.time);
+      }
+      if (bIdx >= visRange.start && bIdx <= visRange.end) {
+        const x = this.barIndexToX(bIdx);
+        ctx.save();
+        ctx.strokeStyle = l.color || '#f97316';
+        ctx.lineWidth = l.width || 2;
+        if (l.style === 'dashed') ctx.setLineDash([6, 4]);
+        else if (l.style === 'dotted') ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, areaH);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 5. Milestone Text Labels (e.g. ⛏ Halving, 🟢 Profit START, 🔴 Profit END, 🟡 DCA)
+    for (const lb of (res.labels || [])) {
+      let bIdx = lb.barIndex;
+      if (bIdx === undefined && lb.time) {
+        bIdx = this.timeToBarIndex(lb.time);
+      }
+      if (bIdx >= visRange.start && bIdx <= visRange.end) {
+        const x = this.barIndexToX(bIdx);
+        const c = candles[bIdx] || candles[candles.length - 1];
+        const isAbove = lb.location !== 'belowbar';
+        const price = lb.price !== undefined ? lb.price : (isAbove ? c.high : c.low);
+        const y = this.priceToY(price, priceRange, areaH);
+        const targetY = isAbove ? Math.max(25, y - 28) : Math.min(areaH - 25, y + 28);
+
+        ctx.save();
+        ctx.font = '11px JetBrains Mono, monospace';
+        const lines = String(lb.text || '').split('\n');
+        let maxTextW = 0;
+        lines.forEach(lineText => {
+          const w = ctx.measureText(lineText).width;
+          if (w > maxTextW) maxTextW = w;
+        });
+
+        const padX = 6, padY = 4;
+        const boxW = maxTextW + padX * 2;
+        const boxH = lines.length * 14 + padY * 2;
+        const boxX = x - boxW / 2;
+        const boxY = targetY - boxH / 2;
+
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.90)';
+        ctx.strokeStyle = lb.color || '#f97316';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        if (ctx.roundRect) {
+          ctx.roundRect(boxX, boxY, boxW, boxH, 4);
+        } else {
+          ctx.rect(boxX, boxY, boxW, boxH);
+        }
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = lb.color || '#f97316';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        lines.forEach((lineText, idx) => {
+          ctx.fillText(lineText, x, boxY + padY + 7 + idx * 14);
+        });
+        ctx.restore();
+      }
+    }
+
+    // 6. Shapes / Signals
+    for (const shp of (res.shapes || [])) {
       ctx.save();
       for (let i = visRange.start; i <= visRange.end; i++) {
-        if (shp.conditions[i]) {
+        if (shp.conditions && shp.conditions[i]) {
           const x = this.barIndexToX(i);
           const c = candles[i];
           const isAbove = shp.location === 'abovebar';
@@ -2253,27 +2340,40 @@ class ChartPane {
       const pad = (maxVal - minVal) * 0.08;
       return { min: minVal - pad, max: maxVal + pad };
     }
-    if (type === 'CUSTOM' && ind.scriptResult) {
-      let minVal = Infinity, maxVal = -Infinity;
-      const res = ind.scriptResult;
-      const vStart = visRange?.start || 0;
-      const vEnd = visRange?.end || candles.length - 1;
-      for (const p of (res.plots || [])) {
-        for (let i = vStart; i <= vEnd; i++) {
-          const v = p.series[i];
-          if (v !== null && !isNaN(v)) {
-            if (v < minVal) minVal = v;
-            if (v > maxVal) maxVal = v;
+    const customTypes = ['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV'];
+    if (customTypes.includes(type)) {
+      if (!ind.scriptResult) {
+        if (type === 'ADAPT_EFV') ind.scriptResult = IndicatorsEngine.calculateAdaptiveEFV(candles, ind.params);
+        else if (type === 'FRACTAL_HARMONIC') ind.scriptResult = IndicatorsEngine.calculateFractalHarmonic(candles, ind.params);
+        else if (type === 'BOILING_POINT') ind.scriptResult = IndicatorsEngine.calculateBoilingPoint(candles, ind.params);
+        else if (type === 'BTC_CONFLUENCE') ind.scriptResult = IndicatorsEngine.calculateBtcConfluence(candles, ind.params);
+        else if (type === 'BTC_CONFLUENCE_PI') ind.scriptResult = IndicatorsEngine.calculateBtcConfluencePi(candles, ind.params);
+        else if (type === 'GLOBAL_LIQUIDITY') ind.scriptResult = IndicatorsEngine.calculateGlobalLiquidity(candles, ind.params);
+        else if (type === 'GLOBAL_M2') ind.scriptResult = IndicatorsEngine.calculateGlobalM2(candles, ind.params);
+        else if (type === 'UVOV') ind.scriptResult = IndicatorsEngine.calculateUVOV(candles, ind.params);
+      }
+      if (ind.scriptResult) {
+        let minVal = Infinity, maxVal = -Infinity;
+        const res = ind.scriptResult;
+        const vStart = visRange?.start || 0;
+        const vEnd = visRange?.end || candles.length - 1;
+        for (const p of (res.plots || [])) {
+          for (let i = vStart; i <= vEnd; i++) {
+            const v = p.series[i];
+            if (v !== null && !isNaN(v)) {
+              if (v < minVal) minVal = v;
+              if (v > maxVal) maxVal = v;
+            }
           }
         }
+        for (const hl of (res.hlines || [])) {
+          if (hl.value < minVal) minVal = hl.value;
+          if (hl.value > maxVal) maxVal = hl.value;
+        }
+        if (minVal === Infinity || maxVal === -Infinity) { minVal = 0; maxVal = 100; }
+        const pad = Math.max(0.001, (maxVal - minVal) * 0.08);
+        return { min: minVal - pad, max: maxVal + pad };
       }
-      for (const hl of (res.hlines || [])) {
-        if (hl.value < minVal) minVal = hl.value;
-        if (hl.value > maxVal) maxVal = hl.value;
-      }
-      if (minVal === Infinity || maxVal === -Infinity) { minVal = 0; maxVal = 100; }
-      const pad = (maxVal - minVal) * 0.05;
-      return { min: minVal - pad, max: maxVal + pad };
     }
     return { min: 0, max: 100 };
   }
@@ -2766,48 +2866,134 @@ class ChartPane {
         }
         ctx.stroke();
         ctx.restore();
-      } else if (ind.type === 'CUSTOM' && ind.scriptResult) {
-        const res = ind.scriptResult;
-        const bounds = this._getSubpaneNaturalBounds(ind, candles, visRange);
-
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, topY, chartW, h);
-        ctx.clip();
-
-        // Reference Horizontal Lines
-        for (const hl of (res.hlines || [])) {
-          const y = this._getSubpaneValY(hl.value, bounds.min, bounds.max, topY, botY, h, ind);
-          ctx.strokeStyle = hl.color || theme.refLine || '#475569';
-          ctx.setLineDash(hl.dashed ? [3, 3] : []);
-          ctx.beginPath();
-          ctx.moveTo(0, y);
-          ctx.lineTo(chartW, y);
-          ctx.stroke();
-          ctx.fillStyle = hl.color || theme.textColor || '#64748b';
-          ctx.font = '9px JetBrains Mono, monospace';
-          ctx.fillText(hl.label || String(hl.value), chartW - 42, y - 2);
-        }
-
-        // Script Plots
-        for (const p of (res.plots || [])) {
-          ctx.strokeStyle = p.color || '#3b82f6';
-          ctx.lineWidth = p.width || 1.8;
-          ctx.setLineDash([]);
-          ctx.beginPath();
-          let started = false;
-          for (let i = visRange.start; i <= visRange.end; i++) {
-            const val = p.series[i];
-            if (val === null || isNaN(val)) continue;
-            const x = this.barIndexToX(i);
-            const y = this._getSubpaneValY(val, bounds.min, bounds.max, topY, botY, h, ind);
-            if (!started) { ctx.moveTo(x, y); started = true; }
-            else { ctx.lineTo(x, y); }
-          }
-          ctx.stroke();
-        }
-        ctx.restore();
+      } else if ((['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV'].includes(ind.type)) && (ind.scriptResult || this._ensureSubpaneScriptResult(ind, candles))) {
+        this._renderCustomSubpaneContent(ind.scriptResult, ind, candles, visRange, chartW, topY, botY, h, theme);
       }
+      ctx.restore();
+    }
+  }
+
+  _ensureSubpaneScriptResult(ind, candles) {
+    if (ind.scriptResult) return ind.scriptResult;
+    const type = ind.type;
+    const p = ind.params || {};
+    if (type === 'ADAPT_EFV') ind.scriptResult = IndicatorsEngine.calculateAdaptiveEFV(candles, p);
+    else if (type === 'FRACTAL_HARMONIC') ind.scriptResult = IndicatorsEngine.calculateFractalHarmonic(candles, p);
+    else if (type === 'BOILING_POINT') ind.scriptResult = IndicatorsEngine.calculateBoilingPoint(candles, p);
+    else if (type === 'BTC_CONFLUENCE') ind.scriptResult = IndicatorsEngine.calculateBtcConfluence(candles, p);
+    else if (type === 'BTC_CONFLUENCE_PI') ind.scriptResult = IndicatorsEngine.calculateBtcConfluencePi(candles, p);
+    else if (type === 'GLOBAL_LIQUIDITY') ind.scriptResult = IndicatorsEngine.calculateGlobalLiquidity(candles, p);
+    else if (type === 'GLOBAL_M2') ind.scriptResult = IndicatorsEngine.calculateGlobalM2(candles, p);
+    else if (type === 'UVOV') ind.scriptResult = IndicatorsEngine.calculateUVOV(candles, p);
+    return ind.scriptResult;
+  }
+
+  _renderCustomSubpaneContent(res, ind, candles, visRange, chartW, topY, botY, h, theme) {
+    if (!res) return;
+    const ctx = this.ctx;
+    const bounds = this._getSubpaneNaturalBounds(ind, candles, visRange);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, topY, chartW, h);
+    ctx.clip();
+
+    // 1. Shaded Level Fills (e.g. Danger / Boiling / Accumulation zones)
+    for (const f of (res.fills || [])) {
+      const yFrom = this._getSubpaneValY(f.from, bounds.min, bounds.max, topY, botY, h, ind);
+      const yTo = this._getSubpaneValY(f.to, bounds.min, bounds.max, topY, botY, h, ind);
+      const topFill = Math.min(yFrom, yTo);
+      const fillH = Math.abs(yFrom - yTo);
+      ctx.fillStyle = f.color || 'rgba(37, 99, 235, 0.08)';
+      ctx.fillRect(0, topFill, chartW, fillH);
+    }
+
+    // 2. Bands
+    for (const b of (res.bands || [])) {
+      ctx.fillStyle = b.fill || 'rgba(37, 99, 235, 0.08)';
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const u = b.upper[i], l = b.lower[i];
+        if (u === null || l === null) continue;
+        const x = this.barIndexToX(i);
+        const yU = this._getSubpaneValY(u, bounds.min, bounds.max, topY, botY, h, ind);
+        const yL = this._getSubpaneValY(l, bounds.min, bounds.max, topY, botY, h, ind);
+        ctx.fillRect(x - this.barSpacing / 2, Math.min(yU, yL), this.barSpacing, Math.abs(yU - yL));
+      }
+    }
+
+    // 3. Reference Horizontal Lines
+    for (const hl of (res.hlines || [])) {
+      const y = this._getSubpaneValY(hl.value, bounds.min, bounds.max, topY, botY, h, ind);
+      ctx.strokeStyle = hl.color || theme.refLine || '#475569';
+      ctx.setLineDash(hl.dashed ? [3, 3] : []);
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(chartW, y);
+      ctx.stroke();
+      ctx.fillStyle = hl.color || theme.textColor || '#64748b';
+      ctx.font = '9px JetBrains Mono, monospace';
+      ctx.fillText(hl.label || String(hl.value), chartW - 42, y - 2);
+    }
+
+    // 4. Script Plots
+    for (const p of (res.plots || [])) {
+      ctx.strokeStyle = p.color || '#3b82f6';
+      ctx.lineWidth = p.width || 1.8;
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      let started = false;
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const val = p.series[i];
+        if (val === null || isNaN(val)) continue;
+        const x = this.barIndexToX(i);
+        const y = this._getSubpaneValY(val, bounds.min, bounds.max, topY, botY, h, ind);
+        if (!started) { ctx.moveTo(x, y); started = true; }
+        else { ctx.lineTo(x, y); }
+      }
+      ctx.stroke();
+    }
+
+    // 5. Signal Shapes (Triangles, Diamonds, Circles, Text)
+    for (const shp of (res.shapes || [])) {
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        if (shp.conditions && shp.conditions[i]) {
+          const x = this.barIndexToX(i);
+          const isTop = shp.location === 'abovebar' || shp.location === 'top';
+          const y = isTop ? topY + 16 : botY - 16;
+          ctx.save();
+          ctx.fillStyle = shp.color || '#10b981';
+          ctx.beginPath();
+          if (shp.shape === 'triangleup') {
+            ctx.moveTo(x, y - 6);
+            ctx.lineTo(x - 5, y + 4);
+            ctx.lineTo(x + 5, y + 4);
+          } else if (shp.shape === 'triangledown') {
+            ctx.moveTo(x, y + 6);
+            ctx.lineTo(x - 5, y - 4);
+            ctx.lineTo(x + 5, y - 4);
+          } else if (shp.shape === 'diamond') {
+            ctx.moveTo(x, y - 5);
+            ctx.lineTo(x + 5, y);
+            ctx.lineTo(x, y + 5);
+            ctx.lineTo(x - 5, y);
+          } else {
+            ctx.arc(x, y, 4, 0, Math.PI * 2);
+          }
+          ctx.closePath();
+          ctx.fill();
+          if (shp.text) {
+            ctx.font = '9px JetBrains Mono, monospace';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = shp.color || '#10b981';
+            ctx.fillText(shp.text, x, isTop ? y - 8 : y + 14);
+          }
+          ctx.restore();
+        }
+      }
+    }
+
+    ctx.restore();
+  }
       ctx.restore();
     }
   }

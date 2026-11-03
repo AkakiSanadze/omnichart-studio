@@ -312,9 +312,22 @@
             <div class="script-toolbar">
               <label for="select-script-preset">Templates:</label>
               <select id="select-script-preset" class="form-select">
-                <option value="ema_cross">EMA Crossover + Signals</option>
-                <option value="keltner">Keltner Volatility Channel</option>
-                <option value="momentum">Custom RSI Momentum</option>
+                <optgroup label="⚡ My Custom Pine Indicators (ქასტამ ინდიკატორები)">
+                  <option value="adapt_efv">1. Adaptive EFV Indicator</option>
+                  <option value="fractal_harmonic">2. Fractal Harmonic Indicator</option>
+                  <option value="boiling_point">3. Enhanced Bitcoin Boiling Point</option>
+                  <option value="btc_confluence">4. BTC Confluence Indicator</option>
+                  <option value="btc_confluence_pi">5. BTC Confluence with Pi Cycle 2</option>
+                  <option value="global_liquidity">6. Global Liquidity Index for Crypto</option>
+                  <option value="global_m2">7. Global M2 Money Supply (USD)</option>
+                  <option value="uv_ov">8. Undervalued-Overvalued (UV-OV)</option>
+                  <option value="halving_profit">9. Bitcoin Halving Cycle Profit</option>
+                </optgroup>
+                <optgroup label="Standard Templates">
+                  <option value="ema_cross">EMA Crossover + Signals</option>
+                  <option value="keltner">Keltner Volatility Channel</option>
+                  <option value="momentum">Custom RSI Momentum</option>
+                </optgroup>
               </select>
               <input type="text" id="input-script-name" class="form-input" placeholder="Script Name" value="My Custom Indicator">
               <label class="checkbox-inline">
@@ -694,9 +707,10 @@
           <button type="button" id="btn-clear-ind-search" class="btn-clear-search" title="გასუფთავება" style="display: none;">✕</button>
         </div>
         <div class="indicator-filter-chips">
-          <button type="button" class="chip-filter active" data-filter="all">ყველა (32)</button>
-          <button type="button" class="chip-filter" data-filter="overlay">გრაფიკის ფენები (19)</button>
-          <button type="button" class="chip-filter" data-filter="oscillator">ოსცილატორები (13)</button>
+          <button type="button" class="chip-filter active" data-filter="all">ყველა (41)</button>
+          <button type="button" class="chip-filter" data-filter="overlay">გრაფიკის ფენები (20)</button>
+          <button type="button" class="chip-filter" data-filter="oscillator">ოსცილატორები (21)</button>
+          <button type="button" class="chip-filter" data-filter="custom">ქასტამ ინდიკატორები (9)</button>
         </div>
       </div>
 
@@ -709,8 +723,20 @@
                 <span class="col-icon">📈</span>
                 <h4>გრაფიკის ფენები (Main Chart Overlays)</h4>
               </div>
-              <span class="col-badge">19 ინდიკატორი</span>
+              <span class="col-badge">20 ინდიკატორი</span>
             </div>
+
+            <!-- Bitcoin Halving Cycle Profit (Custom Pine) -->
+            <label class="ind-card" data-category="overlay custom" data-name="bitcoin halving cycle profit halving btc 40w 80w 135w dca take profit ჰალვინგი ბიტკოინი">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-halving-profit">
+                <div>
+                  <div class="ind-name">Bitcoin Halving Cycle Profit <span class="color-dot" style="background: #f97316;"></span></div>
+                  <div class="ind-desc">Halving milestone lines, 40w/80w profit-taking zones & 135w DCA levels</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Custom Pine</span>
+            </label>
 
             <!-- EMA 20 -->
             <label class="ind-card" data-category="overlay" data-name="ema 20 exponential moving average">
@@ -948,8 +974,104 @@
                 <span class="col-icon">📊</span>
                 <h4>ქვედა პანელის ოსცილატორები (Sub-pane Oscillators)</h4>
               </div>
-              <span class="col-badge">13 ოსცილატორი</span>
+              <span class="col-badge">21 ოსცილატორი</span>
             </div>
+
+            <!-- 1. Adaptive EFV Indicator (Custom Pine) -->
+            <label class="ind-card" data-category="oscillator custom" data-name="adaptive efv indicator adaptefv energy frequency vibration rsi mfi stoch cci">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-adapt-efv">
+                <div>
+                  <div class="ind-name">Adaptive EFV Indicator (AdaptEFV) <span class="color-dot" style="background: #2563eb;"></span></div>
+                  <div class="ind-desc">Composite of Energy, Frequency & Vibration with volatility weighting</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Custom Pine</span>
+            </label>
+
+            <!-- 2. Fractal Harmonic Indicator (Custom Pine) -->
+            <label class="ind-card" data-category="oscillator custom" data-name="advanced multi-timeframe fractal harmonic indicator macd rsi cci atr xabcd fibonacci">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-fractal-harmonic">
+                <div>
+                  <div class="ind-name">Fractal Harmonic Indicator <span class="color-dot" style="background: #8b5cf6;"></span></div>
+                  <div class="ind-desc">Fractal dimension analysis combined with harmonic XABCD pattern detection</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Custom Pine</span>
+            </label>
+
+            <!-- 3. Boiling Point Indicator (Custom Pine) -->
+            <label class="ind-card" data-category="oscillator custom" data-name="enhanced bitcoin boiling point indicator დუღილის წერტილი აკუმულაცია სახიფათო ზონა boiling point">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-boiling-point">
+                <div>
+                  <div class="ind-name">Enhanced Bitcoin Boiling Point <span class="color-dot" style="background: #eab308;"></span></div>
+                  <div class="ind-desc">დუღილის წერტილი - აკუმულაციის, დუღილისა და სახიფათო ზონების დეტექტორი</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Custom Pine</span>
+            </label>
+
+            <!-- 4. BTC Confluence Indicator (Custom Pine) -->
+            <label class="ind-card" data-category="oscillator custom" data-name="btc confluence indicator rsi macd stoch stochrsi dmi kdj ad">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-btc-confluence">
+                <div>
+                  <div class="ind-name">BTC Confluence Indicator <span class="color-dot" style="background: #3b82f6;"></span></div>
+                  <div class="ind-desc">7-factor weighted momentum & volume confluence (RSI, MACD, Stoch, DMI, KDJ, A/D)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Custom Pine</span>
+            </label>
+
+            <!-- 5. BTC Confluence Indicator with Pi Cycle 2 (Custom Pine) -->
+            <label class="ind-card" data-category="oscillator custom" data-name="btc confluence indicator with pi cycle 2 pi cycle top bottom ma111 ma350">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-btc-confluence-pi">
+                <div>
+                  <div class="ind-name">BTC Confluence with Pi Cycle 2 <span class="color-dot" style="background: #a855f7;"></span></div>
+                  <div class="ind-desc">Confluence oscillator integrated with Pi Cycle Top/Bottom and position sizing</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Custom Pine</span>
+            </label>
+
+            <!-- 6. Global Liquidity Index for Crypto (Custom Pine) -->
+            <label class="ind-card" data-category="oscillator custom" data-name="global liquidity index for crypto fed ecb macro liquidity global m2 total market cap">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-global-liquidity">
+                <div>
+                  <div class="ind-name">Global Liquidity Index for Crypto <span class="color-dot" style="background: #eab308;"></span></div>
+                  <div class="ind-desc">Global central bank liquidity adjusted for crypto market cap & BTC dominance</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Custom Pine</span>
+            </label>
+
+            <!-- 7. Global M2 Money Supply (USD) with 10 SMA (Custom Pine) -->
+            <label class="ind-card" data-category="oscillator custom" data-name="global m2 money supply usd with 10 sma economics usm2 eum2 jpm2 cnm2 gbm2">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-global-m2">
+                <div>
+                  <div class="ind-name">Global M2 Money Supply with 10 SMA <span class="color-dot" style="background: #0284c7;"></span></div>
+                  <div class="ind-desc">Worldwide M2 money supply in Trillions USD across major economies</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Custom Pine</span>
+            </label>
+
+            <!-- 8. Undervalued-Overvalued Indicator (Custom Pine) -->
+            <label class="ind-card" data-category="oscillator custom" data-name="undervalued-overvalued indicator uv-ov uvov mean reversion percentage deviation">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-uvov">
+                <div>
+                  <div class="ind-name">Undervalued-Overvalued (UV-OV) <span class="color-dot" style="background: #10b981;"></span></div>
+                  <div class="ind-desc">Percentage deviation from moving average baseline with overbought/oversold bands</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Custom Pine</span>
+            </label>
 
             <!-- RSI 14 -->
             <label class="ind-card" data-category="oscillator" data-name="rsi 14 relative strength index momentum overbought oversold">

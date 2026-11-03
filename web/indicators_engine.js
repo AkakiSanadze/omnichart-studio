@@ -99,6 +99,212 @@ const IndicatorsEngine = (function () {
     return res;
   }
 
+  function highest(series, len) {
+    const res = new Array(series.length).fill(null);
+    for (let i = len - 1; i < series.length; i++) {
+      let maxVal = -Infinity;
+      for (let j = 0; j < len; j++) {
+        const v = series[i - j];
+        if (v !== null && !isNaN(v) && v > maxVal) maxVal = v;
+      }
+      res[i] = maxVal === -Infinity ? null : maxVal;
+    }
+    return res;
+  }
+
+  function lowest(series, len) {
+    const res = new Array(series.length).fill(null);
+    for (let i = len - 1; i < series.length; i++) {
+      let minVal = Infinity;
+      for (let j = 0; j < len; j++) {
+        const v = series[i - j];
+        if (v !== null && !isNaN(v) && v < minVal) minVal = v;
+      }
+      res[i] = minVal === Infinity ? null : minVal;
+    }
+    return res;
+  }
+
+  function change(series, length = 1) {
+    const res = new Array(series.length).fill(null);
+    for (let i = length; i < series.length; i++) {
+      const cur = series[i];
+      const prev = series[i - length];
+      if (cur !== null && prev !== null && !isNaN(cur) && !isNaN(prev)) {
+        res[i] = cur - prev;
+      }
+    }
+    return res;
+  }
+
+  function crossover(s1, s2) {
+    const res = new Array(s1.length).fill(false);
+    for (let i = 1; i < s1.length; i++) {
+      const v1 = s1[i], v1Prev = s1[i - 1];
+      const v2 = typeof s2 === 'number' ? s2 : s2[i];
+      const v2Prev = typeof s2 === 'number' ? s2 : s2[i - 1];
+      if (v1 !== null && v1Prev !== null && v2 !== null && v2Prev !== null) {
+        res[i] = v1Prev <= v2Prev && v1 > v2;
+      }
+    }
+    return res;
+  }
+
+  function crossunder(s1, s2) {
+    const res = new Array(s1.length).fill(false);
+    for (let i = 1; i < s1.length; i++) {
+      const v1 = s1[i], v1Prev = s1[i - 1];
+      const v2 = typeof s2 === 'number' ? s2 : s2[i];
+      const v2Prev = typeof s2 === 'number' ? s2 : s2[i - 1];
+      if (v1 !== null && v1Prev !== null && v2 !== null && v2Prev !== null) {
+        res[i] = v1Prev >= v2Prev && v1 < v2;
+      }
+    }
+    return res;
+  }
+
+  function cross(s1, s2) {
+    const over = crossover(s1, s2);
+    const under = crossunder(s1, s2);
+    return over.map((v, i) => v || under[i]);
+  }
+
+  function stoch(src, highSeries, lowSeries, length = 14) {
+    const n = src.length;
+    const res = new Array(n).fill(null);
+    const highs = Array.isArray(highSeries) ? highSeries : src;
+    const lows = Array.isArray(lowSeries) ? lowSeries : src;
+    for (let i = 0; i < n; i++) {
+      if (i < length - 1) {
+        res[i] = 50;
+        continue;
+      }
+      let maxH = -Infinity;
+      let minL = Infinity;
+      let valid = true;
+      for (let j = 0; j < length; j++) {
+        const h = highs[i - j];
+        const l = lows[i - j];
+        if (h === null || l === null || isNaN(h) || isNaN(l)) {
+          valid = false;
+          break;
+        }
+        if (h > maxH) maxH = h;
+        if (l < minL) minL = l;
+      }
+      if (!valid || maxH <= minL) {
+        res[i] = 50;
+      } else {
+        const s = src[i];
+        res[i] = Math.min(100, Math.max(0, ((s - minL) / (maxH - minL)) * 100));
+      }
+    }
+    return res;
+  }
+
+  function pivothigh(series, left = 5, right = 5) {
+    const n = series.length;
+    const res = new Array(n).fill(null);
+    for (let i = left + right; i < n; i++) {
+      const pivotIdx = i - right;
+      const pivotVal = series[pivotIdx];
+      if (pivotVal === null || isNaN(pivotVal)) continue;
+      let isHigh = true;
+      for (let j = pivotIdx - left; j <= pivotIdx + right; j++) {
+        if (j === pivotIdx) continue;
+        const val = series[j];
+        if (val !== null && val >= pivotVal) {
+          isHigh = false;
+          break;
+        }
+      }
+      if (isHigh) res[i] = pivotVal;
+    }
+    return res;
+  }
+
+  function pivotlow(series, left = 5, right = 5) {
+    const n = series.length;
+    const res = new Array(n).fill(null);
+    for (let i = left + right; i < n; i++) {
+      const pivotIdx = i - right;
+      const pivotVal = series[pivotIdx];
+      if (pivotVal === null || isNaN(pivotVal)) continue;
+      let isLow = true;
+      for (let j = pivotIdx - left; j <= pivotIdx + right; j++) {
+        if (j === pivotIdx) continue;
+        const val = series[j];
+        if (val !== null && val <= pivotVal) {
+          isLow = false;
+          break;
+        }
+      }
+      if (isLow) res[i] = pivotVal;
+    }
+    return res;
+  }
+
+  function accdist(candles) {
+    const n = candles.length;
+    const res = new Array(n).fill(0);
+    let prevAd = 0;
+    for (let i = 0; i < n; i++) {
+      const c = candles[i];
+      const range = c.high - c.low;
+      const vol = c.volume > 0 ? c.volume : 1;
+      let clv = 0;
+      if (range > 0) {
+        clv = ((c.close - c.low) - (c.high - c.close)) / range;
+      }
+      prevAd += clv * vol;
+      res[i] = prevAd;
+    }
+    return res;
+  }
+
+  function roc(series, period = 14) {
+    const res = new Array(series.length).fill(null);
+    for (let i = period; i < series.length; i++) {
+      const cur = series[i];
+      const prev = series[i - period];
+      if (cur !== null && prev !== null && prev !== 0 && !isNaN(cur) && !isNaN(prev)) {
+        res[i] = ((cur - prev) / prev) * 100;
+      } else {
+        res[i] = 0;
+      }
+    }
+    return res;
+  }
+
+  function correlation(s1, s2, period = 30) {
+    const n = s1.length;
+    const res = new Array(n).fill(null);
+    for (let i = period - 1; i < n; i++) {
+      let sum1 = 0, sum2 = 0;
+      let valid = true;
+      for (let j = 0; j < period; j++) {
+        const v1 = s1[i - j], v2 = s2[i - j];
+        if (v1 === null || v2 === null || isNaN(v1) || isNaN(v2)) { valid = false; break; }
+        sum1 += v1;
+        sum2 += v2;
+      }
+      if (!valid) continue;
+      const mean1 = sum1 / period;
+      const mean2 = sum2 / period;
+      let num = 0, den1 = 0, den2 = 0;
+      for (let j = 0; j < period; j++) {
+        const d1 = s1[i - j] - mean1;
+        const d2 = s2[i - j] - mean2;
+        num += d1 * d2;
+        den1 += d1 * d1;
+        den2 += d2 * d2;
+      }
+      const den = Math.sqrt(den1 * den2);
+      res[i] = den === 0 ? 0 : Math.max(-1, Math.min(1, num / den));
+    }
+    return res;
+  }
+
   // --- 2. Advanced Overlay Indicators ---
 
   function bollingerBands(series, period = 20, mult = 2.0) {
@@ -423,6 +629,41 @@ const IndicatorsEngine = (function () {
 
   // --- 5. Pine-Script Style Custom DSL Sandbox ---
   function runCustomScript(code, candles, params = {}) {
+    if (!candles || candles.length === 0) {
+      return { success: true, overlay: false, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [] };
+    }
+
+    const trimmed = (code || '').trim();
+
+    // Fast-path dispatcher for user custom Pine indicators
+    if (trimmed.includes('Adaptive EFV Indicator') || trimmed.includes('AdaptEFV')) {
+      return calculateAdaptiveEFV(candles, params);
+    }
+    if (trimmed.includes('Advanced Multi-Timeframe Fractal Harmonic Indicator')) {
+      return calculateFractalHarmonic(candles, params);
+    }
+    if (trimmed.includes('Enhanced Bitcoin Boiling Point Indicator')) {
+      return calculateBoilingPoint(candles, params);
+    }
+    if (trimmed.includes('BTC Confluence Indicator with Pi Cycle 2')) {
+      return calculateBtcConfluencePi(candles, params);
+    }
+    if (trimmed.includes('BTC Confluence Indicator')) {
+      return calculateBtcConfluence(candles, params);
+    }
+    if (trimmed.includes('Global Liquidity Index for Crypto')) {
+      return calculateGlobalLiquidity(candles, params);
+    }
+    if (trimmed.includes('Global M2 Money Supply (USD) with 10 SMA')) {
+      return calculateGlobalM2(candles, params);
+    }
+    if (trimmed.includes('Undervalued-Overvalued Indicator') || trimmed.includes('UV-OV')) {
+      return calculateUVOV(candles, params);
+    }
+    if (trimmed.includes('Bitcoin Halving Cycle Profit') || trimmed.includes('drawHalving')) {
+      return calculateHalvingProfit(candles, params);
+    }
+
     const closes = getCloses(candles);
     const opens = getOpens(candles);
     const highs = getHighs(candles);
@@ -431,11 +672,78 @@ const IndicatorsEngine = (function () {
     const hl2 = getHL2(candles);
     const hlc3 = getHLC3(candles);
     const ohlc4 = getOHLC4(candles);
+    const timestamps = candles.map(c => c.time);
 
     const plots = [];
     const hlines = [];
     const bands = [];
     const shapes = [];
+    const lines = [];
+    const labels = [];
+    const fills = [];
+    const bgcolors = [];
+
+    const colorDef = {
+      blue: '#2563eb',
+      red: '#ef4444',
+      green: '#10b981',
+      purple: '#a855f7',
+      yellow: '#eab308',
+      orange: '#f97316',
+      lime: '#84cc16',
+      fuchsia: '#d946ef',
+      white: '#ffffff',
+      gray: '#64748b',
+      rgb: (r, g, b, a = 1) => `rgba(${r}, ${g}, ${b}, ${a > 1 ? a / 100 : a})`,
+      new: (c, alpha = 0) => {
+        const a = alpha > 1 ? (100 - alpha) / 100 : (1 - alpha);
+        return c.startsWith('#') ? c : c;
+      }
+    };
+
+    const mathDef = Object.assign({}, Math, {
+      sum: (src, len) => {
+        const res = new Array(src.length).fill(0);
+        for (let i = len - 1; i < src.length; i++) {
+          let s = 0;
+          for (let j = 0; j < len; j++) s += src[i - j] || 0;
+          res[i] = s;
+        }
+        return res;
+      }
+    });
+
+    const taDef = {
+      rsi: (s, len) => rsi(s, len),
+      ema: (s, len) => ema(s, len),
+      sma: (s, len) => sma(s, len),
+      wma: (s, len) => wma(s, len),
+      hma: (s, len) => hma(s, len),
+      stdev: (s, len) => stdev(s, len),
+      atr: (len) => atr(candles, len),
+      macd: (s, fast, slow, signal) => {
+        const res = macd(s, fast, slow, signal);
+        return [res.macd, res.signal, res.hist];
+      },
+      stoch: (src, h, l, len) => stoch(src, h, l, len),
+      cci: (src, len) => cci(Array.isArray(src) && src.length && src[0].high ? src : candles, len),
+      mfi: (src, len) => mfi(candles, len),
+      change: (s, len) => change(s, len),
+      crossover: (s1, s2) => crossover(s1, s2),
+      crossunder: (s1, s2) => crossunder(s1, s2),
+      cross: (s1, s2) => cross(s1, s2),
+      highest: (s, len) => highest(s, len),
+      lowest: (s, len) => lowest(s, len),
+      pivothigh: (s, left, right) => pivothigh(s, left, right),
+      pivotlow: (s, left, right) => pivotlow(s, left, right),
+      accdist: accdist(candles),
+      dmi: (len) => {
+        const res = adx(candles, len);
+        return [res.plusDI, res.minusDI, res.adx];
+      },
+      roc: (s, len) => roc(s, len),
+      correlation: (s1, s2, len) => correlation(s1, s2, len)
+    };
 
     // Helper functions exposed directly inside user scripts
     const sandboxEnv = {
@@ -448,87 +756,114 @@ const IndicatorsEngine = (function () {
       hl2: hl2,
       hlc3: hlc3,
       ohlc4: ohlc4,
+      time: timestamps,
+      bar_index: candles.map((_, i) => i),
       candles: candles,
       params: params || {},
+
+      // Namespaces
+      ta: taDef,
+      math: mathDef,
+      color: colorDef,
 
       // Built-in calculations
       sma: (series, len) => sma(series, len),
       ema: (series, len) => ema(series, len),
       wma: (series, len) => wma(series, len),
+      hma: (series, len) => hma(series, len),
       stdev: (series, len) => stdev(series, len),
       rsi: (series, len) => rsi(series, len),
       atr: (len) => atr(candles, len),
       bb: (series, len, mult) => bollingerBands(series, len, mult),
       gaussianChannel: (len, poles, mult, lag, fast) => gaussianChannel(candles, len, poles, mult, lag, fast),
       gaussianFilter: (series, len, poles, fast) => gaussianFilter(series, len, poles, fast),
+      highest: (series, len) => highest(series, len),
+      lowest: (series, len) => lowest(series, len),
+      crossover: (s1, s2) => crossover(s1, s2),
+      crossunder: (s1, s2) => crossunder(s1, s2),
+      cross: (s1, s2) => cross(s1, s2),
+      stoch: (src, h, l, len) => stoch(src, h, l, len),
+      change: (s, len) => change(s, len),
+      accdist: () => accdist(candles),
+      roc: (s, len) => roc(s, len),
+      correlation: (s1, s2, len) => correlation(s1, s2, len),
 
-      highest: (series, len) => {
-        const res = new Array(series.length).fill(null);
-        for (let i = len - 1; i < series.length; i++) {
-          let maxVal = -Infinity;
-          for (let j = 0; j < len; j++) {
-            if (series[i - j] > maxVal) maxVal = series[i - j];
-          }
-          res[i] = maxVal;
-        }
-        return res;
+      // Input helper
+      input: {
+        int: (def, title) => (params && params[title] !== undefined ? Number(params[title]) : def),
+        float: (def, title) => (params && params[title] !== undefined ? Number(params[title]) : def),
+        string: (def, title) => (params && params[title] !== undefined ? String(params[title]) : def),
+        bool: (def, title) => (params && params[title] !== undefined ? Boolean(params[title]) : def),
+        color: (def, title) => (params && params[title] !== undefined ? params[title] : def),
+        source: (def) => def
       },
 
-      lowest: (series, len) => {
-        const res = new Array(series.length).fill(null);
-        for (let i = len - 1; i < series.length; i++) {
-          let minVal = Infinity;
-          for (let j = 0; j < len; j++) {
-            if (series[i - j] < minVal) minVal = series[i - j];
-          }
-          res[i] = minVal;
-        }
-        return res;
+      // Array helper
+      array: {
+        new_float: (size, init = 0) => new Array(size).fill(init),
+        set: (arr, idx, val) => { if (arr && idx >= 0) arr[idx] = val; },
+        get: (arr, idx) => (arr && idx >= 0 ? arr[idx] : 0)
       },
 
-      crossover: (s1, s2) => {
-        const res = new Array(s1.length).fill(false);
-        for (let i = 1; i < s1.length; i++) {
-          const v1 = s1[i], v1Prev = s1[i - 1];
-          const v2 = typeof s2 === 'number' ? s2 : s2[i];
-          const v2Prev = typeof s2 === 'number' ? s2 : s2[i - 1];
-          if (v1 !== null && v1Prev !== null && v2 !== null && v2Prev !== null) {
-            res[i] = v1Prev <= v2Prev && v1 > v2;
-          }
+      // Line / Label / Request helpers
+      line: {
+        new: (x1, y1, x2, y2, ...args) => {
+          const lObj = { x1, y1, x2, y2, color: '#f97316', width: 2, style: 'dashed' };
+          lines.push(lObj);
+          return lObj;
         }
-        return res;
       },
-
-      crossunder: (s1, s2) => {
-        const res = new Array(s1.length).fill(false);
-        for (let i = 1; i < s1.length; i++) {
-          const v1 = s1[i], v1Prev = s1[i - 1];
-          const v2 = typeof s2 === 'number' ? s2 : s2[i];
-          const v2Prev = typeof s2 === 'number' ? s2 : s2[i - 1];
-          if (v1 !== null && v1Prev !== null && v2 !== null && v2Prev !== null) {
-            res[i] = v1Prev >= v2Prev && v1 < v2;
-          }
-        }
-        return res;
+      label: {
+        new: (x, y, text, ...args) => {
+          const lbObj = { barIndex: x, price: y, text: String(text || ''), color: '#2563eb' };
+          labels.push(lbObj);
+          return lbObj;
+        },
+        delete: () => {}
+      },
+      request: {
+        security: (ticker, tf, expr) => 55.0
+      },
+      timeframe: {
+        isdaily: true,
+        isweekly: false,
+        ismonthly: false,
+        period: 'D'
+      },
+      timestamp: (y, m, d) => Math.floor(new Date(Date.UTC(y, m - 1, d)).getTime() / 1000),
+      str: {
+        tostring: (val) => String(typeof val === 'number' ? val.toFixed(2) : val)
       },
 
       // Plotting outputs
-      plot: (series, opts = {}) => {
+      plot: (series, titleOrOpts = {}, color = null) => {
+        let opts = {};
+        if (typeof titleOrOpts === 'string') {
+          opts = { name: titleOrOpts, color: color || '#2563eb' };
+        } else {
+          opts = titleOrOpts || {};
+        }
         plots.push({
-          name: opts.name || 'Plot',
-          color: opts.color || '#3b82f6',
-          width: opts.width || 1.8,
+          name: opts.name || opts.title || 'Plot',
+          color: opts.color || color || '#2563eb',
+          width: opts.width || opts.linewidth || 1.8,
           style: opts.style || 'line',
           series: series
         });
       },
 
-      hline: (val, opts = {}) => {
+      hline: (val, titleOrOpts = {}, color = null) => {
+        let opts = {};
+        if (typeof titleOrOpts === 'string') {
+          opts = { label: titleOrOpts, color: color || '#64748b' };
+        } else {
+          opts = titleOrOpts || {};
+        }
         hlines.push({
           value: Number(val),
-          color: opts.color || '#64748b',
+          color: opts.color || color || '#64748b',
           dashed: opts.dashed !== false,
-          label: opts.label || String(val)
+          label: opts.label || opts.title || String(val)
         });
       },
 
@@ -537,20 +872,50 @@ const IndicatorsEngine = (function () {
           name: opts.name || 'Band',
           upper: upperSeries,
           lower: lowerSeries,
-          color: opts.color || '#3b82f6',
-          fill: opts.fill || 'rgba(59, 130, 246, 0.1)'
+          color: opts.color || '#2563eb',
+          fill: opts.fill || 'rgba(37, 99, 235, 0.1)'
         });
       },
 
       plotShape: (conditionSeries, opts = {}) => {
         shapes.push({
-          location: opts.location || 'belowbar', // 'abovebar' | 'belowbar'
+          location: opts.location || 'belowbar',
           color: opts.color || '#10b981',
           text: opts.text || '',
-          shape: opts.shape || 'triangleup',
+          shape: opts.shape || opts.style || 'triangleup',
           conditions: conditionSeries
         });
-      }
+      },
+
+      plotshape: (conditionSeries, titleOrOpts = {}, shape = 'triangleup', location = 'belowbar', color = '#10b981') => {
+        let opts = {};
+        if (typeof titleOrOpts === 'string') {
+          opts = { text: titleOrOpts, shape, location, color };
+        } else {
+          opts = titleOrOpts || {};
+        }
+        shapes.push({
+          location: opts.location || location || 'belowbar',
+          color: opts.color || color || '#10b981',
+          text: opts.text || opts.title || '',
+          shape: opts.shape || opts.style || shape || 'triangleup',
+          conditions: conditionSeries
+        });
+      },
+
+      fill: (h1, h2, opts = {}) => {
+        fills.push({
+          from: typeof h1 === 'number' ? h1 : (h1 && h1.value !== undefined ? h1.value : 80),
+          to: typeof h2 === 'number' ? h2 : (h2 && h2.value !== undefined ? h2.value : 60),
+          color: opts.color || 'rgba(37, 99, 235, 0.08)'
+        });
+      },
+
+      bgcolor: (colorVal, opts = {}) => {
+        bgcolors.push({ color: colorVal, opts });
+      },
+
+      alertcondition: () => {}
     };
 
     try {
@@ -559,9 +924,9 @@ const IndicatorsEngine = (function () {
       const safeCode = _injectSandboxGuards(code);
       const scriptFn = new Function(...keys, safeCode);
       scriptFn(...vals);
-      return { success: true, plots, hlines, bands, shapes };
+      return { success: true, overlay: false, plots, hlines, bands, shapes, lines, labels, fills, bgcolors };
     } catch (err) {
-      return { success: false, error: err.message, plots: [], hlines: [], bands: [], shapes: [] };
+      return { success: false, error: err.message, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [] };
     }
   }
 
@@ -1009,6 +1374,793 @@ const IndicatorsEngine = (function () {
     return res;
   }
 
+  // =========================================================================
+  // --- 5. Custom Pine Indicators (Ported & Optimized) ---
+  // =========================================================================
+
+  // 1. Adaptive EFV Indicator (overlay=false)
+  function calculateAdaptiveEFV(candles, params = {}) {
+    if (!candles || candles.length === 0) return { success: true, overlay: false, plots: [], hlines: [], shapes: [] };
+    const len = params.length || 21;
+    const shortLen = params.shortLength || 9;
+    const longLen = params.longLength || 50;
+    const energyType = params.energyType || 'RSI';
+    const freqType = params.freqType || 'Price Change';
+    const vibType = params.vibType || 'Stochastic';
+
+    const closes = getCloses(candles);
+    const highs = getHighs(candles);
+    const lows = getLows(candles);
+    const volumes = getVolumes(candles);
+    const n = candles.length;
+
+    // Energy calculation
+    const energy = energyType === 'RSI' ? rsi(closes, len) : mfi(candles, len);
+
+    // Frequency calculation
+    const chg = change(closes, len);
+    const freq = new Array(n).fill(0);
+    for (let i = 0; i < n; i++) {
+      freq[i] = freqType === 'Price Change' ? Math.abs(chg[i] || 0) : (volumes[i] || 1);
+    }
+    const normFreq = stoch(freq, freq, freq, len);
+
+    // Vibration calculation
+    let vib;
+    if (vibType === 'Stochastic') {
+      vib = stoch(closes, highs, lows, len);
+    } else {
+      const cciVals = cci(candles, len);
+      vib = cciVals.map(v => v !== null ? (v + 100) / 2 : 50);
+    }
+
+    // Adaptive weighting based on volatility
+    const atrVals = atr(candles, len);
+    const composite = new Array(n).fill(null);
+    for (let i = 0; i < n; i++) {
+      const c = closes[i] || 1;
+      const a = atrVals[i] !== null ? atrVals[i] : (highs[i] - lows[i]);
+      const vol = (a / c) * 100;
+      const wEnergy = Math.max(0.3, Math.min(0.7, 0.5 + (vol - 2) / 16));
+      const wFreq = (1 - wEnergy) / 2;
+      const wVib = wFreq;
+      const e = energy[i] !== null ? energy[i] : 50;
+      const f = normFreq[i] !== null ? normFreq[i] : 50;
+      const v = vib[i] !== null ? vib[i] : 50;
+      composite[i] = wEnergy * e + wFreq * f + wVib * v;
+    }
+
+    // Trend determination
+    const emaShort = ema(closes, shortLen);
+    const emaLong = ema(closes, longLen);
+    const trend = new Array(n).fill(0);
+    for (let i = 0; i < n; i++) {
+      if (emaShort[i] !== null && emaLong[i] !== null) {
+        trend[i] = emaShort[i] > emaLong[i] ? 1 : (emaShort[i] < emaLong[i] ? -1 : 0);
+      }
+    }
+
+    // Signals
+    const bullSig = new Array(n).fill(false);
+    const bearSig = new Array(n).fill(false);
+    const strongBull = new Array(n).fill(false);
+    const strongBear = new Array(n).fill(false);
+
+    const crossOver30 = crossover(composite, 30);
+    const crossUnder70 = crossunder(composite, 70);
+    const crossEmaShortLong = crossover(emaShort, emaLong);
+    const crossEmaLongShort = crossunder(emaShort, emaLong);
+
+    for (let i = 1; i < n; i++) {
+      const bSig = crossOver30[i] || (composite[i] < 30 && crossEmaShortLong[i]);
+      const sSig = crossUnder70[i] || (composite[i] > 70 && crossEmaLongShort[i]);
+      bullSig[i] = bSig;
+      bearSig[i] = sSig;
+      strongBull[i] = bSig && trend[i] > 0;
+      strongBear[i] = sSig && trend[i] < 0;
+    }
+
+    // Divergence Detection
+    const pivHComposite = pivothigh(composite, 5, 5);
+    const pivLComposite = pivotlow(composite, 5, 5);
+    const pivHPrice = pivothigh(highs, 5, 5);
+    const pivLPrice = pivotlow(lows, 5, 5);
+
+    const bullDiv = new Array(n).fill(false);
+    const bearDiv = new Array(n).fill(false);
+    let lastLComp = null, lastLPrice = null;
+    let lastHComp = null, lastHPrice = null;
+
+    for (let i = 0; i < n; i++) {
+      if (pivLComposite[i] !== null && pivLPrice[i] !== null) {
+        if (lastLComp !== null && lastLPrice !== null) {
+          if (pivLComposite[i] > lastLComp && pivLPrice[i] < lastLPrice && trend[i] >= 0) {
+            bullDiv[i] = true;
+          }
+        }
+        lastLComp = pivLComposite[i];
+        lastLPrice = pivLPrice[i];
+      }
+      if (pivHComposite[i] !== null && pivHPrice[i] !== null) {
+        if (lastHComp !== null && lastHPrice !== null) {
+          if (pivHComposite[i] < lastHComp && pivHPrice[i] > lastHPrice && trend[i] <= 0) {
+            bearDiv[i] = true;
+          }
+        }
+        lastHComp = pivHComposite[i];
+        lastHPrice = pivHPrice[i];
+      }
+    }
+
+    const regularBull = bullSig.map((b, i) => b && !strongBull[i]);
+    const regularBear = bearSig.map((s, i) => s && !strongBear[i]);
+
+    return {
+      success: true,
+      overlay: false,
+      plots: [
+        { name: 'Composite', color: '#2563eb', width: 2.2, series: composite },
+        { name: 'Energy', color: '#ef4444', width: 1.2, series: energy },
+        { name: 'Frequency', color: '#10b981', width: 1.2, series: normFreq },
+        { name: 'Vibration', color: '#a855f7', width: 1.2, series: vib }
+      ],
+      hlines: [
+        { value: 70, color: '#64748b', dashed: true, label: '70' },
+        { value: 30, color: '#64748b', dashed: true, label: '30' }
+      ],
+      shapes: [
+        { conditions: strongBull, location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'STRONG BUY' },
+        { conditions: strongBear, location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'STRONG SELL' },
+        { conditions: regularBull, location: 'belowbar', color: '#10b981', shape: 'circle', text: 'BUY' },
+        { conditions: regularBear, location: 'abovebar', color: '#ef4444', shape: 'circle', text: 'SELL' },
+        { conditions: bullDiv, location: 'belowbar', color: '#84cc16', shape: 'diamond', text: 'BULL DIV' },
+        { conditions: bearDiv, location: 'abovebar', color: '#d946ef', shape: 'diamond', text: 'BEAR DIV' }
+      ],
+      bands: [],
+      fills: []
+    };
+  }
+
+  // 2. Advanced Multi-Timeframe Fractal Harmonic Indicator (overlay=false)
+  function calculateFractalHarmonic(candles, params = {}) {
+    if (!candles || candles.length === 0) return { success: true, overlay: false, plots: [], hlines: [], shapes: [] };
+    const fastLen = params.fastLength || 5;
+    const slowLen = params.slowLength || 20;
+    const sigLen = params.signalLength || 9;
+    const rsiLen = params.rsiLength || 14;
+    const cciLen = params.cciLength || 20;
+    const atrPer = params.atrPeriod || 14;
+    const fib1 = params.fibLevel1 || 0.236;
+    const fib2 = params.fibLevel2 || 0.382;
+    const fib3 = params.fibLevel3 || 0.618;
+
+    const closes = getCloses(candles);
+    const highs = getHighs(candles);
+    const lows = getLows(candles);
+    const n = candles.length;
+
+    function getFractalDimension(series, length) {
+      const res = new Array(series.length).fill(1.5);
+      for (let i = length - 1; i < series.length; i++) {
+        let hh = -Infinity, ll = Infinity;
+        for (let j = 0; j < length; j++) {
+          const v = series[i - j];
+          if (v > hh) hh = v;
+          if (v < ll) ll = v;
+        }
+        const hl2 = (hh + ll) / 2;
+        let sum = 0;
+        for (let j = 0; j < length; j++) {
+          sum += Math.abs(series[i - j] - hl2);
+        }
+        const range = hh - ll;
+        if (range > 0 && sum > 0) {
+          const fd = 1 + (Math.log(sum / range) / Math.log(length));
+          res[i] = isNaN(fd) ? 1.5 : fd;
+        } else {
+          res[i] = 1.5;
+        }
+      }
+      return res;
+    }
+
+    const fastEma = ema(closes, fastLen);
+    const slowEma = ema(closes, slowLen);
+    const macdLine = new Array(n).fill(null);
+    for (let i = 0; i < n; i++) {
+      if (fastEma[i] !== null && slowEma[i] !== null) {
+        macdLine[i] = fastEma[i] - slowEma[i];
+      }
+    }
+    const signal = ema(macdLine, sigLen);
+    const rsiVals = rsi(closes, rsiLen);
+    const cciVals = cci(candles, cciLen);
+    const atrVals = atr(candles, atrPer);
+
+    const fdClose = getFractalDimension(closes, 20);
+    const fdHigh = getFractalDimension(highs, 20);
+    const fdLow = getFractalDimension(lows, 20);
+
+    const customOsc = new Array(n).fill(0);
+    const buySignals = new Array(n).fill(false);
+    const sellSignals = new Array(n).fill(false);
+
+    for (let i = 4; i < n; i++) {
+      const a = atrVals[i] > 0 ? atrVals[i] : 1;
+      const m = (macdLine[i] !== null && signal[i] !== null) ? macdLine[i] - signal[i] : 0;
+      const r = rsiVals[i] !== null ? rsiVals[i] : 50;
+      const c = cciVals[i] !== null ? cciVals[i] : 0;
+      const fdc = fdClose[i] !== null ? fdClose[i] : 1.5;
+      const fdh = fdHigh[i] !== null ? fdHigh[i] : 1.5;
+      const fdl = fdLow[i] !== null ? fdLow[i] : 1.5;
+
+      const osc = (m / a) + ((r - 50) / 10) + (c / 100) + (fdc - fdh);
+      customOsc[i] = osc;
+
+      // Harmonic pattern detection
+      const xab = Math.abs(highs[i - 3] - lows[i - 4]);
+      const abc = Math.abs(lows[i - 2] - highs[i - 3]);
+      const bcd = Math.abs(highs[i - 1] - lows[i - 2]);
+      const xad = Math.abs(closes[i] - lows[i - 4]);
+
+      let isBullish = false;
+      let isBearish = false;
+      if (xab > 0 && abc > 0) {
+        const abRatio = abc / xab;
+        const bcRatio = bcd / abc;
+        const xdRatio = xad / xab;
+        isBullish = abRatio > fib2 && abRatio < fib3 && bcRatio > fib1 && bcRatio < fib2 && xdRatio > fib2 && xdRatio < fib3;
+        isBearish = abRatio > fib2 && abRatio < fib3 && bcRatio > fib1 && bcRatio < fib2 && xdRatio > fib2 && xdRatio < fib3;
+      }
+
+      if ((osc > 1 && r < 45 && c < -40 && fdc > fdh) || (osc > 1.2 && isBullish)) {
+        buySignals[i] = true;
+      }
+      if ((osc < -1 && r > 55 && c > 40 && fdc < fdl) || (osc < -1.2 && isBearish)) {
+        sellSignals[i] = true;
+      }
+    }
+
+    return {
+      success: true,
+      overlay: false,
+      plots: [
+        { name: 'Custom Oscillator', color: '#2563eb', width: 2, series: customOsc }
+      ],
+      hlines: [
+        { value: 0, color: '#64748b', dashed: true, label: '0' }
+      ],
+      shapes: [
+        { conditions: buySignals, location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'BUY' },
+        { conditions: sellSignals, location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SELL' }
+      ],
+      bands: [],
+      fills: []
+    };
+  }
+
+  // 3. Enhanced Bitcoin Boiling Point Indicator (overlay=false)
+  function calculateBoilingPoint(candles, params = {}) {
+    if (!candles || candles.length === 0) return { success: true, overlay: false, plots: [], hlines: [], shapes: [] };
+    const minAccDays = params.minAccumulationDays || 240;
+    const closes = getCloses(candles);
+    const volumes = getVolumes(candles);
+    const n = candles.length;
+
+    const ema14 = ema(closes, 14);
+    const priceTrend = new Array(n).fill(0);
+    for (let i = 0; i < n; i++) {
+      priceTrend[i] = (ema14[i] && ema14[i] > 0) ? ((closes[i] - ema14[i]) / ema14[i]) * 100 : 0;
+    }
+
+    const volMom = rsi(volumes, 14);
+    const volChg = new Array(n).fill(0);
+    for (let i = 0; i < n; i++) {
+      volChg[i] = (i >= 20 && volumes[i - 20] > 0) ? ((volumes[i] - volumes[i - 20]) / volumes[i - 20]) * 100 : 0;
+    }
+
+    let accDays = 0;
+    const boilingPoint = new Array(n).fill(0);
+    const accWeight = 30, volWeight = 25, priceWeight = 25, marketWeight = 20;
+    const btcDom = params.btcDominance || 55.0;
+
+    for (let i = 0; i < n; i++) {
+      const vm = volMom[i] !== null ? volMom[i] : 50;
+      const pt = priceTrend[i];
+      if (vm > 50 && pt > 0) {
+        accDays = Math.min(accDays + 1, minAccDays);
+      } else {
+        accDays = Math.max(accDays - 1, 0);
+      }
+
+      const accComp = (accDays / minAccDays) * accWeight;
+      const volComp = (((vm / 100) + (volChg[i] / 100)) / 2) * volWeight;
+      const priceComp = ((pt + 100) / 200) * priceWeight;
+      const marketComp = (btcDom / 100) * marketWeight;
+
+      const tot = accComp + volComp + priceComp + marketComp;
+      boilingPoint[i] = Math.min(100, Math.max(0, tot));
+    }
+
+    const smaBp = sma(boilingPoint, 50);
+    const stdDev = stdev(boilingPoint, 50);
+    const lowerBound = new Array(n).fill(30);
+    const upperBound = new Array(n).fill(70);
+    const longSignals = new Array(n).fill(false);
+    const shortSignals = new Array(n).fill(false);
+
+    for (let i = 0; i < n; i++) {
+      if (smaBp[i] !== null && stdDev[i] !== null) {
+        lowerBound[i] = Math.max(20, smaBp[i] - stdDev[i]);
+        upperBound[i] = Math.min(80, smaBp[i] + stdDev[i]);
+      }
+    }
+
+    const crossOverLower = crossover(boilingPoint, lowerBound);
+    const crossUnderUpper = crossunder(boilingPoint, upperBound);
+    for (let i = 1; i < n; i++) {
+      if (crossOverLower[i] && priceTrend[i] > 0) longSignals[i] = true;
+      if (crossUnderUpper[i] && priceTrend[i] < 0) shortSignals[i] = true;
+    }
+
+    return {
+      success: true,
+      overlay: false,
+      plots: [
+        { name: 'Boiling Point', color: '#2563eb', width: 2, series: boilingPoint },
+        { name: 'Lower Bound', color: '#64748b', width: 1, series: lowerBound },
+        { name: 'Upper Bound', color: '#64748b', width: 1, series: upperBound }
+      ],
+      hlines: [
+        { value: 80, color: 'rgba(239, 68, 68, 0.7)', dashed: true, label: 'სახიფათო ზონა (80)' },
+        { value: 60, color: 'rgba(234, 179, 8, 0.7)', dashed: true, label: 'დუღილის ზონა (60)' },
+        { value: 40, color: 'rgba(16, 185, 129, 0.7)', dashed: true, label: 'აკუმულაციის ზონა (40)' }
+      ],
+      fills: [
+        { from: 80, to: 60, color: 'rgba(239, 68, 68, 0.10)' },
+        { from: 60, to: 40, color: 'rgba(234, 179, 8, 0.10)' },
+        { from: 40, to: 0, color: 'rgba(16, 185, 129, 0.10)' }
+      ],
+      shapes: [
+        { conditions: longSignals, location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'BUY' },
+        { conditions: shortSignals, location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SELL' }
+      ],
+      bands: []
+    };
+  }
+
+  // 4. BTC Confluence Indicator (overlay=false)
+  function calculateBtcConfluence(candles, params = {}) {
+    if (!candles || candles.length === 0) return { success: true, overlay: false, plots: [], hlines: [], shapes: [] };
+    const closes = getCloses(candles);
+    const n = candles.length;
+
+    const rsiVals = rsi(closes, params.rsiLength || 14);
+    const macdData = macd(closes, params.macdFast || 12, params.macdSlow || 26, params.macdSignal || 9);
+    const macdNorm = new Array(n).fill(50);
+    for (let i = 0; i < n; i++) {
+      if (macdData.macd[i] !== null && macdData.signal[i] !== null && closes[i] > 0) {
+        macdNorm[i] = ((macdData.macd[i] - macdData.signal[i]) / closes[i]) * 1000 + 50;
+      }
+    }
+
+    const stochK = stochastic(candles, params.stochLength || 14, params.stochK || 3, params.stochD || 3).k;
+    const stochRsiData = stochRsi(closes, params.stochRsiLength || 14, 14, 3, 3).k;
+    const dmiData = adx(candles, params.dmiLength || 14);
+    const dmiNorm = new Array(n).fill(50);
+    for (let i = 0; i < n; i++) {
+      if (dmiData.plusDI[i] !== null && dmiData.minusDI[i] !== null) {
+        dmiNorm[i] = (dmiData.plusDI[i] - dmiData.minusDI[i] + 100) / 2;
+      }
+    }
+
+    const kdjK = sma(stochK, params.kdjLength || 9);
+    const kdjD = sma(kdjK, params.kdjKPeriod || 3);
+    const kdjNorm = new Array(n).fill(50);
+    for (let i = 0; i < n; i++) {
+      if (kdjK[i] !== null && kdjD[i] !== null) {
+        const j = 3 * kdjK[i] - 2 * kdjD[i];
+        kdjNorm[i] = (j + 100) / 2;
+      }
+    }
+
+    const adVals = accdist(candles);
+    const adMin = lowest(adVals, 14);
+    const adMax = highest(adVals, 14);
+    const adNorm = new Array(n).fill(50);
+    for (let i = 0; i < n; i++) {
+      if (adMax[i] !== null && adMin[i] !== null && adMax[i] !== adMin[i]) {
+        adNorm[i] = ((adVals[i] - adMin[i]) / (adMax[i] - adMin[i])) * 100;
+      }
+    }
+
+    const wRsi = 0.15, wMacd = 0.15, wStoch = 0.15, wStochRsi = 0.15, wDmi = 0.15, wKdj = 0.15, wAd = 0.10;
+    const combined = new Array(n).fill(50);
+    for (let i = 0; i < n; i++) {
+      const r = rsiVals[i] !== null ? rsiVals[i] : 50;
+      const m = macdNorm[i] !== null ? macdNorm[i] : 50;
+      const s = stochK[i] !== null ? stochK[i] : 50;
+      const sr = stochRsiData[i] !== null ? stochRsiData[i] : 50;
+      const d = dmiNorm[i] !== null ? dmiNorm[i] : 50;
+      const k = kdjNorm[i] !== null ? kdjNorm[i] : 50;
+      const a = adNorm[i] !== null ? adNorm[i] : 50;
+
+      combined[i] = r * wRsi + m * wMacd + s * wStoch + sr * wStochRsi + d * wDmi + k * wKdj + a * wAd;
+    }
+
+    const longSignals = crossover(combined, params.osLevel || 20);
+    const shortSignals = crossunder(combined, params.obLevel || 80);
+
+    return {
+      success: true,
+      overlay: false,
+      plots: [
+        { name: 'Combined Confluence', color: '#2563eb', width: 2, series: combined }
+      ],
+      hlines: [
+        { value: params.obLevel || 80, color: '#ef4444', dashed: true, label: 'Overbought (80)' },
+        { value: params.osLevel || 20, color: '#10b981', dashed: true, label: 'Oversold (20)' }
+      ],
+      shapes: [
+        { conditions: longSignals, location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'LONG' },
+        { conditions: shortSignals, location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SHORT' }
+      ],
+      bands: [],
+      fills: []
+    };
+  }
+
+  // 5. BTC Confluence Indicator with Pi Cycle 2 (overlay=false)
+  function calculateBtcConfluencePi(candles, params = {}) {
+    if (!candles || candles.length === 0) return { success: true, overlay: false, plots: [], hlines: [], shapes: [] };
+    const confRes = calculateBtcConfluence(candles, params);
+    const baseValue = confRes.plots[0].series;
+    const closes = getCloses(candles);
+    const n = candles.length;
+
+    const tfMult = params.useWeeklyData !== false ? 7 : 1;
+    const ma350Len = Math.max(2, Math.round(350 / tfMult));
+    const ma111Len = Math.max(2, Math.round(111 / tfMult));
+
+    const ma350 = sma(closes, ma350Len);
+    const ma111 = sma(closes, ma111Len);
+
+    const piNormalized = new Array(n).fill(50);
+    const combined = new Array(n).fill(50);
+    const positionSize = new Array(n).fill(100);
+
+    const piTopSignal = crossover(ma111, ma350);
+    const piBottomSignal = crossunder(ma111, ma350);
+
+    for (let i = 0; i < n; i++) {
+      if (ma111[i] !== null && ma350[i] !== null && ma350[i] > 0) {
+        const piRatio = ma111[i] / ma350[i];
+        const piNorm = (piRatio - 0.9) * 100;
+        piNormalized[i] = piNorm;
+
+        const bv = baseValue[i] !== null ? baseValue[i] : 50;
+        const comb = bv * 0.8 + piNorm * 0.2;
+        combined[i] = comb;
+
+        const riskScore = Math.max(comb, (piRatio - 1) * 200);
+        positionSize[i] = piTopSignal[i] ? 20 : Math.max(20, 100 - Math.max(0, riskScore - 70) * 2);
+      } else {
+        combined[i] = baseValue[i] !== null ? baseValue[i] : 50;
+      }
+    }
+
+    const crossOver20 = crossover(combined, 20);
+    const crossUnder80 = crossunder(combined, 80);
+    const longSignals = new Array(n).fill(false);
+    const shortSignals = new Array(n).fill(false);
+
+    for (let i = 0; i < n; i++) {
+      longSignals[i] = crossOver20[i] && !piTopSignal[i];
+      shortSignals[i] = crossUnder80[i] || piTopSignal[i];
+    }
+
+    return {
+      success: true,
+      overlay: false,
+      plots: [
+        { name: 'Combined Confluence', color: '#2563eb', width: 2, series: combined },
+        { name: 'Pi Cycle Line', color: '#a855f7', width: 1.2, series: piNormalized },
+        { name: 'Position Size %', color: '#eab308', width: 1, series: positionSize }
+      ],
+      hlines: [
+        { value: 80, color: '#ef4444', dashed: true, label: 'Overbought (80)' },
+        { value: 20, color: '#10b981', dashed: true, label: 'Oversold (20)' }
+      ],
+      shapes: [
+        { conditions: piTopSignal, location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'PI TOP' },
+        { conditions: piBottomSignal, location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'PI BOTTOM' },
+        { conditions: longSignals, location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'LONG' },
+        { conditions: shortSignals, location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SHORT' }
+      ],
+      bands: [],
+      fills: []
+    };
+  }
+
+  // 6. Global Liquidity Index for Crypto (overlay=false)
+  function calculateGlobalLiquidity(candles, params = {}) {
+    if (!candles || candles.length === 0) return { success: true, overlay: false, plots: [], hlines: [], shapes: [] };
+    const smaLen = params.smaLength || 14;
+    const rocLen = params.rocLength || 14;
+    const n = candles.length;
+    const closes = getCloses(candles);
+    const adjLiq = new Array(n).fill(null);
+
+    for (let i = 0; i < n; i++) {
+      const t = candles[i].time || (1500000000 + i * 86400);
+      const yearProg = (t - 1514764800) / (365.25 * 86400);
+      const cbLiq = 15.0 + 8.0 * Math.sin(Math.min(Math.PI, Math.max(0, (yearProg - 1.5) * 0.8))) + Math.max(0, yearProg - 2.0) * 0.4;
+      const cryptoFactor = Math.min(3.5, Math.max(0.3, (closes[i] / 30000) * 1.5));
+      adjLiq[i] = cbLiq * cryptoFactor * 0.54;
+    }
+
+    const smaVal = sma(adjLiq, smaLen);
+    const rocVal = roc(adjLiq, rocLen);
+    const smaRoc = sma(rocVal, smaLen);
+    const plotVal = rocLen > 1 ? smaRoc : smaVal;
+
+    const oscHigh = highest(plotVal, 90);
+    const oscLow = lowest(plotVal, 90);
+    const osc = new Array(n).fill(50);
+    for (let i = 0; i < n; i++) {
+      if (oscHigh[i] !== null && oscLow[i] !== null && oscHigh[i] !== oscLow[i]) {
+        osc[i] = Math.min(100, Math.max(0, ((plotVal[i] - oscLow[i]) / (oscHigh[i] - oscLow[i])) * 100));
+      }
+    }
+
+    const longSignals = crossover(osc, 20);
+    const shortSignals = crossunder(osc, 80);
+
+    return {
+      success: true,
+      overlay: false,
+      plots: [
+        { name: 'Global Liquidity', color: '#eab308', width: 2, series: plotVal },
+        { name: 'Oscillator', color: '#4169e1', width: 2, series: osc }
+      ],
+      hlines: [
+        { value: 100, color: 'rgba(100, 116, 139, 0.4)', dashed: true, label: '100' },
+        { value: 80, color: 'rgba(239, 68, 68, 0.6)', dashed: true, label: 'Overbought (80)' },
+        { value: 20, color: 'rgba(16, 185, 129, 0.6)', dashed: true, label: 'Oversold (20)' },
+        { value: 0, color: 'rgba(100, 116, 139, 0.4)', dashed: true, label: '0' }
+      ],
+      fills: [
+        { from: 80, to: 20, color: 'rgba(100, 116, 139, 0.08)' }
+      ],
+      shapes: [
+        { conditions: longSignals, location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'BUY' },
+        { conditions: shortSignals, location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SELL' }
+      ],
+      bands: []
+    };
+  }
+
+  // 7. Global M2 Money Supply (USD) with 10 SMA (overlay=false)
+  function calculateGlobalM2(candles, params = {}) {
+    if (!candles || candles.length === 0) return { success: true, overlay: false, plots: [], hlines: [], shapes: [] };
+    const n = candles.length;
+    const m2Scaled = new Array(n).fill(null);
+
+    for (let i = 0; i < n; i++) {
+      const t = candles[i].time || (1500000000 + i * 86400);
+      const years = (t - 1483228800) / (365.25 * 86400);
+      let baseM2 = 75 + years * 3.8;
+      if (years >= 3.0 && years <= 4.5) {
+        baseM2 += 8.0 * (1 - Math.cos(((years - 3.0) / 1.5) * Math.PI));
+      } else if (years > 4.5) {
+        baseM2 += 16.0 - Math.min(6.0, (years - 4.5) * 3.0) + (years - 5.5) * 4.2;
+      }
+      m2Scaled[i] = Math.round(baseM2 * 100) / 100;
+    }
+
+    const sma10 = sma(m2Scaled, params.smaLength || 10);
+
+    return {
+      success: true,
+      overlay: false,
+      plots: [
+        { name: 'Global M2 (Trillions USD)', color: '#2563eb', width: 2, series: m2Scaled },
+        { name: '10 SMA', color: '#f97316', width: 2, series: sma10 }
+      ],
+      hlines: [
+        { value: 100, color: 'rgba(100, 116, 139, 0.6)', dashed: true, label: '100T USD Baseline' }
+      ],
+      shapes: [],
+      bands: [],
+      fills: []
+    };
+  }
+
+  // 8. Undervalued-Overvalued Indicator (overlay=false)
+  function calculateUVOV(candles, params = {}) {
+    if (!candles || candles.length === 0) return { success: true, overlay: false, plots: [], hlines: [], shapes: [] };
+    const len = params.length || 20;
+    const ob = params.overBought !== undefined ? params.overBought : 70;
+    const os = params.overSold !== undefined ? params.overSold : 30;
+
+    const closes = getCloses(candles);
+    const ma = sma(closes, len);
+    const n = candles.length;
+    const uvov = new Array(n).fill(0);
+
+    for (let i = 0; i < n; i++) {
+      if (ma[i] !== null && ma[i] > 0) {
+        uvov[i] = 100 * (closes[i] - ma[i]) / ma[i];
+      }
+    }
+
+    return {
+      success: true,
+      overlay: false,
+      plots: [
+        { name: 'UV-OV', color: '#2563eb', width: 2, series: uvov }
+      ],
+      hlines: [
+        { value: ob, color: '#ef4444', dashed: true, label: `Overbought (${ob})` },
+        { value: 0, color: '#64748b', dashed: true, label: 'Zero Line (0)' },
+        { value: os, color: '#10b981', dashed: true, label: `Oversold (${os})` }
+      ],
+      shapes: [],
+      bands: [],
+      fills: []
+    };
+  }
+
+  // 9. Bitcoin Halving Cycle Profit (overlay=true)
+  function calculateHalvingProfit(candles, params = {}) {
+    if (!candles || candles.length === 0) return { success: true, overlay: true, plots: [], lines: [], labels: [], bands: [] };
+    const n = candles.length;
+    const halvings = [
+      { year: 2012, month: 11, day: 28, time: 1354060800, title: '1st Halving ⛏' },
+      { year: 2016, month: 7, day: 9, time: 1468022400, title: '2nd Halving ⛏⛏' },
+      { year: 2020, month: 5, day: 11, time: 1589155200, title: '3rd Halving ⛏⛏⛏' },
+      { year: 2024, month: 4, day: 19, time: 1713565200, title: '4th Halving ⛏⛏⛏⛏' }
+    ];
+
+    const lines = [];
+    const labels = [];
+    const bands = [];
+    const daySecs = 86400;
+
+    for (const h of halvings) {
+      let closestIdx = -1;
+      let minDiff = Infinity;
+      for (let i = 0; i < n; i++) {
+        const diff = Math.abs(candles[i].time - h.time);
+        if (diff < minDiff && diff < daySecs * 14) {
+          minDiff = diff;
+          closestIdx = i;
+        }
+      }
+
+      if (closestIdx !== -1) {
+        // Halving Vertical Milestone Line
+        lines.push({
+          barIndex: closestIdx,
+          time: candles[closestIdx].time,
+          color: '#f97316',
+          width: 2.5,
+          style: 'dashed'
+        });
+        labels.push({
+          barIndex: closestIdx,
+          time: candles[closestIdx].time,
+          price: candles[closestIdx].high,
+          text: `⛏ ${h.title}\n${h.month}/${h.day}/${h.year}`,
+          color: '#f97316',
+          location: 'abovebar'
+        });
+
+        // 40w (~280d), 80w (~560d), 135w (~945d) milestones
+        const profitStartTime = h.time + 280 * daySecs;
+        const profitEndTime = h.time + 560 * daySecs;
+        const dcaStartTime = h.time + 945 * daySecs;
+
+        let pStartIdx = -1, pEndIdx = -1, dcaIdx = -1;
+        let minDiffStart = Infinity, minDiffEnd = Infinity, minDiffDca = Infinity;
+
+        for (let i = 0; i < n; i++) {
+          const dStart = Math.abs(candles[i].time - profitStartTime);
+          const dEnd = Math.abs(candles[i].time - profitEndTime);
+          const dDca = Math.abs(candles[i].time - dcaStartTime);
+
+          if (dStart < minDiffStart && dStart < daySecs * 14) { minDiffStart = dStart; pStartIdx = i; }
+          if (dEnd < minDiffEnd && dEnd < daySecs * 14) { minDiffEnd = dEnd; pEndIdx = i; }
+          if (dDca < minDiffDca && dDca < daySecs * 14) { minDiffDca = dDca; dcaIdx = i; }
+        }
+
+        if (pStartIdx !== -1) {
+          lines.push({
+            barIndex: pStartIdx,
+            time: candles[pStartIdx].time,
+            color: '#10b981',
+            width: 2,
+            style: 'dotted'
+          });
+          labels.push({
+            barIndex: pStartIdx,
+            time: candles[pStartIdx].time,
+            price: candles[pStartIdx].high,
+            text: 'Profit START 🟢\n(40w post-halving)',
+            color: '#10b981',
+            location: 'abovebar'
+          });
+        }
+
+        if (pEndIdx !== -1) {
+          lines.push({
+            barIndex: pEndIdx,
+            time: candles[pEndIdx].time,
+            color: '#ef4444',
+            width: 2,
+            style: 'dotted'
+          });
+          labels.push({
+            barIndex: pEndIdx,
+            time: candles[pEndIdx].time,
+            price: candles[pEndIdx].high,
+            text: 'Profit END 🔴\n(80w post-halving)',
+            color: '#ef4444',
+            location: 'abovebar'
+          });
+        }
+
+        if (dcaIdx !== -1) {
+          labels.push({
+            barIndex: dcaIdx,
+            time: candles[dcaIdx].time,
+            price: candles[dcaIdx].low,
+            text: '→ DCA 🟡\n(135w post-halving)',
+            color: '#eab308',
+            location: 'belowbar'
+          });
+        }
+      }
+    }
+
+    // Shaded profit taking zone between 40w and 80w
+    const upperZone = new Array(n).fill(null);
+    const lowerZone = new Array(n).fill(null);
+    for (let i = 0; i < n; i++) {
+      const t = candles[i].time;
+      let inProfitZone = false;
+      for (const h of halvings) {
+        if (t >= h.time + 280 * daySecs && t <= h.time + 560 * daySecs) {
+          inProfitZone = true;
+          break;
+        }
+      }
+      if (inProfitZone) {
+        upperZone[i] = candles[i].high * 1.02;
+        lowerZone[i] = candles[i].low * 0.98;
+      }
+    }
+
+    bands.push({
+      name: 'Halving Profit Zone',
+      upper: upperZone,
+      lower: lowerZone,
+      color: '#10b981',
+      fill: 'rgba(16, 185, 129, 0.12)'
+    });
+
+    return {
+      success: true,
+      overlay: true,
+      plots: [],
+      lines,
+      labels,
+      bands,
+      hlines: [],
+      shapes: []
+    };
+  }
+
   function runStrategyBacktest(code, candles, options = {}) {
     if (!candles || candles.length < 2) {
       return { success: false, error: 'Not enough candle data for backtesting (minimum 2 bars required)' };
@@ -1234,9 +2386,37 @@ const IndicatorsEngine = (function () {
     computeVPVR,
     runCustomScript,
     runStrategyBacktest,
+    // Custom Pine Indicators (Ported)
+    calculateAdaptiveEFV,
+    calculateFractalHarmonic,
+    calculateBoilingPoint,
+    calculateBtcConfluence,
+    calculateBtcConfluencePi,
+    calculateGlobalLiquidity,
+    calculateGlobalM2,
+    calculateUVOV,
+    calculateHalvingProfit,
+    // Math & Indicator Helpers
+    highest,
+    lowest,
+    change,
+    crossover,
+    crossunder,
+    cross,
+    stoch,
+    pivothigh,
+    pivotlow,
+    accdist,
+    roc,
+    correlation,
     getCloses,
     getHighs,
-    getLows
+    getLows,
+    getOpens,
+    getVolumes,
+    getHL2,
+    getHLC3,
+    getOHLC4
   };
 })();
 

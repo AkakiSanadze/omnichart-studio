@@ -1928,6 +1928,15 @@ body:not([data-theme="light"]) .tag-volume {
   color: #34d399;
 }
 
+.tag-custom {
+  background: rgba(245, 158, 11, 0.15);
+  color: #f59e0b;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+body:not([data-theme="light"]) .tag-custom {
+  color: #fbbf24;
+}
+
 /* Empty Search State */
 .ind-empty-state {
   display: flex;
