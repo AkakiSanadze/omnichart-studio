@@ -344,19 +344,19 @@ def get_watchlist_tickers(db_path: str = None) -> list:
 
     if crypto_syms:
         try:
-            url = "https://api.binance.com/api/v3/ticker/24hr"
-            all_tickers = _http_get_json(url, timeout=5.0)
-            target_set = set(crypto_syms)
-            for t in all_tickers:
-                s = t.get("symbol")
-                if s in target_set:
-                    binance_map[s] = {
-                        "price": float(t.get("lastPrice") or 0.0),
-                        "changePct": float(t.get("priceChangePercent") or 0.0),
-                        "high24h": float(t.get("highPrice") or 0.0),
-                        "low24h": float(t.get("lowPrice") or 0.0),
-                        "volume24h": float(t.get("quoteVolume") or 0.0)
-                    }
+            url = f"https://api.binance.com/api/v3/ticker/24hr?symbols={urllib.parse.quote(json.dumps(crypto_syms))}"
+            tickers_data = _http_get_json(url, timeout=5.0)
+            if isinstance(tickers_data, list):
+                for t in tickers_data:
+                    s = t.get("symbol")
+                    if s:
+                        binance_map[s] = {
+                            "price": float(t.get("lastPrice") or 0.0),
+                            "changePct": float(t.get("priceChangePercent") or 0.0),
+                            "high24h": float(t.get("highPrice") or 0.0),
+                            "low24h": float(t.get("lowPrice") or 0.0),
+                            "volume24h": float(t.get("quoteVolume") or 0.0)
+                        }
         except Exception:
             pass
 

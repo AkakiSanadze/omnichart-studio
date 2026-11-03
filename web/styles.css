@@ -63,6 +63,7 @@ body.dark-terminal {
   align-items: center;
   gap: 0.6rem;
   min-width: 175px;
+  flex-shrink: 0;
 }
 
 .brand-badge {
@@ -111,6 +112,12 @@ body.dark-terminal {
   gap: 0.45rem;
   flex-wrap: nowrap;
   overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.header-controls::-webkit-scrollbar {
+  display: none;
 }
 
 .toolbar-divider {
@@ -497,6 +504,43 @@ body.dark-terminal {
   font-weight: bold;
 }
 
+/* Floating Scale Mode Controls (Auto / Log pills) */
+.chart-scale-controls {
+  position: absolute;
+  right: 74px;
+  bottom: 26px;
+  display: flex;
+  gap: 4px;
+  z-index: 10;
+  pointer-events: auto;
+}
+
+.btn-scale-toggle {
+  background: rgba(14, 18, 25, 0.85);
+  border: 1px solid rgba(59, 130, 246, 0.3);
+  color: #94a3b8;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  transition: all 0.15s ease;
+}
+
+.btn-scale-toggle:hover {
+  background: rgba(59, 130, 246, 0.25);
+  color: #fff;
+  border-color: var(--color-accent);
+}
+
+.btn-scale-toggle.active {
+  background: var(--color-accent);
+  color: #fff;
+  border-color: var(--color-accent);
+}
+
 /* --- Bottom Dock: Script Studio & Paper Trading --- */
 .bottom-dock {
   background: var(--bg-card);
@@ -827,10 +871,16 @@ body.dark-terminal {
   border-bottom: 1px solid rgba(35, 41, 54, 0.5);
   cursor: pointer;
   transition: background 0.15s ease;
+  position: relative;
 }
 
 .wl-item:hover {
   background: var(--bg-card-hover);
+}
+
+.wl-sym-col {
+  flex: 1;
+  min-width: 0;
 }
 
 .wl-sym-title {
@@ -861,6 +911,26 @@ body.dark-terminal {
 }
 .wl-chg.bull { color: var(--color-bullish); }
 .wl-chg.bear { color: var(--color-bearish); }
+
+.wl-del-btn {
+  background: transparent;
+  border: none;
+  color: #64748b;
+  font-size: 0.75rem;
+  padding: 2px 6px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, color 0.15s;
+  margin-left: 6px;
+}
+
+.wl-item:hover .wl-del-btn {
+  opacity: 1;
+}
+
+.wl-del-btn:hover {
+  color: var(--color-bearish);
+}
 
 .watchlist-footer {
   padding: 0.5rem 0.75rem;

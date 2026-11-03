@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>OmniChart Studio | TradingView Pro Personal Analogue</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -19,7 +20,7 @@
         <h1>OmniChart <span class="badge-pro">PRO</span></h1>
         <span class="subtext">100% Private TradingView Analogue</span>
       </div>
-      <span id="static-mode-badge" class="static-mode-badge hidden">☁️ ღრუბლოვითი რეჟიმი (მონაცემები ლოკალურად ინახება)</span>
+      <span id="static-mode-badge" class="static-mode-badge hidden" title="ღრუბლოვანი რეჟიმი (მონაცემები ლოკალურად ინახება)">☁️ ღრუბლოვანი</span>
     </div>
 
     <!-- Active Chart Controls Bar -->
@@ -285,6 +286,7 @@
           <button class="btn-filter" data-cat="CRYPTO">Crypto</button>
           <button class="btn-filter" data-cat="STOCKS">Stocks</button>
           <button class="btn-filter" data-cat="FOREX">Forex</button>
+          <button class="btn-filter" data-cat="COMMODITIES">Commodities</button>
         </div>
         <div class="watchlist-list" id="watchlist-container">
           <!-- Populated by JavaScript -->
@@ -358,6 +360,7 @@
           <button class="btn-tab" data-search-cat="CRYPTO">Crypto</button>
           <button class="btn-tab" data-search-cat="STOCKS">Stocks</button>
           <button class="btn-tab" data-search-cat="FOREX">Forex</button>
+          <button class="btn-tab" data-search-cat="COMMODITIES">Commodities</button>
           <button class="btn-tab" data-search-cat="CUSTOM">Custom Datasets</button>
         </div>
         <div class="symbol-search-results" id="search-results-list">

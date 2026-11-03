@@ -250,7 +250,8 @@
     if (!localStorage.getItem('ocs.workspaces')) {
       localStorage.setItem('ocs.workspaces', JSON.stringify(DEFAULT_STATIC_WORKSPACES));
     }
-    if (!localStorage.getItem('ocs.watchlist')) {
+    const curWl = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
+    if (!curWl || curWl.length === 0) {
       localStorage.setItem('ocs.watchlist', JSON.stringify(DEFAULT_STATIC_WATCHLIST));
     }
     if (!localStorage.getItem('ocs.scripts')) {
@@ -487,12 +488,17 @@
 
         if (cryptoItems.length > 0) {
           try {
-            const resp = await _nativeFetch('https://api.binance.com/api/v3/ticker/24hr');
+            const cryptoSyms = Array.from(new Set(cryptoItems.map(i => i.symbol)));
+            const binanceUrl = cryptoSyms.length > 0 && cryptoSyms.length <= 50
+              ? `https://api.binance.com/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(cryptoSyms))}`
+              : 'https://api.binance.com/api/v3/ticker/24hr';
+            const resp = await _nativeFetch(binanceUrl);
             if (resp.ok) {
-              const allTickers = await resp.json();
-              const cryptoSymSet = new Set(cryptoItems.map(i => i.symbol));
+              const resData = await resp.json();
+              const allTickers = Array.isArray(resData) ? resData : [resData];
+              const cryptoSymSet = new Set(cryptoSyms);
               allTickers.forEach(t => {
-                if (cryptoSymSet.has(t.symbol)) {
+                if (t && cryptoSymSet.has(t.symbol)) {
                   binanceMap[t.symbol] = {
                     price: parseFloat(t.lastPrice || 0),
                     changePct: parseFloat(t.priceChangePercent || 0),
@@ -661,13 +667,25 @@
         }
 
         // Synthetic depth
-        const mid = 100.0;
-        const step = Math.max(mid * 0.0005, 0.01);
+        let mid = 100.0;
+        const wlItem = state.watchlist.find(w => w.symbol === sym);
+        if (wlItem && wlItem.price) {
+          mid = wlItem.price;
+        } else {
+          for (const p of state.panes) {
+            if (p.options.symbol === sym && p.candles.length > 0) {
+              mid = p.candles[p.candles.length - 1].close;
+              break;
+            }
+          }
+        }
+        const step = Math.max(mid * 0.0005, 0.0001);
         const bids = [];
         const asks = [];
+        const dec = mid < 1 ? 6 : (mid < 10 ? 4 : 2);
         for (let i = 0; i < 40; i++) {
-          bids.push([parseFloat((mid - (i + 1) * step).toFixed(4)), parseFloat((1.5 + (i % 7) * 2.2).toFixed(3))]);
-          asks.push([parseFloat((mid + (i + 1) * step).toFixed(4)), parseFloat((1.4 + (i % 6) * 2.1).toFixed(3))]);
+          bids.push([parseFloat((mid - (i + 1) * step).toFixed(dec)), parseFloat((1.5 + (i % 7) * 2.2).toFixed(3))]);
+          asks.push([parseFloat((mid + (i + 1) * step).toFixed(dec)), parseFloat((1.4 + (i % 6) * 2.1).toFixed(3))]);
         }
         return makeJsonResponse(analyzeOrderbook(sym, bids, asks, 'SYNTHETIC'));
       }
@@ -915,6 +933,7 @@
         let alerts = JSON.parse(localStorage.getItem('ocs.alerts') || '[]');
         const alt = alerts.find(a => a.id === alertId);
         if (alt) {
+          alt.active = 0;
           alt.triggered = 1;
           alt.triggered_at = new Date().toISOString();
           localStorage.setItem('ocs.alerts', JSON.stringify(alerts));
@@ -955,18 +974,20 @@
 
   // Probe Backend on Startup
   async function probeBackend() {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 1500);
-      const resp = await _nativeFetch('/api/status', { signal: controller.signal });
-      clearTimeout(timeoutId);
-      if (resp.ok) {
-        STATIC_MODE = false;
-      } else {
+    const isLocalhost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    if (!isLocalhost) {
+      // In cloud deployment (e.g. Vercel), python backend is not running locally
+      STATIC_MODE = true;
+    } else {
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 600);
+        const resp = await _nativeFetch('/api/status', { signal: controller.signal });
+        clearTimeout(timeoutId);
+        STATIC_MODE = !resp.ok;
+      } catch (e) {
         STATIC_MODE = true;
       }
-    } catch (e) {
-      STATIC_MODE = true;
     }
 
     const badge = document.getElementById('static-mode-badge');
@@ -998,6 +1019,7 @@
     setupBottomDock();
     setupSidebar();
     setupModals();
+    setupKeyboardShortcuts();
 
     // Load initial data from local SQLite backend or localStorage in Static mode
     await loadWatchlist();
@@ -1088,6 +1110,22 @@
         }
       };
 
+      // Reset left toolbar tool when drawing completed
+      pane.onToolReset = () => {
+        document.querySelectorAll('#drawing-toolbar .tool-btn').forEach(b => b.classList.remove('active'));
+        const cursorBtn = document.querySelector('#drawing-toolbar .tool-btn[data-tool="cursor"]');
+        if (cursorBtn) cursorBtn.classList.add('active');
+      };
+
+      // Reset replay controls when exitReplay called
+      pane.onReplayExit = () => {
+        document.getElementById('btn-replay-step').classList.add('hidden');
+        document.getElementById('btn-replay-play').classList.add('hidden');
+        document.getElementById('btn-replay-toggle').classList.remove('active');
+        clearInterval(state.replayTimer);
+        state.replayTimer = null;
+      };
+
       // Slot Click Handler to set active pane
       slotElements[i].addEventListener('click', () => {
         setActiveSlot(i);
@@ -1108,6 +1146,11 @@
     const activePane = state.panes[index];
     if (activePane) {
       document.getElementById('hdr-active-symbol').textContent = activePane.options.symbol;
+      const wlItem = state.watchlist.find(w => w.symbol === activePane.options.symbol);
+      const source = wlItem?.source || (isCryptoSymbol(activePane.options.symbol) ? 'BINANCE' : 'YAHOO');
+      const sourceBadge = document.getElementById('hdr-active-source');
+      if (sourceBadge) sourceBadge.textContent = source;
+
       document.querySelectorAll('#tf-selector .btn-tf').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.tf === activePane.options.interval);
       });
@@ -1131,6 +1174,19 @@
       layoutBadge.textContent = layout;
     }
     showToast(`განლაგება: ${layout}`, 'info', 2000);
+
+    // Persist layout in current workspace
+    try {
+      const raw = localStorage.getItem('ocs.workspaces');
+      if (raw) {
+        const wsList = JSON.parse(raw);
+        const active = wsList.find(w => w.isActive) || wsList[0];
+        if (active) {
+          active.layout = layout;
+          localStorage.setItem('ocs.workspaces', JSON.stringify(wsList));
+        }
+      }
+    } catch (e) {}
 
     // Multi-stage re-measure to guarantee exact geometry after CSS layout reflow
     requestAnimationFrame(() => {
@@ -1774,6 +1830,31 @@
       }
     });
 
+    // Synchronize Indicator Checkboxes with the active pane
+    function syncIndicatorModalWithActivePane() {
+      const activePane = state.panes[state.activeSlotIndex];
+      if (!activePane) return;
+      indMappings.forEach(mapping => {
+        const el = document.getElementById(mapping.id);
+        if (!el) return;
+        if (mapping.special === 'vpvr') {
+          el.checked = !!activePane.options.showVpvr;
+        } else if (mapping.special === 'obWalls') {
+          el.checked = !!activePane.options.showOrderbookWalls;
+        } else if (mapping.special === 'volume') {
+          el.checked = !!activePane.options.showVolume;
+        } else {
+          const found = activePane.indicators.find(ind => ind.type === mapping.type && (mapping.params ? ind.params?.length === mapping.params.length : true));
+          el.checked = !!(found && found.enabled);
+        }
+      });
+    }
+
+    const btnOpenInd = document.getElementById('btn-open-indicators');
+    if (btnOpenInd) {
+      btnOpenInd.addEventListener('click', syncIndicatorModalWithActivePane);
+    }
+
     // Alert Modal Submit
     document.getElementById('btn-open-alert-modal').addEventListener('click', () => {
       const activePane = state.panes[state.activeSlotIndex];
@@ -1815,21 +1896,53 @@
 
   // --- 9. Data Loaders & Renderers ---
 
+  function formatWatchlistPrice(val) {
+    if (val === null || val === undefined || isNaN(val)) return '--';
+    const num = Number(val);
+    const abs = Math.abs(num);
+    let dec = 2;
+    if (abs >= 1000) dec = 2;
+    else if (abs >= 1) dec = 2;
+    else if (abs >= 0.01) dec = 4;
+    else if (abs >= 0.0001) dec = 6;
+    else dec = 8;
+    return '$' + num.toLocaleString(undefined, { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  }
+
   async function loadWatchlist() {
+    // Instant initial render from localStorage to ensure 0ms initial delay
+    if (!state.watchlist || state.watchlist.length === 0) {
+      try {
+        const cached = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
+        if (cached && cached.length > 0) {
+          state.watchlist = cached;
+          renderWatchlist();
+        }
+      } catch (e) {}
+    }
+
     try {
       const resp = await apiFetch('/api/tickers');
-      state.watchlist = await resp.json();
-      renderWatchlist();
+      const data = await resp.json();
+      if (Array.isArray(data) && data.length > 0) {
+        state.watchlist = data;
+        renderWatchlist();
+      }
     } catch (err) {
       console.error('Failed to load watchlist:', err);
     }
   }
 
-  function renderWatchlist(catFilter = 'ALL') {
-    const container = document.getElementById('watchlist-container');
-    container.innerHTML = '';
+  let activeWatchlistCategory = 'ALL';
 
-    const filtered = state.watchlist.filter(item => catFilter === 'ALL' || item.category === catFilter);
+  function renderWatchlist(catFilter = null) {
+    if (catFilter !== null) activeWatchlistCategory = catFilter;
+    const cat = activeWatchlistCategory;
+    const container = document.getElementById('watchlist-container');
+    if (!container) return;
+
+    const filtered = state.watchlist.filter(item => cat === 'ALL' || item.category === cat);
+    container.innerHTML = '';
 
     filtered.forEach(item => {
       const row = document.createElement('div');
@@ -1839,19 +1952,38 @@
       const chgCls = chg > 0 ? 'bull' : (chg < 0 ? 'bear' : '');
 
       row.innerHTML = `
-        <div>
+        <div class="wl-sym-col">
           <div class="wl-sym-title">${item.symbol}</div>
-          <div class="wl-sub">${item.displayName || item.category}</div>
+          <div class="wl-sub">${item.display_name || item.displayName || item.category}</div>
         </div>
         <div class="wl-price-col">
-          <div class="wl-price">${item.price ? '$' + item.price.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '--'}</div>
+          <div class="wl-price">${formatWatchlistPrice(item.price)}</div>
           <div class="wl-chg ${chgCls}">${chgStr}</div>
         </div>
+        <button class="wl-del-btn" title="Remove from watchlist" data-del-symbol="${item.symbol}">✕</button>
       `;
 
-      row.addEventListener('click', () => {
+      // Click to switch symbol
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('.wl-del-btn')) return;
         switchSymbol(item.symbol);
       });
+
+      // Click to delete symbol from watchlist
+      const delBtn = row.querySelector('.wl-del-btn');
+      if (delBtn) {
+        delBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          try {
+            await apiFetch(`/api/watchlist?symbol=${encodeURIComponent(item.symbol)}`, { method: 'DELETE' });
+            state.watchlist = state.watchlist.filter(w => w.symbol !== item.symbol);
+            renderWatchlist();
+            showToast(`Removed ${item.symbol} from watchlist`, 'info');
+          } catch (err) {
+            console.error('Failed to delete symbol:', err);
+          }
+        });
+      }
 
       container.appendChild(row);
     });
@@ -1880,7 +2012,9 @@
 
     const matches = state.watchlist.filter(item => {
       const matchCat = catFilter === 'ALL' || item.category === catFilter;
-      const matchQuery = !q || item.symbol.toLowerCase().includes(q) || (item.displayName || '').toLowerCase().includes(q);
+      const sym = (item.symbol || '').toLowerCase();
+      const disp = (item.display_name || item.displayName || '').toLowerCase();
+      const matchQuery = !q || sym.includes(q) || disp.includes(q);
       return matchCat && matchQuery;
     });
 
@@ -1895,7 +2029,7 @@
       div.innerHTML = `
         <div>
           <span style="font-weight: 700; color: #fff;">${item.symbol}</span>
-          <span style="font-size: 0.72rem; color: #94a3b8; margin-left: 0.5rem;">${item.displayName}</span>
+          <span style="font-size: 0.72rem; color: #94a3b8; margin-left: 0.5rem;">${item.display_name || item.displayName || ''}</span>
         </div>
         <div style="font-size: 0.72rem; background: rgba(59, 130, 246, 0.15); color: #3b82f6; padding: 2px 6px; border-radius: 4px;">
           ${item.source}
@@ -1977,11 +2111,20 @@
     let totalPnl = 0;
 
     state.openTrades.forEach(t => {
-      const activePane = state.panes.find(p => p.options.symbol === t.symbol) || state.panes[0];
-      const curPrice = activePane?.candles[activePane.candles.length - 1]?.close || t.entry_price;
-      const isLong = t.side === 'LONG';
+      let curPrice = null;
+      const matchingPane = state.panes.find(p => p.options.symbol === t.symbol && p.candles.length > 0);
+      if (matchingPane) {
+        curPrice = matchingPane.candles[matchingPane.candles.length - 1].close;
+      }
+      if (!curPrice) {
+        const wlItem = state.watchlist.find(w => w.symbol === t.symbol);
+        if (wlItem && wlItem.price) curPrice = wlItem.price;
+      }
+      if (!curPrice) curPrice = t.entry_price;
+
+      const isLong = t.side === 'LONG' || t.side === 'BUY';
       const pnl = isLong ? (curPrice - t.entry_price) * t.qty : (t.entry_price - curPrice) * t.qty;
-      const pnlPct = ((pnl / t.size_usd) * 100).toFixed(2);
+      const pnlPct = t.size_usd ? ((pnl / t.size_usd) * 100).toFixed(2) : '0.00';
       totalPnl += pnl;
 
       const pnlCls = pnl >= 0 ? 'bull' : 'bear';
@@ -2090,7 +2233,8 @@
     state.openTrades.forEach(async (t) => {
       if (t.symbol === symbol) {
         let closeReason = null;
-        if (t.side === 'LONG') {
+        const isLong = t.side === 'LONG' || t.side === 'BUY';
+        if (isLong) {
           if (t.tp_price && curPrice >= t.tp_price) closeReason = 'Take Profit Hit';
           if (t.sl_price && curPrice <= t.sl_price) closeReason = 'Stop Loss Hit';
         } else {
@@ -2125,15 +2269,86 @@
     }
   }
 
-  // --- 10. Background Polling Loops ---
+  // --- 10. Global Keyboard Shortcuts ---
+  function setupKeyboardShortcuts() {
+    window.addEventListener('keydown', (e) => {
+      const activeEl = document.activeElement;
+      const isInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
+
+      // Alt+S: Quick Symbol Search Modal
+      if (e.altKey && (e.key === 's' || e.key === 'S')) {
+        e.preventDefault();
+        const searchModal = document.getElementById('dialog-symbol-search');
+        if (searchModal) {
+          searchModal.showModal();
+          document.getElementById('input-search-symbol').focus();
+          renderSearchResults('');
+        }
+        return;
+      }
+
+      if (isInput) return; // Don't intercept typing in inputs/textareas
+
+      const activePane = state.panes[state.activeSlotIndex];
+
+      // Escape: reset tool to cursor or deselect
+      if (e.key === 'Escape') {
+        if (activePane) {
+          activePane.activeTool = 'cursor';
+          activePane.currentDrawing = null;
+          activePane.selectedDrawing = null;
+          if (activePane.onToolReset) activePane.onToolReset();
+          activePane.render();
+        }
+        return;
+      }
+
+      // Delete or Backspace: delete selected drawing
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (activePane && activePane.selectedDrawing) {
+          e.preventDefault();
+          const delId = activePane.selectedDrawing.id;
+          activePane.deleteSelectedDrawing();
+          apiFetch(`/api/drawings?id=${encodeURIComponent(delId)}`, { method: 'DELETE' }).catch(() => {});
+          showToast('ნახაზი წაიშალა', 'info');
+        }
+        return;
+      }
+
+      // Quick drawing tool selection keys
+      const toolKeyMap = {
+        't': 'trendline',
+        'v': 'vertical',
+        'h': 'horizontal',
+        'f': 'fib',
+        'r': 'rect',
+        'l': 'long',
+        's': 'short',
+        'm': 'ruler'
+      };
+
+      const lowerKey = e.key.toLowerCase();
+      if (toolKeyMap[lowerKey] && activePane) {
+        e.preventDefault();
+        const toolName = toolKeyMap[lowerKey];
+        activePane.activeTool = toolName;
+        document.querySelectorAll('#drawing-toolbar .tool-btn').forEach(b => {
+          b.classList.toggle('active', b.dataset.tool === toolName);
+        });
+        showToast(`ინსტრუმენტი: ${toolName.toUpperCase()}`, 'info', 1200);
+      }
+    });
+  }
+
+  // --- 11. Background Polling Loops ---
   function startPollingLoops() {
-    // Poll watchlist tickers every 4 seconds
+    // Poll watchlist tickers every 10 seconds
     setInterval(async () => {
       await loadWatchlist();
       renderTradesTable();
-    }, 4000);
+    }, 10000);
 
-    // Refresh orderbook depth every 3 seconds for active symbol
+    // Refresh orderbook depth every 4 seconds for active symbol
     setInterval(async () => {
       const activePane = state.panes[state.activeSlotIndex];
       if (activePane && activePane.options.showOrderbookWalls) {
@@ -2144,7 +2359,7 @@
           updateOrderbookUI(ob);
         } catch (e) {}
       }
-    }, 3000);
+    }, 4000);
   }
 
   // Start the application when DOM is ready
