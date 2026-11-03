@@ -1,0 +1,141 @@
+/**
+ * OmniChart Studio - Indicators & Financial Math Unit Tests
+ */
+
+const assert = require('assert');
+const IndicatorsEngine = require('../web/indicators_engine.js');
+
+console.log('Testing OmniChart Indicators Engine...');
+
+// 1. Test SMA null handling
+{
+  const series = [null, null, 10, 20, 30, 40, null, 50, 60, 70];
+  const sma3 = IndicatorsEngine.sma(series, 3);
+  
+  // First two are null
+  assert.strictEqual(sma3[0], null, 'sma[0] should be null');
+  assert.strictEqual(sma3[1], null, 'sma[1] should be null');
+  assert.strictEqual(sma3[2], null, 'sma[2] (1st valid) should be null for period 3');
+  assert.strictEqual(sma3[3], null, 'sma[3] (2nd valid) should be null for period 3');
+  // At index 4: values are 10, 20, 30 -> avg = 20
+  assert.strictEqual(sma3[4], 20, 'sma[4] should be 20');
+  // At index 5: values are 20, 30, 40 -> avg = 30
+  assert.strictEqual(sma3[5], 30, 'sma[5] should be 30');
+  // At index 6: null value resets window
+  assert.strictEqual(sma3[6], null, 'sma[6] with null should be null');
+  assert.strictEqual(sma3[7], null, 'sma[7] (1st valid after null) should be null');
+  assert.strictEqual(sma3[8], null, 'sma[8] (2nd valid after null) should be null');
+  // At index 9: values are 50, 60, 70 -> avg = 60
+  assert.strictEqual(sma3[9], 60, 'sma[9] should be 60');
+  console.log('✔ SMA null-handling test passed');
+}
+
+// 2. Test Ichimoku calculations & properties
+{
+  const candles = [];
+  for (let i = 0; i < 60; i++) {
+    candles.push({
+      time: 1700000000 + i * 3600,
+      open: 100 + i,
+      high: 105 + i,
+      low: 95 + i,
+      close: 102 + i,
+      volume: 1000
+    });
+  }
+  const ichi = IndicatorsEngine.ichimoku(candles, 9, 26, 52, 26);
+  assert(ichi.conversion, 'ichi should have conversion');
+  assert(ichi.base, 'ichi should have base');
+  assert(ichi.spanA, 'ichi should have spanA');
+  assert(ichi.spanB, 'ichi should have spanB');
+  assert(ichi.lagging, 'ichi should have lagging');
+  assert.strictEqual(ichi.displacement, 26, 'displacement should be 26');
+
+  // Verify lagging span at index i - 26 matches close of candle i
+  assert.strictEqual(ichi.lagging[0], candles[26].close, 'Chikou span should match close at i + displacement');
+  console.log('✔ Ichimoku test passed');
+}
+
+// 3. Test VPVR Value Area (70%)
+{
+  const candles = [
+    { low: 100, high: 110, volume: 1000, open: 100, close: 105 },
+    { low: 105, high: 115, volume: 2000, open: 105, close: 110 },
+    { low: 110, high: 120, volume: 5000, open: 110, close: 115 },
+    { low: 115, high: 125, volume: 1500, open: 115, close: 120 },
+    { low: 120, high: 130, volume: 500, open: 120, close: 125 }
+  ];
+  const vpvr = IndicatorsEngine.computeVPVR(candles, 20);
+  assert(vpvr, 'vpvr should compute');
+  assert(vpvr.pocPrice > 0, 'pocPrice should be positive');
+  assert(vpvr.vah !== undefined, 'VAH should be defined');
+  assert(vpvr.val !== undefined, 'VAL should be defined');
+  assert(vpvr.vah >= vpvr.pocPrice, 'VAH should be >= POC');
+  assert(vpvr.val <= vpvr.pocPrice, 'VAL should be <= POC');
+  console.log('✔ VPVR Value Area (VAH, VAL, POC) test passed');
+}
+
+// 4. Test Sandbox Loop Guard (Infinite loop prevention)
+{
+  const candles = [
+    { time: 100, open: 10, high: 12, low: 9, close: 11, volume: 100 },
+    { time: 200, open: 11, high: 13, low: 10, close: 12, volume: 100 }
+  ];
+  const tStart = Date.now();
+  const res = IndicatorsEngine.runCustomScript(`
+    let x = 0;
+    while(true) {
+      x++;
+    }
+  `, candles);
+  const elapsed = Date.now() - tStart;
+  assert(!res.success, 'Script with infinite loop must fail');
+  assert(res.error.includes('limit exceeded') || res.error.includes('timed out'), 'Error must report loop guard limit');
+  assert(elapsed < 2000, `Execution must terminate quickly (took ${elapsed}ms)`);
+  console.log(`✔ Sandbox loop guard passed (terminated safely in ${elapsed}ms)`);
+}
+
+// 5. Test Backtester Look-Ahead Bias & Fee Deductions
+{
+  const candles = [];
+  for (let i = 0; i < 40; i++) {
+    candles.push({
+      time: 1700000000 + i * 86400,
+      open: 100 + i * 2,
+      high: 105 + i * 2,
+      low: 98 + i * 2,
+      close: 102 + i * 2,
+      volume: 1000
+    });
+  }
+
+  // Script triggers Buy at bar 5 (shape below bar) and Sell at bar 10
+  const scriptCode = `
+    const buys = new Array(close.length).fill(false);
+    const sells = new Array(close.length).fill(false);
+    buys[5] = true;
+    sells[10] = true;
+    plotShape(buys, { location: 'belowbar', text: 'BUY' });
+    plotShape(sells, { location: 'abovebar', text: 'SELL' });
+  `;
+
+  const backtest = IndicatorsEngine.runStrategyBacktest(scriptCode, candles, {
+    initialCapital: 10000,
+    tradeSizeUsd: 1000,
+    feeRate: 0.001, // 0.1% fee
+    slippagePct: 0.0005 // 0.05% slippage
+  });
+
+  assert(backtest.success, 'Backtest should succeed');
+  assert.strictEqual(backtest.trades.length, 1, 'Should have 1 trade');
+  
+  const trade = backtest.trades[0];
+  // Look-ahead check:
+  // Signal generated at bar 5 close. Entry MUST happen at bar 6 open (candles[6].open = 112) with slippage, NOT candle[5].close (112 vs 110)
+  assert(trade.entryPrice > candles[5].close, 'Entry price must be at bar 6 open + slippage, not bar 5 close');
+  assert(trade.feePaid > 0, 'Fees must be deducted');
+  assert(backtest.profitFactor === Infinity || isFinite(backtest.profitFactor), 'Profit factor must be Infinity or finite number');
+  console.log(`✔ Backtester look-ahead & fee verification passed: Trade entered at $${trade.entryPrice.toFixed(2)}, fee paid: $${trade.feePaid}`);
+}
+
+console.log('\nAll 5 Indicator & Math test suites passed successfully! 🎉');

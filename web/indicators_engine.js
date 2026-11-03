@@ -20,18 +20,22 @@ const IndicatorsEngine = (function () {
   // --- 1. Basic Moving Averages ---
   function sma(series, period) {
     const res = new Array(series.length).fill(null);
+    if (!series || period <= 0) return res;
+    let windowVals = [];
     let sum = 0;
     for (let i = 0; i < series.length; i++) {
       const v = series[i];
-      if (v === null || isNaN(v)) {
+      if (v === null || v === undefined || isNaN(v)) {
+        windowVals = [];
         sum = 0;
         continue;
       }
+      windowVals.push(v);
       sum += v;
-      if (i >= period) {
-        sum -= series[i - period];
+      if (windowVals.length > period) {
+        sum -= windowVals.shift();
       }
-      if (i >= period - 1) {
+      if (windowVals.length === period) {
         res[i] = sum / period;
       }
     }
@@ -337,12 +341,41 @@ const IndicatorsEngine = (function () {
 
     // Find Point of Control (POC) and Value Area (70%)
     let maxBinVol = 0;
+    let pocIdx = 0;
     let pocBin = bins[0];
     for (let b = 0; b < numBins; b++) {
       if (bins[b].totalVol > maxBinVol) {
         maxBinVol = bins[b].totalVol;
         pocBin = bins[b];
+        pocIdx = b;
       }
+    }
+
+    // Value Area: 70% of total volume expanding outward from POC
+    const targetVaVol = grandTotalVol * 0.70;
+    let currentVaVol = pocBin.totalVol;
+    let upIdx = pocIdx;
+    let downIdx = pocIdx;
+
+    while (currentVaVol < targetVaVol && (upIdx < numBins - 1 || downIdx > 0)) {
+      const nextUpVol = upIdx < numBins - 1 ? bins[upIdx + 1].totalVol : 0;
+      const nextDownVol = downIdx > 0 ? bins[downIdx - 1].totalVol : 0;
+      if (nextUpVol >= nextDownVol && upIdx < numBins - 1) {
+        upIdx++;
+        currentVaVol += bins[upIdx].totalVol;
+      } else if (downIdx > 0) {
+        downIdx--;
+        currentVaVol += bins[downIdx].totalVol;
+      } else if (upIdx < numBins - 1) {
+        upIdx++;
+        currentVaVol += bins[upIdx].totalVol;
+      } else {
+        break;
+      }
+    }
+
+    for (let b = 0; b < numBins; b++) {
+      bins[b].isValueArea = (b >= downIdx && b <= upIdx);
     }
 
     return {
@@ -350,9 +383,30 @@ const IndicatorsEngine = (function () {
       maxPrice,
       bins,
       pocPrice: pocBin.mid,
+      vah: bins[upIdx].high,
+      val: bins[downIdx].low,
       maxBinVol,
       grandTotalVol
     };
+  }
+
+  function _injectSandboxGuards(code, maxIterations = 200000, maxMs = 1500) {
+    const header = `
+      let __ops = 0;
+      const __t0 = Date.now();
+      const __loopGuard = () => {
+        if (++__ops > ${maxIterations}) {
+          throw new Error("Execution limit exceeded (possible infinite loop)");
+        }
+        if ((__ops & 2047) === 0 && Date.now() - __t0 > ${maxMs}) {
+          throw new Error("Script execution timed out (> ${maxMs}ms)");
+        }
+      };
+    `;
+    let transformed = code.replace(/\b(for|while)\s*\(([^)]*)\)\s*\{/g, '$1 ($2) { __loopGuard(); ');
+    transformed = transformed.replace(/\bdo\s*\{/g, 'do { __loopGuard(); ');
+    transformed = transformed.replace(/\b(while|for)\s*\(([^)]+)\)\s*([^{;\n]+;)/g, '$1 ($2) { __loopGuard(); $3 }');
+    return header + '\n' + transformed;
   }
 
   // --- 5. Pine-Script Style Custom DSL Sandbox ---
@@ -490,7 +544,8 @@ const IndicatorsEngine = (function () {
     try {
       const keys = Object.keys(sandboxEnv);
       const vals = Object.values(sandboxEnv);
-      const scriptFn = new Function(...keys, code);
+      const safeCode = _injectSandboxGuards(code);
+      const scriptFn = new Function(...keys, safeCode);
       scriptFn(...vals);
       return { success: true, plots, hlines, bands, shapes };
     } catch (err) {
@@ -528,6 +583,7 @@ const IndicatorsEngine = (function () {
     const kijun = new Array(len).fill(null);
     const spanA = new Array(len).fill(null);
     const spanB = new Array(len).fill(null);
+    const lagging = new Array(len).fill(null);
 
     function highestHigh(start, count) {
       let max = -Infinity;
@@ -557,9 +613,22 @@ const IndicatorsEngine = (function () {
       if (i >= spanBLen - 1) {
         spanB[i] = (highestHigh(i, spanBLen) + lowestLow(i, spanBLen)) / 2;
       }
+      // Chikou Span (Lagging Span): current close shifted backward by displacement
+      if (i - displacement >= 0) {
+        lagging[i - displacement] = candles[i].close;
+      }
     }
 
-    return { tenkan, kijun, spanA, spanB, displacement };
+    return {
+      tenkan,
+      kijun,
+      conversion: tenkan,
+      base: kijun,
+      spanA,
+      spanB,
+      lagging,
+      displacement
+    };
   }
 
   // --- 4. Additional Professional Indicators ---
@@ -929,9 +998,15 @@ const IndicatorsEngine = (function () {
   }
 
   function runStrategyBacktest(code, candles, options = {}) {
-    const initialCapital = options.initialCapital || 10000;
-    const tradeSizeUsd = options.tradeSizeUsd || 1000;
-    
+    if (!candles || candles.length < 2) {
+      return { success: false, error: 'Not enough candle data for backtesting (minimum 2 bars required)' };
+    }
+
+    const initialCapital = Number(options.initialCapital) || 10000;
+    const tradeSizeUsd = Number(options.tradeSizeUsd) || 1000;
+    const feeRate = Number(options.feeRate !== undefined ? options.feeRate : 0.0006);
+    const slippagePct = Number(options.slippagePct !== undefined ? options.slippagePct : 0.0002);
+
     // Run script to evaluate signals
     const scriptResult = runCustomScript(code, candles, options.params || {});
     if (!scriptResult.success) {
@@ -959,24 +1034,26 @@ const IndicatorsEngine = (function () {
     const equityCurve = [];
     const trades = [];
     let currentPosition = null;
+    let pendingSignal = null; // { action: 'ENTER_LONG' | 'ENTER_SHORT' | 'CLOSE', signalBarIndex: i }
 
     for (let i = 0; i < candles.length; i++) {
       const c = candles[i];
-      const curPrice = c.close;
 
-      // Close open position if opposite signal or end of data
-      if (currentPosition) {
-        const shouldClose = (currentPosition.side === 'LONG' && sellSignals[i]) ||
-                            (currentPosition.side === 'SHORT' && buySignals[i]);
-        if (shouldClose || i === candles.length - 1) {
-          const exitPrice = curPrice;
+      // 1. Execute any pending orders from the PREVIOUS bar's close at CURRENT bar's OPEN (no look-ahead)
+      if (pendingSignal) {
+        if (pendingSignal.action === 'CLOSE' && currentPosition) {
+          const rawExit = c.open;
           const isLong = currentPosition.side === 'LONG';
-          const pnl = isLong
+          const exitPrice = isLong ? rawExit * (1 - slippagePct) : rawExit * (1 + slippagePct);
+          const tradeVal = exitPrice * currentPosition.qty;
+          const exitFee = tradeVal * feeRate;
+          const grossPnl = isLong
             ? (exitPrice - currentPosition.entryPrice) * currentPosition.qty
             : (currentPosition.entryPrice - exitPrice) * currentPosition.qty;
+          const netPnl = grossPnl - currentPosition.entryFee - exitFee;
           const pnlPct = ((exitPrice - currentPosition.entryPrice) / currentPosition.entryPrice) * (isLong ? 100 : -100);
 
-          equity += pnl;
+          equity += netPnl;
           if (equity > peakEquity) peakEquity = equity;
           const dd = peakEquity - equity;
           const ddPct = peakEquity > 0 ? (dd / peakEquity) * 100 : 0;
@@ -990,33 +1067,95 @@ const IndicatorsEngine = (function () {
             exitPrice: exitPrice,
             entryTime: currentPosition.entryTime,
             exitTime: c.time,
-            pnl: Math.round(pnl * 100) / 100,
+            pnl: Math.round(netPnl * 100) / 100,
             pnlPct: Math.round(pnlPct * 100) / 100,
+            feePaid: Math.round((currentPosition.entryFee + exitFee) * 100) / 100,
             equityAfter: Math.round(equity * 100) / 100,
-            reason: i === candles.length - 1 ? 'End of Dataset' : 'Signal Exit'
+            reason: 'Signal Exit'
           });
           currentPosition = null;
         }
+
+        if ((pendingSignal.action === 'ENTER_LONG' || pendingSignal.action === 'ENTER_SHORT') && !currentPosition) {
+          const isLong = pendingSignal.action === 'ENTER_LONG';
+          const rawEntry = c.open;
+          const entryPrice = isLong ? rawEntry * (1 + slippagePct) : rawEntry * (1 - slippagePct);
+          const qty = tradeSizeUsd / entryPrice;
+          const entryFee = tradeSizeUsd * feeRate;
+          currentPosition = {
+            side: isLong ? 'LONG' : 'SHORT',
+            entryPrice,
+            entryTime: c.time,
+            qty,
+            sizeUsd: tradeSizeUsd,
+            entryFee
+          };
+        }
+        pendingSignal = null;
       }
 
-      // Open new position
-      if (!currentPosition && i < candles.length - 1) {
-        if (buySignals[i]) {
-          const entryPrice = c.close;
-          const qty = tradeSizeUsd / entryPrice;
-          currentPosition = { side: 'LONG', entryPrice, entryTime: c.time, qty, sizeUsd: tradeSizeUsd };
-        } else if (sellSignals[i]) {
-          const entryPrice = c.close;
-          const qty = tradeSizeUsd / entryPrice;
-          currentPosition = { side: 'SHORT', entryPrice, entryTime: c.time, qty, sizeUsd: tradeSizeUsd };
+      // 2. If at the very last bar and a position is still open, force close at last bar's close
+      if (i === candles.length - 1 && currentPosition) {
+        const exitPrice = c.close;
+        const isLong = currentPosition.side === 'LONG';
+        const tradeVal = exitPrice * currentPosition.qty;
+        const exitFee = tradeVal * feeRate;
+        const grossPnl = isLong
+          ? (exitPrice - currentPosition.entryPrice) * currentPosition.qty
+          : (currentPosition.entryPrice - exitPrice) * currentPosition.qty;
+        const netPnl = grossPnl - currentPosition.entryFee - exitFee;
+        const pnlPct = ((exitPrice - currentPosition.entryPrice) / currentPosition.entryPrice) * (isLong ? 100 : -100);
+
+        equity += netPnl;
+        if (equity > peakEquity) peakEquity = equity;
+        const dd = peakEquity - equity;
+        const ddPct = peakEquity > 0 ? (dd / peakEquity) * 100 : 0;
+        if (dd > maxDrawdown) maxDrawdown = dd;
+        if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
+
+        trades.push({
+          id: trades.length + 1,
+          side: currentPosition.side,
+          entryPrice: currentPosition.entryPrice,
+          exitPrice: exitPrice,
+          entryTime: currentPosition.entryTime,
+          exitTime: c.time,
+          pnl: Math.round(netPnl * 100) / 100,
+          pnlPct: Math.round(pnlPct * 100) / 100,
+          feePaid: Math.round((currentPosition.entryFee + exitFee) * 100) / 100,
+          equityAfter: Math.round(equity * 100) / 100,
+          reason: 'End of Dataset'
+        });
+        currentPosition = null;
+      }
+
+      // 3. Evaluate new signals at current bar's close for execution at next bar's open
+      if (i < candles.length - 1) {
+        if (currentPosition) {
+          const shouldClose = (currentPosition.side === 'LONG' && sellSignals[i]) ||
+                              (currentPosition.side === 'SHORT' && buySignals[i]);
+          if (shouldClose) {
+            pendingSignal = { action: 'CLOSE', signalBarIndex: i };
+          }
+        } else {
+          if (buySignals[i]) {
+            pendingSignal = { action: 'ENTER_LONG', signalBarIndex: i };
+          } else if (sellSignals[i]) {
+            pendingSignal = { action: 'ENTER_SHORT', signalBarIndex: i };
+          }
         }
       }
 
+      // 4. Calculate mark-to-market floating equity at bar close
       let floatingPnl = 0;
       if (currentPosition) {
-        floatingPnl = currentPosition.side === 'LONG'
-          ? (c.close - currentPosition.entryPrice) * currentPosition.qty
-          : (currentPosition.entryPrice - c.close) * currentPosition.qty;
+        const isLong = currentPosition.side === 'LONG';
+        const curExitPrice = isLong ? c.close * (1 - slippagePct) : c.close * (1 + slippagePct);
+        const exitFee = curExitPrice * currentPosition.qty * feeRate;
+        const grossFloating = isLong
+          ? (curExitPrice - currentPosition.entryPrice) * currentPosition.qty
+          : (currentPosition.entryPrice - curExitPrice) * currentPosition.qty;
+        floatingPnl = grossFloating - currentPosition.entryFee - exitFee;
       }
       equityCurve.push({ time: c.time, equity: Math.round((equity + floatingPnl) * 100) / 100 });
     }
@@ -1026,7 +1165,7 @@ const IndicatorsEngine = (function () {
     const winRate = trades.length > 0 ? (winningTrades.length / trades.length) * 100 : 0;
     const grossProfit = winningTrades.reduce((acc, t) => acc + t.pnl, 0);
     const grossLoss = Math.abs(losingTrades.reduce((acc, t) => acc + t.pnl, 0));
-    const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : (grossProfit > 0 ? 99.9 : 0);
+    const profitFactor = grossLoss > 0 ? (grossProfit / grossLoss) : (grossProfit > 0 ? Infinity : 0);
     const netProfit = equity - initialCapital;
     const netProfitPct = (netProfit / initialCapital) * 100;
 
@@ -1038,7 +1177,7 @@ const IndicatorsEngine = (function () {
       netProfitPct: Math.round(netProfitPct * 100) / 100,
       totalTrades: trades.length,
       winRate: Math.round(winRate * 10) / 10,
-      profitFactor: Math.round(profitFactor * 100) / 100,
+      profitFactor: isFinite(profitFactor) ? Math.round(profitFactor * 100) / 100 : Infinity,
       maxDrawdown: Math.round(maxDrawdown * 100) / 100,
       maxDrawdownPct: Math.round(maxDrawdownPct * 10) / 10,
       winningTradesCount: winningTrades.length,

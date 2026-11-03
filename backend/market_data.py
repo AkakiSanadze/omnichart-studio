@@ -115,11 +115,20 @@ def aggregate_candles(candles: list, interval: str) -> list:
 
     tf = interval.strip()
 
-    # 4h from 1h bars
-    if tf == "4h" and len(candles) > 8:
+    # 4h from 1h bars respecting daily session boundaries
+    if tf == "4h" and len(candles) > 1:
+        import datetime
+        groups = {}
+        for c in candles:
+            dt = datetime.datetime.fromtimestamp(c["time"], tz=datetime.timezone.utc)
+            date_key = dt.strftime("%Y-%m-%d")
+            slot = dt.hour // 4
+            key = f"{date_key}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
         agg = []
-        for idx in range(0, len(candles), 4):
-            chunk = candles[idx:idx + 4]
+        for chunk in groups.values():
             agg.append({
                 "time": chunk[0]["time"],
                 "open": chunk[0]["open"],
@@ -346,6 +355,10 @@ def fetch_yahoo_klines(symbol: str, interval: str = "1h", limit: int = 500) -> l
             "close": round(float(c), 6),
             "volume": round(float(v), 2)
         })
+
+    # Filter trailing flat 0-volume synthetic doji artifacts (from pre/post market Yahoo queries)
+    if len(candles) > 1 and candles[-1]["volume"] == 0.0 and candles[-1]["open"] == candles[-1]["high"] == candles[-1]["low"] == candles[-1]["close"]:
+        candles.pop()
 
     # Aggregate candles for intervals that require grouping (4h, 3d, 5d, 2w, 3M, 6M, 1Y)
     candles = aggregate_candles(candles, interval)

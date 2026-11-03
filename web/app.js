@@ -41,36 +41,70 @@
     currentTheme: localStorage.getItem('omnichart_theme') || 'dark'
   };
 
-  // --- Sound Effects using Web Audio API ---
-  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-  const audioCtx = AudioContextClass ? new AudioContextClass() : null;
+  // --- Sound Effects using Web Audio API (Lazy initialization to prevent browser autoplay warnings) ---
+  let _audioCtx = null;
+  function getAudioContext() {
+    if (!_audioCtx) {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) {
+        _audioCtx = new AudioContextClass();
+      }
+    }
+    if (_audioCtx && _audioCtx.state === 'suspended') {
+      _audioCtx.resume().catch(() => {});
+    }
+    return _audioCtx;
+  }
+
   function playAudioPing(type = 'alert') {
-    if (!audioCtx) return;
+    const ctx = getAudioContext();
+    if (!ctx) return;
     try {
-      if (audioCtx.state === 'suspended') audioCtx.resume();
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
       osc.connect(gain);
-      gain.connect(audioCtx.destination);
+      gain.connect(ctx.destination);
 
       if (type === 'alert') {
-        osc.frequency.setValueAtTime(880, audioCtx.currentTime); // A5
-        osc.frequency.exponentialRampToValueAtTime(1320, audioCtx.currentTime + 0.18);
-        gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.25);
+        osc.frequency.setValueAtTime(880, ctx.currentTime); // A5
+        osc.frequency.exponentialRampToValueAtTime(1320, ctx.currentTime + 0.18);
+        gain.gain.setValueAtTime(0.2, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.25);
         osc.start();
-        osc.stop(audioCtx.currentTime + 0.25);
+        osc.stop(ctx.currentTime + 0.25);
       } else if (type === 'order') {
-        osc.frequency.setValueAtTime(523.25, audioCtx.currentTime); // C5
-        osc.frequency.exponentialRampToValueAtTime(783.99, audioCtx.currentTime + 0.15); // G5
-        gain.gain.setValueAtTime(0.18, audioCtx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2);
+        osc.frequency.setValueAtTime(523.25, ctx.currentTime); // C5
+        osc.frequency.exponentialRampToValueAtTime(783.99, ctx.currentTime + 0.15); // G5
+        gain.gain.setValueAtTime(0.18, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.2);
         osc.start();
-        osc.stop(audioCtx.currentTime + 0.2);
+        osc.stop(ctx.currentTime + 0.2);
       }
     } catch (e) {
       // Audio not permitted without interaction
     }
+  }
+
+  // Global HTML escaping utility to prevent Stored & Reflected XSS
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function cryptoToYahooSymbol(sym) {
+    if (!sym) return 'BTC-USD';
+    const s = sym.toUpperCase().trim();
+    if (s.endsWith('USDT')) return `${s.slice(0, -4)}-USD`;
+    if (s.endsWith('USDC')) return `${s.slice(0, -4)}-USD`;
+    if (s.endsWith('BUSD')) return `${s.slice(0, -4)}-USD`;
+    if (s.endsWith('FDUSD')) return `${s.slice(0, -5)}-USD`;
+    if (s.endsWith('BTC') && s !== 'BTC') return `${s.slice(0, -3)}-BTC`;
+    return `${s}-USD`;
   }
 
   // --- Toast Notifications ---
@@ -298,6 +332,36 @@
   function aggregateCandles(candles, interval) {
     if (!candles || candles.length === 0) return candles;
     const rawTf = (interval || '').trim();
+
+    if (rawTf === '4h' || rawTf === '4H') {
+      if (candles.length < 2) return candles;
+      const avgStep = (candles[candles.length - 1].time - candles[0].time) / (candles.length - 1);
+      if (avgStep >= 13000) return candles; // Already 4h bars
+
+      // Group 1h candles into 4h chunks respecting calendar day boundaries
+      const groups = new Map();
+      candles.forEach(c => {
+        const dt = new Date(c.time * 1000);
+        const dateKey = `${dt.getUTCFullYear()}-${dt.getUTCMonth()}-${dt.getUTCDate()}`;
+        const slot = Math.floor(dt.getUTCHours() / 4);
+        const groupKey = `${dateKey}_${slot}`;
+        if (!groups.has(groupKey)) groups.set(groupKey, []);
+        groups.get(groupKey).push(c);
+      });
+
+      const agg = [];
+      groups.forEach(chunk => {
+        agg.push({
+          time: chunk[0].time,
+          open: chunk[0].open,
+          high: Math.max(...chunk.map(c => c.high)),
+          low: Math.min(...chunk.map(c => c.low)),
+          close: chunk[chunk.length - 1].close,
+          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
+        });
+      });
+      return agg;
+    }
 
     if (rawTf === '5d' || rawTf === '5D') {
       if (candles.length < 5) return candles;
@@ -723,38 +787,78 @@
           } catch (e) {}
         }
 
-        // Crypto
+        // Crypto with automatic fallback chain (Binance -> Yahoo Proxy)
         if (isCryptoSymbol(sym)) {
-          const binanceTf = BINANCE_INTERVAL_MAP[interval] || '1h';
-          let bLimit = Math.max(10, Math.min(limit, 1000));
-          if (interval === '5d' || interval === '5D') {
-            bLimit = Math.min(bLimit * 5, 1000);
-          } else if (interval === '2w' || interval === '2W') {
-            bLimit = Math.min(bLimit * 2, 1000);
-          } else if (['3M', '6M', '1y', '1Y'].includes(interval)) {
-            bLimit = 1000;
+          let candles = null;
+          let source = 'BINANCE';
+
+          // 1. Try Binance Direct
+          try {
+            const binanceTf = BINANCE_INTERVAL_MAP[interval] || '1h';
+            let bLimit = Math.max(10, Math.min(limit, 1000));
+            if (interval === '5d' || interval === '5D') {
+              bLimit = Math.min(bLimit * 5, 1000);
+            } else if (interval === '2w' || interval === '2W') {
+              bLimit = Math.min(bLimit * 2, 1000);
+            } else if (['3M', '6M', '1y', '1Y'].includes(interval)) {
+              bLimit = 1000;
+            }
+            const binanceUrl = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${binanceTf}&limit=${bLimit}`;
+            const resp = await _nativeFetch(binanceUrl);
+            if (resp.ok) {
+              const raw = await resp.json();
+              if (Array.isArray(raw) && raw.length > 0) {
+                candles = raw.map(k => ({
+                  time: Math.floor(k[0] / 1000),
+                  open: parseFloat(k[1]),
+                  high: parseFloat(k[2]),
+                  low: parseFloat(k[3]),
+                  close: parseFloat(k[4]),
+                  volume: parseFloat(k[5])
+                }));
+                source = 'BINANCE';
+              }
+            }
+          } catch (e) {
+            console.warn(`Binance klines failed for ${sym}, attempting fallback...`, e);
           }
-          const binanceUrl = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${binanceTf}&limit=${bLimit}`;
-          const resp = await _nativeFetch(binanceUrl);
-          if (!resp.ok) {
-            throw new Error(`Binance klines error: ${resp.status}`);
+
+          // 2. Fallback to Yahoo Finance Proxy (/api/yahoo)
+          if (!candles || candles.length === 0) {
+            try {
+              const yfSym = cryptoToYahooSymbol(sym);
+              const yahooUrl = new URL(`/api/yahoo?symbol=${encodeURIComponent(yfSym)}&interval=${encodeURIComponent(interval)}`, window.location.origin).toString();
+              const yahooResp = await _nativeFetch(yahooUrl);
+              if (yahooResp.ok) {
+                const yahooData = await yahooResp.json();
+                if (yahooData.candles && yahooData.candles.length > 0) {
+                  candles = yahooData.candles.map(c => ({
+                    time: c[0],
+                    open: c[1],
+                    high: c[2],
+                    low: c[3],
+                    close: c[4],
+                    volume: c[5]
+                  }));
+                  source = 'YAHOO_FALLBACK';
+                }
+              }
+            } catch (e) {
+              console.warn(`Yahoo fallback failed for ${sym}:`, e);
+            }
           }
-          const raw = await resp.json();
-          let candles = raw.map(k => ({
-            time: Math.floor(k[0] / 1000),
-            open: parseFloat(k[1]),
-            high: parseFloat(k[2]),
-            low: parseFloat(k[3]),
-            close: parseFloat(k[4]),
-            volume: parseFloat(k[5])
-          }));
-          candles = aggregateCandles(candles, interval);
-          return makeJsonResponse({
-            symbol: sym,
-            interval: interval,
-            source: 'BINANCE',
-            candles: candles.slice(-limit)
-          });
+
+          if (candles && candles.length > 0) {
+            candles = aggregateCandles(candles, interval);
+            return makeJsonResponse({
+              symbol: sym,
+              interval: interval,
+              source: source,
+              candles: candles.slice(-limit)
+            });
+          }
+
+          throw new Error(`Data fetch failed for ${sym} across all data providers (Binance & Yahoo proxy)`);
         }
 
         // Stocks / Forex / Commodities via /api/yahoo serverless proxy
@@ -1472,7 +1576,8 @@
 
     const activePane = state.panes[index];
     if (activePane) {
-      document.getElementById('hdr-active-symbol').textContent = activePane.options.symbol;
+      const symEl = document.getElementById('hdr-active-symbol');
+      if (symEl) symEl.textContent = activePane.options.symbol;
       const wlItem = state.watchlist.find(w => w.symbol === activePane.options.symbol);
       const source = wlItem?.source || (isCryptoSymbol(activePane.options.symbol) ? 'BINANCE' : 'YAHOO');
       const sourceBadge = document.getElementById('hdr-active-source');
@@ -1552,6 +1657,32 @@
         pane.setCandles(data.candles);
       }
 
+      // Update source badge and Live status badge accurately
+      if (pane === state.panes[state.activeSlotIndex]) {
+        const sourceBadge = document.getElementById('hdr-active-source');
+        if (sourceBadge) {
+          sourceBadge.textContent = data.source || (isCryptoSymbol(symbol) ? 'BINANCE' : 'YAHOO');
+        }
+
+        const liveBadge = document.getElementById('static-mode-badge');
+        if (liveBadge) {
+          const isLiveCrypto = isCryptoSymbol(symbol) && data.source === 'BINANCE';
+          if (isLiveCrypto) {
+            liveBadge.className = 'static-mode-badge cloud-mode';
+            liveBadge.innerHTML = '<span class="status-dot"></span> Live';
+            liveBadge.title = 'პირდაპირი ეთერი (Live): WebSocket ნაკადი აქტიურია';
+          } else if (data.source === 'YAHOO_FALLBACK') {
+            liveBadge.className = 'static-mode-badge cloud-mode';
+            liveBadge.innerHTML = '<span class="status-dot" style="background: #f59e0b;"></span> Fallback';
+            liveBadge.title = 'Binance შეზღუდულია: გამოიყენება Yahoo Finance სარეზერვო ნაკადი';
+          } else {
+            liveBadge.className = 'static-mode-badge cloud-mode';
+            liveBadge.innerHTML = '<span class="status-dot" style="background: #3b82f6;"></span> Delayed';
+            liveBadge.title = 'დაგვიანებული ნაკადი (Delayed / Polling)';
+          }
+        }
+      }
+
       // 2. Fetch drawings for this symbol
       const drwResp = await apiFetch(`/api/drawings?symbol=${encodeURIComponent(symbol)}`);
       const drawings = await drwResp.json();
@@ -1573,6 +1704,28 @@
       connectLiveStream(pane);
     } catch (err) {
       console.error(`Failed to load data for ${symbol}:`, err);
+      showToast(`ჩარტის ჩატვირთვა ვერ მოხერხდა (${symbol}): ${err.message}`, 'error', 4000);
+      if (pane.canvas) {
+        const ctx = pane.canvas.getContext('2d');
+        if (ctx) {
+          ctx.save();
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.12)';
+          ctx.fillRect(0, 0, pane.canvas.width, pane.canvas.height);
+          ctx.fillStyle = '#ef4444';
+          ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(`⚠️ ვერ ჩაიტვირთა: ${symbol}`, pane.canvas.width / 2, pane.canvas.height / 2 - 12);
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
+          ctx.fillText('დააწკაპუნეთ აქ ხელახლა საცდელად (Retry)', pane.canvas.width / 2, pane.canvas.height / 2 + 12);
+          ctx.restore();
+          const retryHandler = () => {
+            pane.canvas.removeEventListener('click', retryHandler);
+            loadPaneData(pane);
+          };
+          pane.canvas.addEventListener('click', retryHandler, { once: true });
+        }
+      }
     }
   }
 
@@ -2484,14 +2637,14 @@
 
       row.innerHTML = `
         <div class="wl-sym-col">
-          <div class="wl-sym-title">${item.symbol}</div>
-          <div class="wl-sub">${item.display_name || item.displayName || item.category}</div>
+          <div class="wl-sym-title">${escapeHtml(item.symbol)}</div>
+          <div class="wl-sub">${escapeHtml(item.display_name || item.displayName || item.category || '')}</div>
         </div>
         <div class="wl-price-col">
-          <div class="wl-price">${formatWatchlistPrice(item.price)}</div>
-          <div class="wl-chg ${chgCls}">${chgStr}</div>
+          <div class="wl-price">${escapeHtml(formatWatchlistPrice(item.price))}</div>
+          <div class="wl-chg ${chgCls}">${escapeHtml(chgStr)}</div>
         </div>
-        <button class="wl-del-btn" title="Remove from watchlist" data-del-symbol="${item.symbol}">✕</button>
+        <button class="wl-del-btn" title="Remove from watchlist" data-del-symbol="${escapeHtml(item.symbol)}">✕</button>
       `;
 
       // Click to switch symbol
@@ -2559,11 +2712,11 @@
       div.className = 'sr-item';
       div.innerHTML = `
         <div>
-          <span style="font-weight: 700; color: #fff;">${item.symbol}</span>
-          <span style="font-size: 0.72rem; color: #94a3b8; margin-left: 0.5rem;">${item.display_name || item.displayName || ''}</span>
+          <span style="font-weight: 700; color: #fff;">${escapeHtml(item.symbol)}</span>
+          <span style="font-size: 0.72rem; color: #94a3b8; margin-left: 0.5rem;">${escapeHtml(item.display_name || item.displayName || '')}</span>
         </div>
         <div style="font-size: 0.72rem; background: rgba(59, 130, 246, 0.15); color: #3b82f6; padding: 2px 6px; border-radius: 4px;">
-          ${item.source}
+          ${escapeHtml(item.source || '')}
         </div>
       `;
       div.addEventListener('click', () => {
@@ -2583,35 +2736,49 @@
     if (!ob) return;
 
     const imbPct = (ob.imbalance * 100).toFixed(1);
-    imbalanceEl.textContent = `${imbPct >= 0 ? '+' : ''}${imbPct}% Imbalance`;
-    imbalanceEl.style.color = ob.imbalance >= 0 ? '#10b981' : '#ef4444';
-    spreadEl.textContent = `Spread: $${ob.spread.toFixed(2)} (${ob.bestBid} / ${ob.bestAsk})`;
+    if (imbalanceEl) {
+      imbalanceEl.textContent = `${imbPct >= 0 ? '+' : ''}${imbPct}% Imbalance`;
+      imbalanceEl.style.color = ob.imbalance >= 0 ? '#10b981' : '#ef4444';
+    }
+    if (spreadEl) {
+      spreadEl.textContent = `Spread: $${ob.spread ? ob.spread.toFixed(2) : '0.00'} (${ob.bestBid || '--'} / ${ob.bestAsk || '--'})`;
+    }
+
+    const askWalls = (ob.askWalls || []).slice(0, 7);
+    const bidWalls = (ob.bidWalls || []).slice(0, 7);
+    const maxUsd = Math.max(1, ...askWalls.map(a => a.usd || 0), ...bidWalls.map(b => b.usd || 0));
 
     // Asks (Red)
-    asksList.innerHTML = '';
-    (ob.askWalls || []).slice(0, 7).reverse().forEach(a => {
-      const row = document.createElement('div');
-      row.className = 'ob-row';
-      row.innerHTML = `
-        <span style="color: #ef4444;">${a.price.toFixed(2)}</span>
-        <span style="color: #94a3b8;">${a.qty.toFixed(2)}</span>
-        <div class="ob-depth-bar ask" style="width: ${Math.min(100, (a.usd / 500000) * 100)}%;"></div>
-      `;
-      asksList.appendChild(row);
-    });
+    if (asksList) {
+      asksList.innerHTML = '';
+      askWalls.slice().reverse().forEach(a => {
+        const row = document.createElement('div');
+        row.className = 'ob-row';
+        const pct = Math.min(100, Math.max(4, (a.usd / maxUsd) * 100));
+        row.innerHTML = `
+          <span style="color: #ef4444;">${escapeHtml(a.price.toFixed(2))}</span>
+          <span style="color: #94a3b8;">${escapeHtml(a.qty.toFixed(2))}</span>
+          <div class="ob-depth-bar ask" style="width: ${pct.toFixed(1)}%;"></div>
+        `;
+        asksList.appendChild(row);
+      });
+    }
 
     // Bids (Green)
-    bidsList.innerHTML = '';
-    (ob.bidWalls || []).slice(0, 7).forEach(b => {
-      const row = document.createElement('div');
-      row.className = 'ob-row';
-      row.innerHTML = `
-        <span style="color: #10b981;">${b.price.toFixed(2)}</span>
-        <span style="color: #94a3b8;">${b.qty.toFixed(2)}</span>
-        <div class="ob-depth-bar bid" style="width: ${Math.min(100, (b.usd / 500000) * 100)}%;"></div>
-      `;
-      bidsList.appendChild(row);
-    });
+    if (bidsList) {
+      bidsList.innerHTML = '';
+      bidWalls.forEach(b => {
+        const row = document.createElement('div');
+        row.className = 'ob-row';
+        const pct = Math.min(100, Math.max(4, (b.usd / maxUsd) * 100));
+        row.innerHTML = `
+          <span style="color: #10b981;">${escapeHtml(b.price.toFixed(2))}</span>
+          <span style="color: #94a3b8;">${escapeHtml(b.qty.toFixed(2))}</span>
+          <div class="ob-depth-bar bid" style="width: ${pct.toFixed(1)}%;"></div>
+        `;
+        bidsList.appendChild(row);
+      });
+    }
   }
 
   async function loadTrades() {
@@ -2690,16 +2857,16 @@
 
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td>#${t.id}</td>
-        <td><b>${t.symbol}</b></td>
-        <td><span style="color: ${isLong ? '#10b981' : '#ef4444'}; font-weight: 700;">${t.side}</span></td>
+        <td>#${escapeHtml(t.id)}</td>
+        <td><b>${escapeHtml(t.symbol)}</b></td>
+        <td><span style="color: ${isLong ? '#10b981' : '#ef4444'}; font-weight: 700;">${escapeHtml(t.side)}</span></td>
         <td>$${(t.size_usd || 0).toFixed(0)}</td>
         <td>$${(t.entry_price || 0).toFixed(2)}</td>
         <td>${t.sl_price ? '$' + t.sl_price.toFixed(2) : '--'}</td>
         <td>${t.tp_price ? '$' + t.tp_price.toFixed(2) : '--'}</td>
         <td class="${pnlCls}"><b>${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${pnlPct}%)</b></td>
         <td>
-          <button class="btn btn-outline" style="padding: 2px 6px; font-size: 0.7rem;" data-close-trade="${t.id}">Close</button>
+          <button class="btn btn-outline" style="padding: 2px 6px; font-size: 0.7rem;" data-close-trade="${escapeHtml(t.id)}">Close</button>
         </td>
       `;
 
@@ -2743,15 +2910,15 @@
       const isLong = (t.side || 'LONG').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td>#${t.id}</td>
-        <td><b>${t.symbol}</b></td>
-        <td><span style="color: ${isLong ? '#10b981' : '#ef4444'}; font-weight: 700;">LIMIT ${t.side}</span></td>
+        <td>#${escapeHtml(t.id)}</td>
+        <td><b>${escapeHtml(t.symbol)}</b></td>
+        <td><span style="color: ${isLong ? '#10b981' : '#ef4444'}; font-weight: 700;">LIMIT ${escapeHtml(t.side)}</span></td>
         <td>$${(t.size_usd || 0).toFixed(0)}</td>
         <td>$${(t.entry_price || 0).toFixed(2)}</td>
         <td>${t.sl_price ? '$' + t.sl_price.toFixed(2) : '--'}</td>
         <td>${t.tp_price ? '$' + t.tp_price.toFixed(2) : '--'}</td>
         <td>
-          <button class="btn btn-outline btn-danger-soft" style="padding: 2px 6px; font-size: 0.7rem;" data-cancel-order="${t.id}">Cancel</button>
+          <button class="btn btn-outline btn-danger-soft" style="padding: 2px 6px; font-size: 0.7rem;" data-cancel-order="${escapeHtml(t.id)}">Cancel</button>
         </td>
       `;
       tr.querySelector('[data-cancel-order]').addEventListener('click', async () => {
@@ -2787,13 +2954,13 @@
       const tr = document.createElement('tr');
       const closeTime = t.closed_at ? new Date(t.closed_at).toLocaleTimeString() : '--';
       tr.innerHTML = `
-        <td>#${t.id}</td>
-        <td><b>${t.symbol}</b></td>
-        <td><span style="color: ${isLong ? '#10b981' : '#ef4444'};">${t.side}</span></td>
+        <td>#${escapeHtml(t.id)}</td>
+        <td><b>${escapeHtml(t.symbol)}</b></td>
+        <td><span style="color: ${isLong ? '#10b981' : '#ef4444'};">${escapeHtml(t.side)}</span></td>
         <td>$${(t.entry_price || 0).toFixed(2)}</td>
         <td>$${(t.exit_price || 0).toFixed(2)}</td>
         <td style="color: ${pnl >= 0 ? '#10b981' : '#ef4444'}; font-weight: 700;">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</td>
-        <td style="color: #64748b; font-size: 0.75rem;">${closeTime} (${t.exit_reason || 'Manual'})</td>
+        <td style="color: #64748b; font-size: 0.75rem;">${escapeHtml(closeTime)} (${escapeHtml(t.exit_reason || 'Manual')})</td>
       `;
       tbody.appendChild(tr);
     });
@@ -2825,10 +2992,10 @@
       div.className = 'wl-item';
       div.innerHTML = `
         <div>
-          <div class="wl-sym-title">${a.symbol} ${a.condition === 'CROSS_ABOVE' ? '▲' : '▼'} $${a.target_price.toFixed(2)}</div>
-          <div class="wl-sub">${a.message}</div>
+          <div class="wl-sym-title">${escapeHtml(a.symbol)} ${a.condition === 'CROSS_ABOVE' ? '▲' : '▼'} $${escapeHtml(a.target_price.toFixed(2))}</div>
+          <div class="wl-sub">${escapeHtml(a.message || '')}</div>
         </div>
-        <button class="btn btn-danger-soft" style="padding: 2px 6px; font-size: 0.7rem;" data-del-alert="${a.id}">✕</button>
+        <button class="btn btn-danger-soft" style="padding: 2px 6px; font-size: 0.7rem;" data-del-alert="${escapeHtml(a.id)}">✕</button>
       `;
 
       div.querySelector('[data-del-alert]').addEventListener('click', async () => {
@@ -3212,22 +3379,22 @@
       netProfitEl.className = `metric-value ${res.netProfit >= 0 ? 'positive' : 'negative'}`;
 
       winRateEl.textContent = `${res.winRate.toFixed(1)}%`;
-      profitFactorEl.textContent = res.profitFactor >= 99 ? '∞' : res.profitFactor.toFixed(2);
+      profitFactorEl.textContent = (!isFinite(res.profitFactor) || res.profitFactor >= 99) ? '∞' : res.profitFactor.toFixed(2);
       maxDdEl.textContent = `-${res.maxDrawdown.toFixed(2)}%`;
       maxDdEl.className = 'metric-value negative';
-      totalTradesEl.textContent = `${res.totalTrades} (${res.winningTrades}W / ${res.losingTrades}L)`;
+      totalTradesEl.textContent = `${res.totalTrades} (${res.winningTradesCount || res.winningTrades || 0}W / ${res.losingTradesCount || res.losingTrades || 0}L)`;
 
       const summaryEl = document.getElementById('equity-curve-summary');
       if (summaryEl) summaryEl.textContent = `Final Capital: $${res.finalEquity.toFixed(2)}`;
 
       // Render Equity Curve on canvas
-      renderEquityCurveCanvas(canvas, res.equityCurve);
+      renderEquityCurveCanvas(canvas, res.equityCurve, res.initialCapital);
       playAudioPing('alert');
       showToast(`Backtest: Net Profit ${npSign}$${res.netProfit.toFixed(2)} (${res.totalTrades} trades)`, 'success');
     });
   }
 
-  function renderEquityCurveCanvas(canvas, equityCurve) {
+  function renderEquityCurveCanvas(canvas, equityCurve, baseCapital = 10000) {
     if (!canvas || !equityCurve || equityCurve.length < 2) return;
     const ctx = canvas.getContext('2d');
     const rect = canvas.getBoundingClientRect();
@@ -3238,15 +3405,15 @@
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    let minEq = Infinity, maxEq = -Infinity;
-    for (const eq of equityCurve) {
-      if (eq < minEq) minEq = eq;
-      if (eq > maxEq) maxEq = eq;
-    }
+    const eqVals = equityCurve.map(item => (typeof item === 'number' ? item : item.equity));
+    let minEq = Math.min(...eqVals);
+    let maxEq = Math.max(...eqVals);
+    const baseEq = Number(baseCapital) || 10000;
+    minEq = Math.min(minEq, baseEq);
+    maxEq = Math.max(maxEq, baseEq);
     const range = Math.max(10, maxEq - minEq);
 
-    // Baseline ($10,000)
-    const baseEq = 10000;
+    // Baseline (baseCapital)
     const yBase = h - ((baseEq - minEq) / range) * (h - 24) - 12;
     const computedBorder = getComputedStyle(document.body).getPropertyValue('--border-color').trim();
     ctx.strokeStyle = computedBorder || '#232936';
@@ -3257,7 +3424,8 @@
     ctx.stroke();
 
     // Equity Line with Gradient Fill
-    const isProfitable = equityCurve[equityCurve.length - 1] >= baseEq;
+    const finalVal = eqVals[eqVals.length - 1];
+    const isProfitable = finalVal >= baseEq;
     const strokeColor = isProfitable ? '#10b981' : '#ef4444';
     const grad = ctx.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0, isProfitable ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)');
@@ -3268,9 +3436,9 @@
     ctx.beginPath();
     ctx.moveTo(0, h);
 
-    for (let i = 0; i < equityCurve.length; i++) {
-      const x = (i / (equityCurve.length - 1)) * w;
-      const y = h - ((equityCurve[i] - minEq) / range) * (h - 24) - 12;
+    for (let i = 0; i < eqVals.length; i++) {
+      const x = (i / (eqVals.length - 1)) * w;
+      const y = h - ((eqVals[i] - minEq) / range) * (h - 24) - 12;
       ctx.lineTo(x, y);
     }
     ctx.lineTo(w, h);
@@ -3281,9 +3449,9 @@
     ctx.strokeStyle = strokeColor;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    for (let i = 0; i < equityCurve.length; i++) {
-      const x = (i / (equityCurve.length - 1)) * w;
-      const y = h - ((equityCurve[i] - minEq) / range) * (h - 24) - 12;
+    for (let i = 0; i < eqVals.length; i++) {
+      const x = (i / (eqVals.length - 1)) * w;
+      const y = h - ((eqVals[i] - minEq) / range) * (h - 24) - 12;
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }

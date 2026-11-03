@@ -69,11 +69,19 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
 
     raw_int = interval.strip()
 
-    # 4h aggregation from 1h bars
-    if raw_int.lower() == "4h" and len(candles) > 8:
+    # 4h aggregation from 1h bars respecting daily session boundaries
+    if raw_int.lower() == "4h" and len(candles) > 1:
+        groups = {}
+        for c in candles:
+            dt = datetime.datetime.fromtimestamp(c[0], tz=datetime.timezone.utc)
+            date_key = dt.strftime("%Y-%m-%d")
+            slot = dt.hour // 4
+            key = f"{date_key}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
         agg = []
-        for idx in range(0, len(candles), 4):
-            chunk = candles[idx:idx + 4]
+        for chunk in groups.values():
             agg.append([
                 chunk[0][0],
                 chunk[0][1],
@@ -272,6 +280,10 @@ def get_klines_data(symbol: str, interval: str = "1d", range_param: str = None) 
             round(float(c), 4),
             round(float(v), 2)
         ])
+
+    # Filter trailing flat 0-volume synthetic doji artifacts (from pre/post market Yahoo queries)
+    if len(candles) > 1 and candles[-1][5] == 0.0 and candles[-1][1] == candles[-1][2] == candles[-1][3] == candles[-1][4]:
+        candles.pop()
 
     # Aggregate candles for intervals that require grouping (4h, 3d, 5d, 2w, 3M, 6M, 1Y)
     candles = aggregate_yahoo_candles(candles, interval)
