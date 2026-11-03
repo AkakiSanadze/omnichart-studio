@@ -694,8 +694,8 @@ def update_paper_trade_levels(trade_id: int, entry_price: float = None, sl_price
             return False
         new_entry = float(entry_price) if entry_price is not None else row["entry_price"]
         new_qty = row["size_usd"] / new_entry if new_entry > 0 else row["qty"]
-        new_sl = float(sl_price) if sl_price not in (None, "") else None
-        new_tp = float(tp_price) if tp_price not in (None, "") else None
+        new_sl = float(sl_price) if sl_price is not None else row["sl_price"]
+        new_tp = float(tp_price) if tp_price is not None else row["tp_price"]
         conn.execute(
             """
             UPDATE paper_trades
@@ -716,6 +716,14 @@ def close_paper_trade(trade_id: int, exit_price: float, reason: str = "Manual Cl
         row = conn.execute("SELECT * FROM paper_trades WHERE id = ?", (int(trade_id),)).fetchone()
         if not row:
             raise ValueError(f"Trade #{trade_id} not found")
+        if row["status"] != "OPEN":
+            return {
+                "id": int(trade_id),
+                "realized_pnl": row["realized_pnl"],
+                "exit_price": row["exit_price"],
+                "status": row["status"],
+                "already_closed": True
+            }
         entry = float(row["entry_price"])
         qty = float(row["qty"])
         side = row["side"]
@@ -726,15 +734,24 @@ def close_paper_trade(trade_id: int, exit_price: float, reason: str = "Manual Cl
             pnl = (entry - exit_p) * qty
 
         now = utc_now_iso()
-        conn.execute(
+        cur = conn.execute(
             """
             UPDATE paper_trades
             SET status = 'CLOSED', exit_price = ?, realized_pnl = ?, exit_reason = ?, closed_at = ?
-            WHERE id = ?
+            WHERE id = ? AND status = 'OPEN'
             """,
             (exit_p, round(pnl, 2), reason, now, int(trade_id))
         )
         conn.commit()
+        if cur.rowcount == 0:
+            refetched = conn.execute("SELECT * FROM paper_trades WHERE id = ?", (int(trade_id),)).fetchone()
+            return {
+                "id": int(trade_id),
+                "realized_pnl": refetched["realized_pnl"],
+                "exit_price": refetched["exit_price"],
+                "status": refetched["status"],
+                "already_closed": True
+            }
         return {"id": int(trade_id), "realized_pnl": round(pnl, 2), "exit_price": exit_p, "status": "CLOSED"}
     finally:
         conn.close()

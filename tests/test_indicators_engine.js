@@ -138,4 +138,24 @@ console.log('Testing OmniChart Indicators Engine...');
   console.log(`✔ Backtester look-ahead & fee verification passed: Trade entered at $${trade.entryPrice.toFixed(2)}, fee paid: $${trade.feePaid}`);
 }
 
-console.log('\nAll 5 Indicator & Math test suites passed successfully! 🎉');
+// 6. Test HTML escaping logic
+{
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  const malicious = '<img src=x onerror=alert(1)>';
+  const escaped = escapeHtml(malicious);
+  assert(!escaped.includes('<img'), 'Must escape <');
+  assert(!escaped.includes('>'), 'Must escape >');
+  assert.strictEqual(escaped, '&lt;img src=x onerror=alert(1)&gt;');
+  console.log('✔ HTML escaping XSS protection test passed');
+}
+
+console.log('\nAll 6 Indicator, Math & Security test suites passed successfully! 🎉');

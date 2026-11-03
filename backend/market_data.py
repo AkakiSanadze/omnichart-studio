@@ -35,15 +35,8 @@ _CACHE_TTL = {
 
 def _http_get_json(url: str, timeout: float = 6.0):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.URLError as e:
-        if "CERTIFICATE_VERIFY_FAILED" in str(e):
-            ctx = ssl._create_unverified_context()
-            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        raise
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 def _cache_get(key: str, ttl: float):
@@ -117,10 +110,9 @@ def aggregate_candles(candles: list, interval: str) -> list:
 
     # 4h from 1h bars respecting daily session boundaries
     if tf == "4h" and len(candles) > 1:
-        import datetime
         groups = {}
         for c in candles:
-            dt = datetime.datetime.fromtimestamp(c["time"], tz=datetime.timezone.utc)
+            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
             date_key = dt.strftime("%Y-%m-%d")
             slot = dt.hour // 4
             key = f"{date_key}_{slot}"

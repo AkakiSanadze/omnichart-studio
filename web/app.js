@@ -1127,9 +1127,18 @@
         let trades = JSON.parse(localStorage.getItem('ocs.trades') || '[]');
         const tr = trades.find(t => t.id === tradeId);
         if (tr) {
-          if (payload.entryPrice !== undefined) tr.entry_price = parseFloat(payload.entryPrice);
-          if (payload.slPrice !== undefined) tr.sl_price = payload.slPrice ? parseFloat(payload.slPrice) : null;
-          if (payload.tpPrice !== undefined) tr.tp_price = payload.tpPrice ? parseFloat(payload.tpPrice) : null;
+          if (payload.entryPrice !== undefined && payload.entryPrice !== null) {
+            tr.entry_price = parseFloat(payload.entryPrice);
+            if (tr.entry_price > 0 && tr.size_usd > 0) {
+              tr.qty = parseFloat((tr.size_usd / tr.entry_price).toFixed(6));
+            }
+          }
+          if (payload.slPrice !== undefined) {
+            tr.sl_price = (payload.slPrice !== null && payload.slPrice !== "") ? parseFloat(payload.slPrice) : null;
+          }
+          if (payload.tpPrice !== undefined) {
+            tr.tp_price = (payload.tpPrice !== null && payload.tpPrice !== "") ? parseFloat(payload.tpPrice) : null;
+          }
           localStorage.setItem('ocs.trades', JSON.stringify(trades));
         }
         return makeJsonResponse({ success: !!tr });
@@ -1143,6 +1152,9 @@
         let trades = JSON.parse(localStorage.getItem('ocs.trades') || '[]');
         const tr = trades.find(t => t.id === tradeId);
         if (tr) {
+          if (tr.status === 'CLOSED') {
+            return makeJsonResponse({ ...tr, already_closed: true });
+          }
           tr.status = 'CLOSED';
           tr.exit_price = exitP;
           tr.exit_reason = reason;
@@ -1736,7 +1748,10 @@
 
     // Close previous stream for this pane slot
     if (state.activeWebSockets[pane.options.paneIndex]) {
-      state.activeWebSockets[pane.options.paneIndex].close();
+      const prevWs = state.activeWebSockets[pane.options.paneIndex];
+      prevWs._isManualClose = true;
+      if (prevWs._reconnectTimer) clearTimeout(prevWs._reconnectTimer);
+      prevWs.close();
       delete state.activeWebSockets[pane.options.paneIndex];
     }
 
@@ -1762,6 +1777,13 @@
 
     try {
       const ws = new WebSocket(`wss://stream.binance.com:9443/ws/${streamKey}`);
+      ws._isManualClose = false;
+      ws._retryCount = pane._wsRetryCount || 0;
+
+      ws.onopen = () => {
+        pane._wsRetryCount = 0;
+      };
+
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
@@ -1811,6 +1833,20 @@
         } catch (e) {
           // ignore stream parse errors
         }
+      };
+
+      ws.onclose = () => {
+        if (ws._isManualClose) return;
+        if (!pane || !pane.options) return;
+        if (pane.options.symbol.toLowerCase() !== symbol || pane.options.interval !== interval) return;
+        const retryCount = (pane._wsRetryCount || 0) + 1;
+        pane._wsRetryCount = retryCount;
+        const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 10000);
+        ws._reconnectTimer = setTimeout(() => {
+          if (pane.options.symbol.toLowerCase() === symbol && pane.options.interval === interval) {
+            connectLiveStream(pane);
+          }
+        }, delay);
       };
 
       ws.onerror = () => ws.close();
@@ -3007,31 +3043,43 @@
     });
   }
 
+  const _inFlightTradeCloses = new Set();
+  const _inFlightAlertTriggers = new Set();
+  const _inFlightOrderActivations = new Set();
+
   // Check live price triggers for alerts, paper trade TP/SL, and pending limit orders
   function checkLivePriceTriggers(symbol, curPrice) {
     // 1. Alerts
     state.alerts.forEach(async (a) => {
-      if (a.active && a.symbol === symbol) {
+      if (a.active && a.symbol === symbol && !_inFlightAlertTriggers.has(a.id)) {
         let triggered = false;
         if (a.condition === 'CROSS_ABOVE' && curPrice >= a.target_price) triggered = true;
         if (a.condition === 'CROSS_BELOW' && curPrice <= a.target_price) triggered = true;
 
         if (triggered) {
+          _inFlightAlertTriggers.add(a.id);
+          a.active = 0;
           playAudioPing('alert');
           showToast(`🔔 ALERT TRIGGERED: ${a.symbol} crossed $${a.target_price.toFixed(2)}!`, 'warn');
-          await apiFetch('/api/alerts/trigger', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: a.id })
-          });
-          await loadAlerts();
+          try {
+            await apiFetch('/api/alerts/trigger', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: a.id })
+            });
+            await loadAlerts();
+          } catch (e) {
+            console.error('Error triggering alert:', e);
+          } finally {
+            _inFlightAlertTriggers.delete(a.id);
+          }
         }
       }
     });
 
     // 2. Paper Trades TP / SL
     state.openTrades.forEach(async (t) => {
-      if (t.symbol === symbol) {
+      if (t.symbol === symbol && t.status !== 'CLOSED' && !_inFlightTradeCloses.has(t.id)) {
         let closeReason = null;
         const isLong = (t.side || 'LONG').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
         if (isLong) {
@@ -3043,14 +3091,22 @@
         }
 
         if (closeReason) {
+          _inFlightTradeCloses.add(t.id);
+          t.status = 'CLOSED';
           playAudioPing('alert');
           showToast(`Trade #${t.id} AUTO-CLOSED: ${closeReason} at $${curPrice.toFixed(2)}`, 'success');
-          await apiFetch('/api/trades/close', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: t.id, exitPrice: curPrice, reason: closeReason })
-          });
-          await loadTrades();
+          try {
+            await apiFetch('/api/trades/close', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: t.id, exitPrice: curPrice, reason: closeReason })
+            });
+            await loadTrades();
+          } catch (e) {
+            console.error('Error auto-closing trade:', e);
+          } finally {
+            _inFlightTradeCloses.delete(t.id);
+          }
         }
       }
     });
@@ -3058,20 +3114,28 @@
     // 3. Pending Limit Orders activation
     if (state.pendingTrades && state.pendingTrades.length > 0) {
       state.pendingTrades.forEach(async (pt) => {
-        if (pt.symbol === symbol) {
+        if (pt.symbol === symbol && pt.status === 'PENDING' && !_inFlightOrderActivations.has(pt.id)) {
           const isLong = (pt.side || 'LONG').toUpperCase() === 'LONG' || (pt.side || '').toUpperCase() === 'BUY';
           let triggered = false;
           if (isLong && curPrice <= pt.entry_price) triggered = true;
           if (!isLong && curPrice >= pt.entry_price) triggered = true;
           if (triggered) {
+            _inFlightOrderActivations.add(pt.id);
+            pt.status = 'OPEN';
             playAudioPing('order');
             showToast(`Pending Limit Order #${pt.id} FILLED at $${pt.entry_price.toFixed(2)}!`, 'success');
-            await apiFetch('/api/trades/activate', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: pt.id, fillPrice: pt.entry_price })
-            });
-            await loadTrades();
+            try {
+              await apiFetch('/api/trades/activate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: pt.id, fillPrice: pt.entry_price })
+              });
+              await loadTrades();
+            } catch (e) {
+              console.error('Error activating pending trade:', e);
+            } finally {
+              _inFlightOrderActivations.delete(pt.id);
+            }
           }
         }
       });

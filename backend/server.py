@@ -8,11 +8,17 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import sys
 from http import HTTPStatus
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from urllib.parse import parse_qs, urlparse
+
+SYMBOL_REGEX = re.compile(r"^[A-Za-z0-9._=\-^]{1,20}$")
+
+def is_valid_symbol(symbol: str) -> bool:
+    return bool(symbol and SYMBOL_REGEX.match(symbol.strip()))
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
@@ -51,19 +57,62 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
     def log_message(self, format, *args):
         logger.info("%s - [%s] %s" % (self.client_address[0], self.log_date_time_string(), format % args))
 
+    def _is_safe_host(self) -> bool:
+        host = self.headers.get("Host", "").strip().lower()
+        if not host:
+            return False
+        allowed = {
+            f"127.0.0.1:{PORT}", f"localhost:{PORT}", "127.0.0.1", "localhost",
+            f"[::1]:{PORT}", "[::1]"
+        }
+        return host in allowed
+
+    def _is_safe_origin(self) -> bool:
+        origin = self.headers.get("Origin")
+        if not origin:
+            referer = self.headers.get("Referer")
+            if referer:
+                try:
+                    parsed_ref = urlparse(referer)
+                    origin = f"{parsed_ref.scheme}://{parsed_ref.netloc}"
+                except Exception:
+                    return False
+        if not origin:
+            return True
+        try:
+            parsed = urlparse(origin)
+            netloc = parsed.netloc.lower()
+            allowed = {
+                f"127.0.0.1:{PORT}", f"localhost:{PORT}", "127.0.0.1", "localhost",
+                f"[::1]:{PORT}", "[::1]"
+            }
+            return netloc in allowed
+        except Exception:
+            return False
+
     def _send_json(self, data, status=HTTPStatus.OK):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        origin = self.headers.get("Origin")
+        if origin and self._is_safe_origin():
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.end_headers()
         self.wfile.write(body)
 
     def _read_json_body(self) -> dict:
-        content_len = int(self.headers.get("Content-Length", 0))
+        content_len_header = self.headers.get("Content-Length")
+        if not content_len_header:
+            return {}
+        try:
+            content_len = int(content_len_header)
+        except ValueError:
+            raise ValueError("Invalid Content-Length header")
+        if content_len < 0 or content_len > 10 * 1024 * 1024:
+            raise ValueError("Content-Length exceeds permitted bounds (max 10MB)")
         if content_len == 0:
             return {}
         raw = self.rfile.read(content_len).decode("utf-8")
@@ -84,13 +133,24 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         super().end_headers()
 
     def do_OPTIONS(self):
+        if not self._is_safe_host() or not self._is_safe_origin():
+            self.send_response(HTTPStatus.FORBIDDEN)
+            self.end_headers()
+            return
         self.send_response(HTTPStatus.NO_CONTENT)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        origin = self.headers.get("Origin")
+        if origin and self._is_safe_origin():
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.end_headers()
 
     def do_GET(self):
+        if not self._is_safe_host():
+            return self._send_json({"error": "Forbidden Host header"}, status=HTTPStatus.FORBIDDEN)
+        if not self._is_safe_origin():
+            return self._send_json({"error": "Forbidden Origin"}, status=HTTPStatus.FORBIDDEN)
+
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
@@ -101,7 +161,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"status": "running", "name": "OmniChart Studio", "port": PORT})
 
             elif path == "/api/klines":
-                symbol = qs.get("symbol", ["BTCUSDT"])[0]
+                symbol = qs.get("symbol", ["BTCUSDT"])[0].upper().strip()
+                if not is_valid_symbol(symbol):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 interval = qs.get("interval", ["1h"])[0]
                 limit = int(qs.get("limit", ["500"])[0])
                 end_time = qs.get("endTime", [None])[0]
@@ -109,7 +171,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json(res)
 
             elif path == "/api/orderbook":
-                symbol = qs.get("symbol", ["BTCUSDT"])[0]
+                symbol = qs.get("symbol", ["BTCUSDT"])[0].upper().strip()
+                if not is_valid_symbol(symbol):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 limit = int(qs.get("limit", ["100"])[0])
                 res = get_orderbook_walls(symbol=symbol, limit=limit)
                 return self._send_json(res)
@@ -128,6 +192,10 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
             elif path == "/api/drawings":
                 symbol = qs.get("symbol", [None])[0]
+                if symbol:
+                    symbol = symbol.upper().strip()
+                    if not is_valid_symbol(symbol):
+                        return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 res = get_drawings(symbol=symbol)
                 return self._send_json(res)
 
@@ -137,12 +205,20 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
             elif path == "/api/trades":
                 symbol = qs.get("symbol", [None])[0]
+                if symbol:
+                    symbol = symbol.upper().strip()
+                    if not is_valid_symbol(symbol):
+                        return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 status = qs.get("status", [None])[0]
                 res = get_paper_trades(symbol=symbol, status=status)
                 return self._send_json(res)
 
             elif path == "/api/alerts":
                 symbol = qs.get("symbol", [None])[0]
+                if symbol:
+                    symbol = symbol.upper().strip()
+                    if not is_valid_symbol(symbol):
+                        return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 res = get_alerts(symbol=symbol)
                 return self._send_json(res)
 
@@ -154,6 +230,11 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return self._send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def do_POST(self):
+        if not self._is_safe_host():
+            return self._send_json({"error": "Forbidden Host header"}, status=HTTPStatus.FORBIDDEN)
+        if not self._is_safe_origin():
+            return self._send_json({"error": "Forbidden Origin"}, status=HTTPStatus.FORBIDDEN)
+
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -170,6 +251,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"success": ok, "id": ws_id})
 
             elif path == "/api/drawings":
+                sym = (body.get("symbol") or "BTCUSDT").upper().strip()
+                if not is_valid_symbol(sym):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 saved = save_drawing(body)
                 return self._send_json(saved)
 
@@ -178,6 +262,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json(saved)
 
             elif path in ("/api/trades", "/api/trades/open"):
+                sym = (body.get("symbol") or "BTCUSDT").upper().strip()
+                if not is_valid_symbol(sym):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 trade = open_paper_trade(body)
                 return self._send_json(trade)
 
@@ -203,6 +290,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"success": ok, "id": trade_id})
 
             elif path == "/api/alerts":
+                sym = (body.get("symbol") or "BTCUSDT").upper().strip()
+                if not is_valid_symbol(sym):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 alert = add_alert(body)
                 return self._send_json(alert)
 
@@ -212,7 +302,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"success": ok})
 
             elif path == "/api/watchlist":
-                symbol = body.get("symbol")
+                symbol = (body.get("symbol") or "").upper().strip()
+                if not is_valid_symbol(symbol):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 name = body.get("displayName")
                 cat = body.get("category", "CRYPTO")
                 source = body.get("source", "BINANCE")
@@ -222,8 +314,10 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             elif path == "/api/datasets/import":
                 raw_data = body.get("data")
                 symbol = body.get("symbol", "CUSTOM_SYM").upper().strip()
+                if not is_valid_symbol(symbol):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 interval = body.get("interval", "1d").strip()
-                disp_name = body.get("displayName", symbol)
+                disp_name = (body.get("displayName") or symbol).strip()[:50]
                 candles = parse_imported_candles(raw_data)
                 res = save_custom_dataset(symbol, interval, candles, display_name=disp_name)
                 return self._send_json(res)
@@ -235,6 +329,11 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return self._send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def do_DELETE(self):
+        if not self._is_safe_host():
+            return self._send_json({"error": "Forbidden Host header"}, status=HTTPStatus.FORBIDDEN)
+        if not self._is_safe_origin():
+            return self._send_json({"error": "Forbidden Origin"}, status=HTTPStatus.FORBIDDEN)
+
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
@@ -243,6 +342,10 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             if path == "/api/drawings":
                 drawing_id = qs.get("id", [None])[0]
                 symbol = qs.get("symbol", [None])[0]
+                if symbol:
+                    symbol = symbol.upper().strip()
+                    if not is_valid_symbol(symbol):
+                        return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 deleted = delete_drawing(drawing_id=drawing_id, symbol=symbol)
                 return self._send_json({"deleted": deleted})
 
@@ -262,7 +365,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"success": ok})
 
             elif path == "/api/watchlist":
-                symbol = qs.get("symbol", [""])[0]
+                symbol = qs.get("symbol", [""])[0].upper().strip()
+                if not is_valid_symbol(symbol):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 ok = remove_watchlist_symbol(symbol)
                 return self._send_json({"success": ok})
 

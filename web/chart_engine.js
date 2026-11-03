@@ -2412,6 +2412,16 @@ class ChartPane {
     ctx.restore();
   }
 
+  _escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
   _updateLegend(candles, visRange) {
     let bar = candles[candles.length - 1];
     if (this.crosshair.active && this.crosshair.barIndex >= 0 && candles[this.crosshair.barIndex]) {
@@ -2425,8 +2435,8 @@ class ChartPane {
     const colorCls = isBull ? 'bull' : 'bear';
 
     this.legendEl.innerHTML = `
-      <span class="legend-symbol">${this.options.symbol}</span>
-      <span class="legend-tf">${this.options.interval}</span>
+      <span class="legend-symbol">${this._escapeHtml(this.options.symbol)}</span>
+      <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
       <span class="legend-ohlc">O: <b>${this.formatPrice(bar.open)}</b></span>
       <span class="legend-ohlc">H: <b>${this.formatPrice(bar.high)}</b></span>
       <span class="legend-ohlc">L: <b>${this.formatPrice(bar.low)}</b></span>

@@ -7,6 +7,7 @@ Zero external dependencies (Python stdlib urllib only).
 """
 
 import json
+import re
 import ssl
 import time
 import urllib.error
@@ -16,6 +17,9 @@ from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
+
+SYMBOL_REGEX = re.compile(r"^[A-Z0-9._=\-^]{1,20}$")
+ALLOWED_RANGES = {"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"}
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
@@ -73,7 +77,7 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
     if raw_int.lower() == "4h" and len(candles) > 1:
         groups = {}
         for c in candles:
-            dt = datetime.datetime.fromtimestamp(c[0], tz=datetime.timezone.utc)
+            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
             date_key = dt.strftime("%Y-%m-%d")
             slot = dt.hour // 4
             key = f"{date_key}_{slot}"
@@ -225,19 +229,10 @@ def _fetch_yahoo_chart(symbol: str, interval: str = "1d", range_param: str = Non
     for u in urls:
         try:
             req = urllib.request.Request(u, headers=HEADERS)
-            try:
-                with urllib.request.urlopen(req, timeout=6.0) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    _CACHE[cache_key] = {"ts": time.time(), "data": data}
-                    return data
-            except urllib.error.URLError as e:
-                if "CERTIFICATE_VERIFY_FAILED" in str(e):
-                    ctx = ssl._create_unverified_context()
-                    with urllib.request.urlopen(req, timeout=6.0, context=ctx) as resp:
-                        data = json.loads(resp.read().decode("utf-8"))
-                        _CACHE[cache_key] = {"ts": time.time(), "data": data}
-                        return data
-                raise
+            with urllib.request.urlopen(req, timeout=6.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                _CACHE[cache_key] = {"ts": time.time(), "data": data}
+                return data
         except Exception as e:
             last_err = e
 
@@ -341,13 +336,20 @@ class handler(BaseHTTPRequestHandler):
             if "quote" in qs:
                 raw_quote = qs.get("quote", [""])[0]
                 symbols = [s.strip().upper() for s in raw_quote.split(",") if s.strip()]
+                if not symbols or len(symbols) > 50 or not all(SYMBOL_REGEX.match(s) for s in symbols):
+                    return self._send_json({"error": "Invalid symbols in quote parameter"}, 400)
                 results = get_quotes_batch(symbols)
                 return self._send_json(results, 200)
 
             symbol = qs.get("symbol", [None])[0]
             if symbol:
+                symbol = symbol.strip().upper()
+                if not SYMBOL_REGEX.match(symbol):
+                    return self._send_json({"error": "Invalid symbol format"}, 400)
                 interval = qs.get("interval", ["1d"])[0]
                 range_param = qs.get("range", [None])[0]
+                if range_param and range_param.strip().lower() not in ALLOWED_RANGES:
+                    return self._send_json({"error": "Invalid range parameter"}, 400)
                 data = get_klines_data(symbol, interval=interval, range_param=range_param)
                 return self._send_json(data, 200)
 
@@ -393,6 +395,11 @@ def app(environ, start_response):
         if "quote" in qs:
             raw_quote = qs.get("quote", [""])[0]
             symbols = [s.strip().upper() for s in raw_quote.split(",") if s.strip()]
+            if not symbols or len(symbols) > 50 or not all(SYMBOL_REGEX.match(s) for s in symbols):
+                err = json.dumps({"error": "Invalid symbols in quote parameter"}).encode("utf-8")
+                headers.append(("Content-Length", str(len(err))))
+                start_response("400 Bad Request", headers)
+                return [err]
             results = get_quotes_batch(symbols)
             body = json.dumps(results, ensure_ascii=False).encode("utf-8")
             headers.append(("Content-Length", str(len(body))))
@@ -401,8 +408,19 @@ def app(environ, start_response):
 
         symbol = qs.get("symbol", [None])[0]
         if symbol:
+            symbol = symbol.strip().upper()
+            if not SYMBOL_REGEX.match(symbol):
+                err = json.dumps({"error": "Invalid symbol format"}).encode("utf-8")
+                headers.append(("Content-Length", str(len(err))))
+                start_response("400 Bad Request", headers)
+                return [err]
             interval = qs.get("interval", ["1d"])[0]
             range_param = qs.get("range", [None])[0]
+            if range_param and range_param.strip().lower() not in ALLOWED_RANGES:
+                err = json.dumps({"error": "Invalid range parameter"}).encode("utf-8")
+                headers.append(("Content-Length", str(len(err))))
+                start_response("400 Bad Request", headers)
+                return [err]
             data = get_klines_data(symbol, interval=interval, range_param=range_param)
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
             headers.append(("Content-Length", str(len(body))))

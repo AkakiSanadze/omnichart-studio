@@ -334,6 +334,45 @@ class TestOmniChartStudio(unittest.TestCase):
         self.assertEqual(agg_yahoo_5d[0][4], mock_yahoo_daily[4][4])
         self.assertEqual(agg_yahoo_5d[0][5], 250.0)
 
+        # E. Comprehensive tests for 4h, 3d, 3M, 6M, 1Y (verifying no UnboundLocalError or AttributeError)
+        base_midnight = 1700006400  # 2023-11-15 00:00:00 UTC
+        mock_hourly = [
+            {"time": base_midnight + i * 3600, "open": 50 + i, "high": 52 + i, "low": 49 + i, "close": 51 + i, "volume": 5}
+            for i in range(8)
+        ]
+        agg_4h = aggregate_candles(mock_hourly, "4h")
+        self.assertEqual(len(agg_4h), 2)
+
+        mock_monthly = [
+            {"time": 1704067200 + i * 2678400, "open": 1000 + i, "high": 1100 + i, "low": 950 + i, "close": 1050 + i, "volume": 100}
+            for i in range(6)
+        ]
+        agg_3m = aggregate_candles(mock_monthly, "3M")
+        self.assertGreaterEqual(len(agg_3m), 2)
+        agg_6m = aggregate_candles(mock_monthly, "6M")
+        self.assertGreaterEqual(len(agg_6m), 1)
+        agg_1y = aggregate_candles(mock_monthly, "1y")
+        self.assertGreaterEqual(len(agg_1y), 1)
+
+        # Yahoo 4h, 3M, 6M, 1Y
+        mock_yahoo_hourly = [
+            [base_midnight + i * 3600, 50 + i, 52 + i, 49 + i, 51 + i, 5.0]
+            for i in range(8)
+        ]
+        agg_yahoo_4h = aggregate_yahoo_candles(mock_yahoo_hourly, "4h")
+        self.assertEqual(len(agg_yahoo_4h), 2)
+
+        mock_yahoo_monthly = [
+            [1704067200 + i * 2678400, 1000 + i, 1100 + i, 950 + i, 1050 + i, 100.0]
+            for i in range(6)
+        ]
+        agg_yahoo_3m = aggregate_yahoo_candles(mock_yahoo_monthly, "3M")
+        self.assertGreaterEqual(len(agg_yahoo_3m), 2)
+        agg_yahoo_6m = aggregate_yahoo_candles(mock_yahoo_monthly, "6M")
+        self.assertGreaterEqual(len(agg_yahoo_6m), 1)
+        agg_yahoo_1y = aggregate_yahoo_candles(mock_yahoo_monthly, "1Y")
+        self.assertGreaterEqual(len(agg_yahoo_1y), 1)
+
     # 13. Gaussian Channel Indicator Verification
     def test_gaussian_channel_indicator(self):
         import subprocess
@@ -353,6 +392,78 @@ class TestOmniChartStudio(unittest.TestCase):
         """
         proc = subprocess.run(["node", "-e", script], cwd=BASE_DIR, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, f"Node indicator test failed: {proc.stderr}")
+
+    # 14. Paper Trading Status Guard & Level Updates
+    def test_paper_trading_status_guard_and_level_updates(self):
+        # Open trade
+        trade = open_paper_trade({
+            "symbol": "ETHUSDT",
+            "side": "LONG",
+            "entryPrice": 3000.0,
+            "sizeUsd": 6000.0,
+            "slPrice": 2900.0,
+            "tpPrice": 3300.0
+        }, db_path=self.tmp_db)
+        t_id = trade["id"]
+
+        # 1. Update entry only - must NOT clear slPrice or tpPrice!
+        ok = update_paper_trade_levels(t_id, entry_price=3050.0, db_path=self.tmp_db)
+        self.assertTrue(ok)
+        t_updated = next(t for t in get_paper_trades(db_path=self.tmp_db) if t["id"] == t_id)
+        self.assertEqual(t_updated["entry_price"], 3050.0)
+        self.assertEqual(t_updated["sl_price"], 2900.0)
+        self.assertEqual(t_updated["tp_price"], 3300.0)
+
+        # 2. First close at 3200 -> PnL: (3200 - 3050) * qty
+        qty = t_updated["qty"]
+        expected_pnl = round((3200.0 - 3050.0) * qty, 2)
+        close_1 = close_paper_trade(t_id, exit_price=3200.0, reason="Target 1", db_path=self.tmp_db)
+        self.assertEqual(close_1["status"], "CLOSED")
+        self.assertEqual(close_1["realized_pnl"], expected_pnl)
+
+        # 3. Second close on already-closed trade must NOT overwrite PnL!
+        close_2 = close_paper_trade(t_id, exit_price=2500.0, reason="Late Re-trigger", db_path=self.tmp_db)
+        self.assertEqual(close_2["status"], "CLOSED")
+        self.assertEqual(close_2["realized_pnl"], expected_pnl)
+        self.assertTrue(close_2.get("already_closed"))
+
+    # 15. Server Security Controls (Host, Origin, Content-Length, Symbol Regex)
+    def test_server_security_controls(self):
+        from backend.server import is_valid_symbol, StudioRequestHandler
+
+        # Symbol regex validation
+        self.assertTrue(is_valid_symbol("BTCUSDT"))
+        self.assertTrue(is_valid_symbol("AAPL"))
+        self.assertTrue(is_valid_symbol("^GSPC"))
+        self.assertTrue(is_valid_symbol("EUR_USD"))
+        self.assertFalse(is_valid_symbol("<IMG SRC=X ONERROR=1>"))
+        self.assertFalse(is_valid_symbol("../../etc/passwd"))
+        self.assertFalse(is_valid_symbol("DROP TABLE;--"))
+        self.assertFalse(is_valid_symbol(""))
+        self.assertFalse(is_valid_symbol("TOOLONGSYMBOLNAMETHATEXCEEDSTWENTYCHARS"))
+
+        # Test request handler host & origin validation helpers
+        class DummyHandler:
+            headers = {}
+            _is_safe_host = StudioRequestHandler._is_safe_host
+            _is_safe_origin = StudioRequestHandler._is_safe_origin
+
+        dh = DummyHandler()
+        dh.headers = {"Host": "127.0.0.1:8788"}
+        self.assertTrue(dh._is_safe_host())
+        self.assertTrue(dh._is_safe_origin())
+
+        # Malicious Host header (DNS rebinding)
+        dh.headers = {"Host": "attacker-dns-rebind.com:8788"}
+        self.assertFalse(dh._is_safe_host())
+
+        # Cross-Origin request from arbitrary domain
+        dh.headers = {"Host": "127.0.0.1:8788", "Origin": "https://evil.example.com"}
+        self.assertFalse(dh._is_safe_origin())
+
+        # Safe local origin
+        dh.headers = {"Host": "127.0.0.1:8788", "Origin": "http://127.0.0.1:8788"}
+        self.assertTrue(dh._is_safe_origin())
 
 
 if __name__ == "__main__":
