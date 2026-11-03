@@ -395,8 +395,8 @@
     if (!STATIC_MODE) {
       return _nativeFetch(url, options);
     }
-    // Yahoo serverless proxy must always hit the real backend, even in static mode
-    if (typeof url === 'string' && url.startsWith('/api/yahoo')) {
+    // Yahoo & Status serverless proxies must always hit the real backend, even in static mode
+    if (typeof url === 'string' && (url.startsWith('/api/yahoo') || url.startsWith('/api/status'))) {
       return _nativeFetch(url, options);
     }
 
@@ -1000,25 +1000,41 @@
   // Probe Backend on Startup
   async function probeBackend() {
     const isLocalhost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    const badge = document.getElementById('static-mode-badge');
+
     if (!isLocalhost) {
-      // In cloud deployment (e.g. Vercel), python backend is not running locally
+      // Vercel / Cloud deployment: Client-Side Engine + Vercel Serverless
       STATIC_MODE = true;
-    } else {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 600);
-        const resp = await _nativeFetch('/api/status', { signal: controller.signal });
-        clearTimeout(timeoutId);
-        STATIC_MODE = !resp.ok;
-      } catch (e) {
-        STATIC_MODE = true;
+      if (badge) {
+        badge.className = 'static-mode-badge cloud-mode';
+        badge.innerHTML = '<span class="status-dot"></span> Cloud Live';
+        badge.title = 'Vercel Cloud რეჟიმი: ბაზრის ფასები და სანთლები პირდაპირ ეთერშია (Live), მონაცემები ინახება თქვენს ბრაუზერში (100% Private)';
+      }
+      seedStaticStorage();
+      return;
+    }
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 600);
+      const resp = await _nativeFetch('/api/status', { signal: controller.signal });
+      clearTimeout(timeoutId);
+      STATIC_MODE = !resp.ok;
+    } catch (e) {
+      STATIC_MODE = true;
+    }
+
+    if (badge) {
+      if (STATIC_MODE) {
+        badge.className = 'static-mode-badge offline-mode';
+        badge.innerHTML = '⚠️ Offline (Local)';
+        badge.title = 'ლოკალური სერვერი არ არის გაშვებული. გაუშვით ./start_server.sh სრული SQLite ფუნქციონალისთვის';
+      } else {
+        badge.className = 'static-mode-badge local-mode hidden';
+        badge.title = 'ლოკალური სერვერი აქტიურია (SQLite DB)';
       }
     }
 
-    const badge = document.getElementById('static-mode-badge');
-    if (badge) {
-      badge.classList.toggle('hidden', !STATIC_MODE);
-    }
     if (STATIC_MODE) {
       seedStaticStorage();
     }
