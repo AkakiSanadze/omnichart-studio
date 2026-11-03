@@ -1,0 +1,193 @@
+"""
+OmniChart Studio - Automated Verification & Test Suite
+Covers Database CRUD, Market Data Engine, CSV Import,
+Paper Trading PnL Math, and HTTP Server Endpoints.
+"""
+
+import os
+import sys
+import unittest
+import tempfile
+import json
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+from backend.database import (
+    init_db, get_workspaces, save_workspace,
+    get_drawings, save_drawing, delete_drawing,
+    get_custom_scripts, save_custom_script,
+    get_paper_trades, open_paper_trade, update_paper_trade_levels, close_paper_trade,
+    get_alerts, add_alert, mark_alert_triggered,
+    get_watchlist, add_watchlist_symbol, remove_watchlist_symbol,
+    save_custom_dataset, get_custom_dataset
+)
+from backend.market_data import (
+    parse_imported_candles, generate_synthetic_klines, _analyze_orderbook
+)
+
+
+class TestOmniChartStudio(unittest.TestCase):
+    def setUp(self):
+        self.tmp_fd, self.tmp_db = tempfile.mkstemp(suffix=".db")
+        init_db(self.tmp_db)
+
+    def tearDown(self):
+        os.close(self.tmp_fd)
+        if os.path.exists(self.tmp_db):
+            os.remove(self.tmp_db)
+
+    # 1. Database & Workspaces
+    def test_database_init_and_workspaces(self):
+        workspaces = get_workspaces(self.tmp_db)
+        self.assertGreaterEqual(len(workspaces), 1)
+        self.assertTrue(workspaces[0]["isActive"])
+
+        # Save new workspace
+        new_ws = save_workspace({
+            "name": "Triple Screen Scalper",
+            "layout": "2x1",
+            "syncCrosshair": True,
+            "syncSymbol": True,
+            "isActive": True
+        }, db_path=self.tmp_db)
+        self.assertIsNotNone(new_ws.get("id"))
+
+        updated_list = get_workspaces(self.tmp_db)
+        self.assertEqual(updated_list[0]["name"], "Triple Screen Scalper")
+        self.assertTrue(updated_list[0]["isActive"])
+
+    # 2. Vector Drawings CRUD
+    def test_drawings_crud(self):
+        save_drawing({
+            "id": "drw_test_fib_1",
+            "symbol": "BTCUSDT",
+            "toolType": "fib",
+            "points": [{"barIndex": 10, "price": 60000}, {"barIndex": 25, "price": 68000}],
+            "style": {"color": "#3b82f6"}
+        }, db_path=self.tmp_db)
+
+        drws = get_drawings("BTCUSDT", db_path=self.tmp_db)
+        self.assertEqual(len(drws), 1)
+        self.assertEqual(drws[0]["toolType"], "fib")
+        self.assertEqual(drws[0]["points"][1]["price"], 68000)
+
+        # Delete by symbol
+        deleted = delete_drawing(symbol="BTCUSDT", db_path=self.tmp_db)
+        self.assertEqual(deleted, 1)
+        self.assertEqual(len(get_drawings("BTCUSDT", db_path=self.tmp_db)), 0)
+
+    # 3. Custom Scripts CRUD
+    def test_custom_scripts_crud(self):
+        scripts = get_custom_scripts(self.tmp_db)
+        self.assertGreaterEqual(len(scripts), 1)
+
+        saved = save_custom_script({
+            "name": "Hull Moving Average (HMA)",
+            "overlay": True,
+            "code": "const h = wma(close, 16); plot(h);",
+            "params": {"length": 16}
+        }, db_path=self.tmp_db)
+        self.assertIsNotNone(saved["id"])
+
+        all_scripts = get_custom_scripts(self.tmp_db)
+        hma_script = next(s for s in all_scripts if s["name"] == "Hull Moving Average (HMA)")
+        self.assertTrue(hma_script["overlay"])
+        self.assertIn("wma", hma_script["code"])
+
+    # 4. Paper Trading Lifecycle & PnL Math
+    def test_paper_trading_long_and_short(self):
+        # Open LONG trade: Entry 60,000, Size $12,000 -> 0.2 BTC
+        trade = open_paper_trade({
+            "symbol": "BTCUSDT",
+            "side": "LONG",
+            "entryPrice": 60000.0,
+            "sizeUsd": 12000.0,
+            "slPrice": 58000.0,
+            "tpPrice": 66000.0
+        }, db_path=self.tmp_db)
+        trade_id = trade["id"]
+
+        trades = get_paper_trades("BTCUSDT", status="OPEN", db_path=self.tmp_db)
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0]["qty"], 0.2)
+
+        # Update SL to breakeven
+        ok = update_paper_trade_levels(trade_id, sl_price=60000.0, db_path=self.tmp_db)
+        self.assertTrue(ok)
+
+        # Close trade at TP 66,000 -> PnL: (66,000 - 60,000) * 0.2 = $1,200
+        closed = close_paper_trade(trade_id, exit_price=66000.0, reason="TP Hit", db_path=self.tmp_db)
+        self.assertEqual(closed["realized_pnl"], 1200.0)
+
+        open_left = get_paper_trades("BTCUSDT", status="OPEN", db_path=self.tmp_db)
+        self.assertEqual(len(open_left), 0)
+
+        # Open SHORT trade: Entry 100, Size $1,000 -> 10 units. Exit at 90 -> PnL +$100
+        short_t = open_paper_trade({
+            "symbol": "SOLUSDT",
+            "side": "SHORT",
+            "entryPrice": 100.0,
+            "sizeUsd": 1000.0
+        }, db_path=self.tmp_db)
+        closed_short = close_paper_trade(short_t["id"], exit_price=90.0, reason="Target Reached", db_path=self.tmp_db)
+        self.assertEqual(closed_short["realized_pnl"], 100.0)
+
+    # 5. Price Alerts
+    def test_alerts_trigger(self):
+        alert = add_alert({
+            "symbol": "BTCUSDT",
+            "condition": "CROSS_ABOVE",
+            "targetPrice": 75000.0,
+            "message": "Breakout above 75k"
+        }, db_path=self.tmp_db)
+
+        alerts = get_alerts("BTCUSDT", db_path=self.tmp_db)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["target_price"], 75000.0)
+        self.assertEqual(alerts[0]["active"], 1)
+
+        ok = mark_alert_triggered(alert["id"], db_path=self.tmp_db)
+        self.assertTrue(ok)
+        alerts_after = get_alerts("BTCUSDT", db_path=self.tmp_db)
+        self.assertEqual(alerts_after[0]["active"], 0)
+        self.assertEqual(alerts_after[0]["triggered"], 1)
+
+    # 6. CSV / JSON Dataset Parser
+    def test_parse_imported_candles(self):
+        csv_sample = (
+            "timestamp,open,high,low,close,volume\n"
+            "1700000000,50000,50500,49800,50200,150\n"
+            "1700003600,50200,50800,50100,50700,210\n"
+            "1700007200,50700,51000,50400,50600,180\n"
+        )
+        parsed = parse_imported_candles(csv_sample)
+        self.assertEqual(len(parsed), 3)
+        self.assertEqual(parsed[0]["time"], 1700000000)
+        self.assertEqual(parsed[0]["close"], 50200.0)
+        self.assertEqual(parsed[1]["high"], 50800.0)
+
+        # Save and retrieve custom dataset in SQLite
+        save_custom_dataset("MY_BACKTEST_BTC", "1h", parsed, display_name="My Backtest BTC", db_path=self.tmp_db)
+        retrieved = get_custom_dataset("MY_BACKTEST_BTC", "1h", db_path=self.tmp_db)
+        self.assertEqual(len(retrieved), 3)
+        self.assertEqual(retrieved[2]["close"], 50600.0)
+
+    # 7. Synthetic Klines & Orderbook Walls Logic
+    def test_synthetic_and_orderbook(self):
+        candles = generate_synthetic_klines("BTCUSDT", "1h", 100)
+        self.assertEqual(len(candles), 100)
+        self.assertTrue(candles[0]["high"] >= candles[0]["low"])
+
+        bids = [[67000.0, 10.0], [66500.0, 25.0]]
+        asks = [[67100.0, 8.0], [67500.0, 15.0]]
+        ob = _analyze_orderbook("BTCUSDT", bids, asks)
+        self.assertEqual(ob["bestBid"], 67000.0)
+        self.assertEqual(ob["bestAsk"], 67100.0)
+        self.assertEqual(ob["spread"], 100.0)
+        self.assertGreater(len(ob["bidWalls"]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,835 @@
+"""
+OmniChart Studio (TradingView Personal Analogue) - Local SQLite Storage Engine
+100% Private, Local, Zero-Registration Database for Workspaces, Drawings,
+Custom Scripts, Paper Trades, Price Alerts, Watchlists, and Custom Datasets.
+"""
+
+import json
+import os
+import sqlite3
+from datetime import datetime, timezone
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR = os.path.join(BASE_DIR, "data")
+DB_PATH = os.path.join(DATA_DIR, "tradingview_studio.db")
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def get_db_connection(db_path: str = None) -> sqlite3.Connection:
+    target_path = db_path or DB_PATH
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    conn = sqlite3.connect(target_path, timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+DEFAULT_THEME = {
+    "bgCanvas": "#0b0e14",
+    "gridColor": "#171c26",
+    "bullCandle": "#10b981",
+    "bearCandle": "#ef4444",
+    "bullWick": "#10b981",
+    "bearWick": "#ef4444",
+    "crosshair": "#64748b",
+    "textColor": "#94a3b8",
+    "vpvrBull": "rgba(16, 185, 129, 0.28)",
+    "vpvrBear": "rgba(239, 68, 68, 0.28)",
+    "pocColor": "#f7931a"
+}
+
+DEFAULT_PANES = [
+    {
+        "paneIndex": 0,
+        "symbol": "BTCUSDT",
+        "interval": "1h",
+        "chartType": "candles",
+        "scaleMode": "normal",
+        "showVolume": True,
+        "showVpvr": True,
+        "showOrderbookWalls": True,
+        "showTradeLines": True,
+        "indicators": [
+            {"id": "ema_20", "type": "EMA", "overlay": True, "enabled": True, "params": {"length": 20, "color": "#3b82f6", "width": 1.8}},
+            {"id": "ema_50", "type": "EMA", "overlay": True, "enabled": True, "params": {"length": 50, "color": "#f59e0b", "width": 1.8}},
+            {"id": "ema_200", "type": "EMA", "overlay": True, "enabled": True, "params": {"length": 200, "color": "#a855f7", "width": 2.2}},
+            {"id": "bb_20", "type": "BB", "overlay": True, "enabled": False, "params": {"length": 20, "mult": 2.0, "color": "#06b6d4"}},
+            {"id": "vwap_1", "type": "VWAP", "overlay": True, "enabled": False, "params": {"color": "#ec4899", "width": 1.8}},
+            {"id": "supertrend_1", "type": "SUPERTREND", "overlay": True, "enabled": False, "params": {"atrPeriod": 10, "factor": 3.0}},
+            {"id": "pivots_1", "type": "PIVOTS", "overlay": True, "enabled": True, "params": {"leftBars": 10, "rightBars": 10}},
+            {"id": "rsi_14", "type": "RSI", "overlay": False, "enabled": True, "params": {"length": 14, "color": "#f7931a", "overbought": 70, "oversold": 30}},
+            {"id": "macd_1", "type": "MACD", "overlay": False, "enabled": False, "params": {"fast": 12, "slow": 26, "signal": 9}}
+        ]
+    },
+    {
+        "paneIndex": 1,
+        "symbol": "ETHUSDT",
+        "interval": "4h",
+        "chartType": "candles",
+        "scaleMode": "normal",
+        "showVolume": True,
+        "showVpvr": True,
+        "showOrderbookWalls": False,
+        "showTradeLines": True,
+        "indicators": [
+            {"id": "ema_20", "type": "EMA", "overlay": True, "enabled": True, "params": {"length": 20, "color": "#3b82f6", "width": 1.8}},
+            {"id": "ema_50", "type": "EMA", "overlay": True, "enabled": True, "params": {"length": 50, "color": "#f59e0b", "width": 1.8}},
+            {"id": "rsi_14", "type": "RSI", "overlay": False, "enabled": True, "params": {"length": 14, "color": "#10b981", "overbought": 70, "oversold": 30}}
+        ]
+    },
+    {
+        "paneIndex": 2,
+        "symbol": "SOLUSDT",
+        "interval": "15m",
+        "chartType": "candles",
+        "scaleMode": "normal",
+        "showVolume": True,
+        "showVpvr": False,
+        "showOrderbookWalls": False,
+        "showTradeLines": True,
+        "indicators": [
+            {"id": "bb_20", "type": "BB", "overlay": True, "enabled": True, "params": {"length": 20, "mult": 2.0, "color": "#06b6d4"}}
+        ]
+    },
+    {
+        "paneIndex": 3,
+        "symbol": "BTCUSDT",
+        "interval": "1d",
+        "chartType": "heikin",
+        "scaleMode": "log",
+        "showVolume": True,
+        "showVpvr": True,
+        "showOrderbookWalls": False,
+        "showTradeLines": True,
+        "indicators": [
+            {"id": "supertrend_1", "type": "SUPERTREND", "overlay": True, "enabled": True, "params": {"atrPeriod": 10, "factor": 3.0}}
+        ]
+    }
+]
+
+DEFAULT_WATCHLIST = [
+    ("BTCUSDT", "Bitcoin / USDT", "CRYPTO", "BINANCE", 1),
+    ("ETHUSDT", "Ethereum / USDT", "CRYPTO", "BINANCE", 2),
+    ("SOLUSDT", "Solana / USDT", "CRYPTO", "BINANCE", 3),
+    ("BNBUSDT", "BNB / USDT", "CRYPTO", "BINANCE", 4),
+    ("XRPUSDT", "XRP / USDT", "CRYPTO", "BINANCE", 5),
+    ("DOGEUSDT", "Dogecoin / USDT", "CRYPTO", "BINANCE", 6),
+    ("ADAUSDT", "Cardano / USDT", "CRYPTO", "BINANCE", 7),
+    ("AVAXUSDT", "Avalanche / USDT", "CRYPTO", "BINANCE", 8),
+    ("LINKUSDT", "Chainlink / USDT", "CRYPTO", "BINANCE", 9),
+    ("SUIUSDT", "Sui / USDT", "CRYPTO", "BINANCE", 10),
+    ("SPY", "S&P 500 ETF", "STOCKS", "YAHOO", 11),
+    ("QQQ", "Nasdaq 100 ETF", "STOCKS", "YAHOO", 12),
+    ("NVDA", "NVIDIA Corp", "STOCKS", "YAHOO", 13),
+    ("AAPL", "Apple Inc", "STOCKS", "YAHOO", 14),
+    ("TSLA", "Tesla Inc", "STOCKS", "YAHOO", 15),
+    ("MSFT", "Microsoft Corp", "STOCKS", "YAHOO", 16),
+    ("EURUSD=X", "EUR / USD", "FOREX", "YAHOO", 17),
+    ("GBPUSD=X", "GBP / USD", "FOREX", "YAHOO", 18),
+    ("USDJPY=X", "USD / JPY", "FOREX", "YAHOO", 19),
+    ("GC=F", "Gold Futures", "COMMODITIES", "YAHOO", 20),
+    ("CL=F", "Crude Oil WTI", "COMMODITIES", "YAHOO", 21)
+]
+
+DEFAULT_SCRIPTS = [
+    {
+        "name": "EMA Crossover + Buy/Sell Signals",
+        "overlay": 1,
+        "enabled": 0,
+        "params": {"fastLen": 9, "slowLen": 21},
+        "code": (
+            "// სწრაფი და ნელი EMA-ების გადაკვეთა სიგნალებით\n"
+            "const fast = ema(close, params.fastLen || 9);\n"
+            "const slow = ema(close, params.slowLen || 21);\n\n"
+            "plot(fast, { name: 'Fast EMA', color: '#00f5d4', width: 2 });\n"
+            "plot(slow, { name: 'Slow EMA', color: '#f7931a', width: 2 });\n\n"
+            "const buySig = crossover(fast, slow);\n"
+            "const sellSig = crossunder(fast, slow);\n\n"
+            "plotShape(buySig, { location: 'belowbar', color: '#10b981', text: 'BUY', shape: 'triangleup' });\n"
+            "plotShape(sellSig, { location: 'abovebar', color: '#ef4444', text: 'SELL', shape: 'triangledown' });\n"
+        )
+    },
+    {
+        "name": "Keltner Volatility Channel (ATR)",
+        "overlay": 1,
+        "enabled": 0,
+        "params": {"length": 20, "mult": 2.0},
+        "code": (
+            "// Keltner-ის არხი EMA და ATR-ზე დაყრდნობით\n"
+            "const basis = ema(close, params.length || 20);\n"
+            "const rangeAtr = atr(params.length || 20);\n"
+            "const mult = params.mult || 2.0;\n\n"
+            "const upper = basis.map((v, i) => v !== null && rangeAtr[i] !== null ? v + rangeAtr[i] * mult : null);\n"
+            "const lower = basis.map((v, i) => v !== null && rangeAtr[i] !== null ? v - rangeAtr[i] * mult : null);\n\n"
+            "plot(basis, { name: 'KC Basis', color: '#3b82f6', width: 1.5 });\n"
+            "plotBand(upper, lower, { name: 'KC Band', color: '#3b82f6', fill: 'rgba(59, 130, 246, 0.08)' });\n"
+        )
+    },
+    {
+        "name": "Custom Momentum Oscillator",
+        "overlay": 0,
+        "enabled": 0,
+        "params": {"rsiLen": 14, "emaLen": 9},
+        "code": (
+            "// RSI + დაგლუვებული სიგნალის ხაზი ცალკე ქვე-პანელში\n"
+            "const r = rsi(close, params.rsiLen || 14);\n"
+            "const sig = ema(r, params.emaLen || 9);\n\n"
+            "hline(70, { color: '#ef4444', dashed: true, label: 'OB 70' });\n"
+            "hline(50, { color: '#475569', dashed: true, label: 'Mid 50' });\n"
+            "hline(30, { color: '#10b981', dashed: true, label: 'OS 30' });\n\n"
+            "plot(r, { name: 'RSI', color: '#a855f7', width: 2 });\n"
+            "plot(sig, { name: 'Signal EMA', color: '#f59e0b', width: 1.5 });\n"
+        )
+    }
+]
+
+
+def init_db(db_path: str = None) -> None:
+    conn = get_db_connection(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS workspaces (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                is_active INTEGER DEFAULT 0,
+                layout TEXT DEFAULT '1x1',
+                sync_crosshair INTEGER DEFAULT 1,
+                sync_symbol INTEGER DEFAULT 0,
+                sync_timeframe INTEGER DEFAULT 0,
+                theme_json TEXT NOT NULL,
+                panes_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS drawings (
+                id TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                interval TEXT DEFAULT 'ALL',
+                pane_index INTEGER DEFAULT 0,
+                tool_type TEXT NOT NULL,
+                points_json TEXT NOT NULL,
+                style_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_drawings_symbol ON drawings(symbol);
+
+            CREATE TABLE IF NOT EXISTS custom_scripts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                overlay INTEGER DEFAULT 1,
+                code TEXT NOT NULL,
+                params_json TEXT DEFAULT '{}',
+                enabled INTEGER DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS paper_trades (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                side TEXT NOT NULL,
+                order_type TEXT DEFAULT 'MARKET',
+                status TEXT DEFAULT 'OPEN',
+                entry_price REAL NOT NULL,
+                sl_price REAL,
+                tp_price REAL,
+                size_usd REAL NOT NULL,
+                qty REAL NOT NULL,
+                exit_price REAL,
+                realized_pnl REAL DEFAULT 0.0,
+                exit_reason TEXT,
+                notes TEXT DEFAULT '',
+                opened_at TEXT NOT NULL,
+                closed_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                condition TEXT NOT NULL,
+                target_price REAL NOT NULL,
+                message TEXT DEFAULT '',
+                active INTEGER DEFAULT 1,
+                triggered INTEGER DEFAULT 0,
+                triggered_at TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS watchlist (
+                symbol TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                source TEXT NOT NULL,
+                sort_order INTEGER DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS custom_datasets (
+                symbol TEXT NOT NULL,
+                interval TEXT NOT NULL,
+                display_name TEXT DEFAULT '',
+                candles_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (symbol, interval)
+            );
+            """
+        )
+
+        now = utc_now_iso()
+
+        # Seed default workspace if empty
+        ws_count = conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
+        if ws_count == 0:
+            conn.execute(
+                """
+                INSERT INTO workspaces (
+                    name, is_active, layout, sync_crosshair, sync_symbol,
+                    sync_timeframe, theme_json, panes_json, updated_at
+                ) VALUES (?, 1, '1x1', 1, 0, 0, ?, ?, ?)
+                """,
+                ("Default Pro Workspace", json.dumps(DEFAULT_THEME), json.dumps(DEFAULT_PANES), now)
+            )
+            conn.execute(
+                """
+                INSERT INTO workspaces (
+                    name, is_active, layout, sync_crosshair, sync_symbol,
+                    sync_timeframe, theme_json, panes_json, updated_at
+                ) VALUES (?, 0, '2x2', 1, 1, 0, ?, ?, ?)
+                """,
+                ("Multi-Timeframe Quad (2x2)", json.dumps(DEFAULT_THEME), json.dumps(DEFAULT_PANES), now)
+            )
+
+        # Seed watchlist if empty
+        wl_count = conn.execute("SELECT COUNT(*) FROM watchlist").fetchone()[0]
+        if wl_count == 0:
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                DEFAULT_WATCHLIST
+            )
+
+        # Seed starter custom scripts if empty
+        sc_count = conn.execute("SELECT COUNT(*) FROM custom_scripts").fetchone()[0]
+        if sc_count == 0:
+            for sc in DEFAULT_SCRIPTS:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO custom_scripts (name, overlay, code, params_json, enabled, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (sc["name"], sc["overlay"], sc["code"], json.dumps(sc["params"]), sc["enabled"], now)
+                )
+
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# --- Workspaces CRUD ---
+
+def get_workspaces(db_path: str = None) -> list:
+    conn = get_db_connection(db_path)
+    try:
+        rows = conn.execute("SELECT * FROM workspaces ORDER BY is_active DESC, id ASC").fetchall()
+        result = []
+        for r in rows:
+            result.append({
+                "id": r["id"],
+                "name": r["name"],
+                "isActive": bool(r["is_active"]),
+                "layout": r["layout"],
+                "syncCrosshair": bool(r["sync_crosshair"]),
+                "syncSymbol": bool(r["sync_symbol"]),
+                "syncTimeframe": bool(r["sync_timeframe"]),
+                "theme": json.loads(r["theme_json"] or "{}"),
+                "panes": json.loads(r["panes_json"] or "[]"),
+                "updatedAt": r["updated_at"]
+            })
+        return result
+    finally:
+        conn.close()
+
+
+def save_workspace(payload: dict, db_path: str = None) -> dict:
+    conn = get_db_connection(db_path)
+    try:
+        now = utc_now_iso()
+        name = (payload.get("name") or "Default Pro Workspace").strip()
+        layout = payload.get("layout") or "1x1"
+        sync_crosshair = 1 if payload.get("syncCrosshair", True) else 0
+        sync_symbol = 1 if payload.get("syncSymbol", False) else 0
+        sync_timeframe = 1 if payload.get("syncTimeframe", False) else 0
+        theme_json = json.dumps(payload.get("theme") or DEFAULT_THEME)
+        panes_json = json.dumps(payload.get("panes") or DEFAULT_PANES)
+        set_active = 1 if payload.get("isActive", True) else 0
+
+        if set_active:
+            conn.execute("UPDATE workspaces SET is_active = 0")
+
+        existing = conn.execute("SELECT id FROM workspaces WHERE name = ?", (name,)).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE workspaces
+                SET is_active = ?, layout = ?, sync_crosshair = ?, sync_symbol = ?,
+                    sync_timeframe = ?, theme_json = ?, panes_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (set_active, layout, sync_crosshair, sync_symbol, sync_timeframe,
+                 theme_json, panes_json, now, existing["id"])
+            )
+            ws_id = existing["id"]
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO workspaces (
+                    name, is_active, layout, sync_crosshair, sync_symbol,
+                    sync_timeframe, theme_json, panes_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (name, set_active, layout, sync_crosshair, sync_symbol,
+                 sync_timeframe, theme_json, panes_json, now)
+            )
+            ws_id = cur.lastrowid
+
+        conn.commit()
+        return {"id": ws_id, "name": name, "updatedAt": now}
+    finally:
+        conn.close()
+
+
+def activate_workspace(ws_id: int, db_path: str = None) -> bool:
+    conn = get_db_connection(db_path)
+    try:
+        conn.execute("UPDATE workspaces SET is_active = 0")
+        cur = conn.execute("UPDATE workspaces SET is_active = 1 WHERE id = ?", (ws_id,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+# --- Drawings CRUD ---
+
+def get_drawings(symbol: str = None, db_path: str = None) -> list:
+    conn = get_db_connection(db_path)
+    try:
+        if symbol:
+            rows = conn.execute(
+                "SELECT * FROM drawings WHERE symbol = ? ORDER BY created_at ASC",
+                (symbol.upper(),)
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM drawings ORDER BY created_at ASC").fetchall()
+
+        return [
+            {
+                "id": r["id"],
+                "symbol": r["symbol"],
+                "interval": r["interval"],
+                "paneIndex": r["pane_index"],
+                "toolType": r["tool_type"],
+                "points": json.loads(r["points_json"] or "[]"),
+                "style": json.loads(r["style_json"] or "{}"),
+                "createdAt": r["created_at"]
+            }
+            for r in rows
+        ]
+    finally:
+        conn.close()
+
+
+def save_drawing(drawing: dict, db_path: str = None) -> dict:
+    conn = get_db_connection(db_path)
+    try:
+        now = utc_now_iso()
+        d_id = str(drawing.get("id") or f"drw_{int(datetime.now().timestamp() * 1000)}")
+        symbol = (drawing.get("symbol") or "BTCUSDT").upper()
+        interval = drawing.get("interval") or "ALL"
+        pane_index = int(drawing.get("paneIndex") or 0)
+        tool_type = drawing.get("toolType") or "trendline"
+        points_json = json.dumps(drawing.get("points") or [])
+        style_json = json.dumps(drawing.get("style") or {})
+
+        conn.execute(
+            """
+            INSERT INTO drawings (id, symbol, interval, pane_index, tool_type, points_json, style_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                symbol = excluded.symbol,
+                interval = excluded.interval,
+                pane_index = excluded.pane_index,
+                tool_type = excluded.tool_type,
+                points_json = excluded.points_json,
+                style_json = excluded.style_json
+            """,
+            (d_id, symbol, interval, pane_index, tool_type, points_json, style_json, now)
+        )
+        conn.commit()
+        return {"id": d_id, "symbol": symbol}
+    finally:
+        conn.close()
+
+
+def delete_drawing(drawing_id: str = None, symbol: str = None, db_path: str = None) -> int:
+    conn = get_db_connection(db_path)
+    try:
+        if drawing_id:
+            cur = conn.execute("DELETE FROM drawings WHERE id = ?", (drawing_id,))
+        elif symbol:
+            cur = conn.execute("DELETE FROM drawings WHERE symbol = ?", (symbol.upper(),))
+        else:
+            cur = conn.execute("DELETE FROM drawings")
+        conn.commit()
+        return cur.rowcount
+    finally:
+        conn.close()
+
+
+# --- Custom Scripts CRUD ---
+
+def get_custom_scripts(db_path: str = None) -> list:
+    conn = get_db_connection(db_path)
+    try:
+        rows = conn.execute("SELECT * FROM custom_scripts ORDER BY id ASC").fetchall()
+        return [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "overlay": bool(r["overlay"]),
+                "code": r["code"],
+                "params": json.loads(r["params_json"] or "{}"),
+                "enabled": bool(r["enabled"]),
+                "updatedAt": r["updated_at"]
+            }
+            for r in rows
+        ]
+    finally:
+        conn.close()
+
+
+def save_custom_script(payload: dict, db_path: str = None) -> dict:
+    conn = get_db_connection(db_path)
+    try:
+        now = utc_now_iso()
+        script_id = payload.get("id")
+        name = (payload.get("name") or "Custom Indicator").strip()
+        overlay = 1 if payload.get("overlay", True) else 0
+        code = payload.get("code") or ""
+        params_json = json.dumps(payload.get("params") or {})
+        enabled = 1 if payload.get("enabled", False) else 0
+
+        if script_id:
+            conn.execute(
+                """
+                UPDATE custom_scripts
+                SET name = ?, overlay = ?, code = ?, params_json = ?, enabled = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (name, overlay, code, params_json, enabled, now, int(script_id))
+            )
+            out_id = int(script_id)
+        else:
+            existing = conn.execute("SELECT id FROM custom_scripts WHERE name = ?", (name,)).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE custom_scripts
+                    SET overlay = ?, code = ?, params_json = ?, enabled = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (overlay, code, params_json, enabled, now, existing["id"])
+                )
+                out_id = existing["id"]
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO custom_scripts (name, overlay, code, params_json, enabled, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (name, overlay, code, params_json, enabled, now)
+                )
+                out_id = cur.lastrowid
+
+        conn.commit()
+        return {"id": out_id, "name": name, "updatedAt": now}
+    finally:
+        conn.close()
+
+
+def delete_custom_script(script_id: int, db_path: str = None) -> bool:
+    conn = get_db_connection(db_path)
+    try:
+        cur = conn.execute("DELETE FROM custom_scripts WHERE id = ?", (int(script_id),))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+# --- Paper Trades CRUD ---
+
+def get_paper_trades(symbol: str = None, status: str = None, db_path: str = None) -> list:
+    conn = get_db_connection(db_path)
+    try:
+        query = "SELECT * FROM paper_trades WHERE 1=1"
+        params = []
+        if symbol:
+            query += " AND symbol = ?"
+            params.append(symbol.upper())
+        if status:
+            query += " AND status = ?"
+            params.append(status.upper())
+        query += " ORDER BY id DESC"
+        rows = conn.execute(query, params).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def open_paper_trade(payload: dict, db_path: str = None) -> dict:
+    conn = get_db_connection(db_path)
+    try:
+        now = utc_now_iso()
+        symbol = (payload.get("symbol") or "BTCUSDT").upper()
+        side = (payload.get("side") or "LONG").upper()
+        order_type = (payload.get("orderType") or "MARKET").upper()
+        entry_price = float(payload.get("entryPrice") or 0.0)
+        if entry_price <= 0:
+            raise ValueError("entryPrice must be > 0")
+        size_usd = float(payload.get("sizeUsd") or 1000.0)
+        qty = size_usd / entry_price
+        sl_price = float(payload["slPrice"]) if payload.get("slPrice") not in (None, "", 0, "0") else None
+        tp_price = float(payload["tpPrice"]) if payload.get("tpPrice") not in (None, "", 0, "0") else None
+        notes = payload.get("notes") or ""
+
+        cur = conn.execute(
+            """
+            INSERT INTO paper_trades (
+                symbol, side, order_type, status, entry_price, sl_price,
+                tp_price, size_usd, qty, notes, opened_at
+            ) VALUES (?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (symbol, side, order_type, entry_price, sl_price, tp_price, size_usd, qty, notes, now)
+        )
+        conn.commit()
+        return {"id": cur.lastrowid, "symbol": symbol, "side": side, "entry_price": entry_price}
+    finally:
+        conn.close()
+
+
+def update_paper_trade_levels(trade_id: int, entry_price: float = None, sl_price: float = None,
+                              tp_price: float = None, db_path: str = None) -> bool:
+    conn = get_db_connection(db_path)
+    try:
+        row = conn.execute("SELECT * FROM paper_trades WHERE id = ?", (int(trade_id),)).fetchone()
+        if not row:
+            return False
+        new_entry = float(entry_price) if entry_price is not None else row["entry_price"]
+        new_qty = row["size_usd"] / new_entry if new_entry > 0 else row["qty"]
+        new_sl = float(sl_price) if sl_price not in (None, "") else None
+        new_tp = float(tp_price) if tp_price not in (None, "") else None
+        conn.execute(
+            """
+            UPDATE paper_trades
+            SET entry_price = ?, qty = ?, sl_price = ?, tp_price = ?
+            WHERE id = ?
+            """,
+            (new_entry, new_qty, new_sl, new_tp, int(trade_id))
+        )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def close_paper_trade(trade_id: int, exit_price: float, reason: str = "Manual Close", db_path: str = None) -> dict:
+    conn = get_db_connection(db_path)
+    try:
+        row = conn.execute("SELECT * FROM paper_trades WHERE id = ?", (int(trade_id),)).fetchone()
+        if not row:
+            raise ValueError(f"Trade #{trade_id} not found")
+        entry = float(row["entry_price"])
+        qty = float(row["qty"])
+        side = row["side"]
+        exit_p = float(exit_price)
+        if side == "LONG":
+            pnl = (exit_p - entry) * qty
+        else:
+            pnl = (entry - exit_p) * qty
+
+        now = utc_now_iso()
+        conn.execute(
+            """
+            UPDATE paper_trades
+            SET status = 'CLOSED', exit_price = ?, realized_pnl = ?, exit_reason = ?, closed_at = ?
+            WHERE id = ?
+            """,
+            (exit_p, round(pnl, 2), reason, now, int(trade_id))
+        )
+        conn.commit()
+        return {"id": int(trade_id), "realized_pnl": round(pnl, 2), "exit_price": exit_p}
+    finally:
+        conn.close()
+
+
+# --- Alerts CRUD ---
+
+def get_alerts(symbol: str = None, db_path: str = None) -> list:
+    conn = get_db_connection(db_path)
+    try:
+        if symbol:
+            rows = conn.execute("SELECT * FROM alerts WHERE symbol = ? ORDER BY id DESC", (symbol.upper(),)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM alerts ORDER BY id DESC").fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def add_alert(payload: dict, db_path: str = None) -> dict:
+    conn = get_db_connection(db_path)
+    try:
+        now = utc_now_iso()
+        symbol = (payload.get("symbol") or "BTCUSDT").upper()
+        condition = (payload.get("condition") or "CROSS_ABOVE").upper()
+        target_price = float(payload.get("targetPrice") or 0.0)
+        message = payload.get("message") or f"{symbol} {condition} {target_price}"
+        cur = conn.execute(
+            """
+            INSERT INTO alerts (symbol, condition, target_price, message, active, triggered, created_at)
+            VALUES (?, ?, ?, ?, 1, 0, ?)
+            """,
+            (symbol, condition, target_price, message, now)
+        )
+        conn.commit()
+        return {"id": cur.lastrowid, "symbol": symbol, "target_price": target_price}
+    finally:
+        conn.close()
+
+
+def mark_alert_triggered(alert_id: int, db_path: str = None) -> bool:
+    conn = get_db_connection(db_path)
+    try:
+        now = utc_now_iso()
+        cur = conn.execute(
+            "UPDATE alerts SET triggered = 1, active = 0, triggered_at = ? WHERE id = ?",
+            (now, int(alert_id))
+        )
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def delete_alert(alert_id: int, db_path: str = None) -> bool:
+    conn = get_db_connection(db_path)
+    try:
+        cur = conn.execute("DELETE FROM alerts WHERE id = ?", (int(alert_id),))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+# --- Watchlist & Custom Datasets ---
+
+def get_watchlist(db_path: str = None) -> list:
+    conn = get_db_connection(db_path)
+    try:
+        rows = conn.execute("SELECT * FROM watchlist ORDER BY sort_order ASC, symbol ASC").fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def add_watchlist_symbol(symbol: str, display_name: str = None, category: str = "CRYPTO",
+                         source: str = "BINANCE", db_path: str = None) -> dict:
+    conn = get_db_connection(db_path)
+    try:
+        sym = symbol.strip().upper()
+        disp = (display_name or sym).strip()
+        conn.execute(
+            """
+            INSERT INTO watchlist (symbol, display_name, category, source, sort_order)
+            VALUES (?, ?, ?, ?, 99)
+            ON CONFLICT(symbol) DO UPDATE SET
+                display_name = excluded.display_name,
+                category = excluded.category,
+                source = excluded.source
+            """,
+            (sym, disp, category.upper(), source.upper())
+        )
+        conn.commit()
+        return {"symbol": sym, "display_name": disp, "category": category.upper(), "source": source.upper()}
+    finally:
+        conn.close()
+
+
+def remove_watchlist_symbol(symbol: str, db_path: str = None) -> bool:
+    conn = get_db_connection(db_path)
+    try:
+        cur = conn.execute("DELETE FROM watchlist WHERE symbol = ?", (symbol.strip().upper(),))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def save_custom_dataset(symbol: str, interval: str, candles: list, display_name: str = "", db_path: str = None) -> dict:
+    conn = get_db_connection(db_path)
+    try:
+        now = utc_now_iso()
+        sym = symbol.strip().upper()
+        tf = interval.strip() or "1d"
+        conn.execute(
+            """
+            INSERT INTO custom_datasets (symbol, interval, display_name, candles_json, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(symbol, interval) DO UPDATE SET
+                display_name = excluded.display_name,
+                candles_json = excluded.candles_json,
+                updated_at = excluded.updated_at
+            """,
+            (sym, tf, display_name or sym, json.dumps(candles), now)
+        )
+        conn.execute(
+            """
+            INSERT INTO watchlist (symbol, display_name, category, source, sort_order)
+            VALUES (?, ?, 'CUSTOM', 'CUSTOM', 50)
+            ON CONFLICT(symbol) DO UPDATE SET
+                display_name = excluded.display_name,
+                category = 'CUSTOM',
+                source = 'CUSTOM'
+            """,
+            (sym, display_name or f"{sym} (Custom)")
+        )
+        conn.commit()
+        return {"symbol": sym, "interval": tf, "count": len(candles)}
+    finally:
+        conn.close()
+
+
+def get_custom_dataset(symbol: str, interval: str = None, db_path: str = None) -> list:
+    conn = get_db_connection(db_path)
+    try:
+        sym = symbol.strip().upper()
+        if interval:
+            row = conn.execute(
+                "SELECT candles_json FROM custom_datasets WHERE symbol = ? AND interval = ?",
+                (sym, interval)
+            ).fetchone()
+            if row:
+                return json.loads(row["candles_json"])
+        row = conn.execute(
+            "SELECT candles_json FROM custom_datasets WHERE symbol = ? ORDER BY updated_at DESC LIMIT 1",
+            (sym,)
+        ).fetchone()
+        return json.loads(row["candles_json"]) if row else []
+    finally:
+        conn.close()

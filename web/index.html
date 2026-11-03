@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OmniChart Studio | TradingView Pro Personal Analogue</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+</head>
+<body class="dark-terminal">
+
+  <!-- Top Navigation & Global Toolbar -->
+  <header class="studio-header">
+    <div class="brand">
+      <div class="brand-badge">⚡</div>
+      <div class="brand-info">
+        <h1>OmniChart <span class="badge-pro">PRO</span></h1>
+        <span class="subtext">100% Private TradingView Analogue</span>
+      </div>
+      <span id="static-mode-badge" class="static-mode-badge hidden">☁️ ღრუბლოვითი რეჟიმი (მონაცემები ლოკალურად ინახება)</span>
+    </div>
+
+    <!-- Active Chart Controls Bar -->
+    <div class="header-controls">
+      <!-- Symbol Search Trigger Button -->
+      <button id="btn-symbol-search" class="btn btn-symbol" title="Search Symbol (Alt+S)">
+        <span class="sym-ticker" id="hdr-active-symbol">BTCUSDT</span>
+        <span class="sym-source" id="hdr-active-source">BINANCE</span>
+        <span class="arrow-down">▾</span>
+      </button>
+
+      <!-- Timeframe Buttons -->
+      <div class="tf-group" id="tf-selector">
+        <button class="btn btn-tf" data-tf="1m">1m</button>
+        <button class="btn btn-tf" data-tf="5m">5m</button>
+        <button class="btn btn-tf" data-tf="15m">15m</button>
+        <button class="btn btn-tf active" data-tf="1h">1h</button>
+        <button class="btn btn-tf" data-tf="4h">4h</button>
+        <button class="btn btn-tf" data-tf="1d">1D</button>
+        <button class="btn btn-tf" data-tf="1w">1W</button>
+      </div>
+
+      <div class="toolbar-divider"></div>
+
+      <!-- Chart Type Dropdown -->
+      <div class="dropdown-wrapper">
+        <button id="btn-chart-type" class="btn btn-toolbar" title="Chart Style">
+          <span class="icon">📊</span> <span id="lbl-chart-type">Candles</span> ▾
+        </button>
+        <div class="dropdown-menu hidden" id="menu-chart-type">
+          <button data-type="candles">🕯 Candlesticks</button>
+          <button data-type="hollow">🕯 Hollow Candles</button>
+          <button data-type="heikin">📊 Heikin-Ashi</button>
+          <button data-type="line">📈 Line</button>
+          <button data-type="area">🏔 Area</button>
+        </div>
+      </div>
+
+      <!-- Indicators Modal Trigger -->
+      <button id="btn-open-indicators" class="btn btn-toolbar" title="Manage Indicators (fx)">
+        <span class="icon">ƒx</span> Indicators
+      </button>
+
+      <div class="toolbar-divider"></div>
+
+      <!-- Layout Splitter (1x1, 1x2, 2x1, 2x2) -->
+      <div class="layout-group" id="layout-selector">
+        <button class="btn btn-icon active" data-layout="1x1" title="Single Chart (1x1)">⬚</button>
+        <button class="btn btn-icon" data-layout="1x2" title="Vertical Split (1x2)">▥</button>
+        <button class="btn btn-icon" data-layout="2x1" title="Horizontal Split (2x1)">▤</button>
+        <button class="btn btn-icon" data-layout="2x2" title="Quad Grid (2x2)">▦</button>
+        <span id="layout-mode-badge" class="layout-mode-badge" title="Active Layout">1x1</span>
+      </div>
+
+      <!-- Multi-Chart Sync Controls -->
+      <div class="sync-group" title="Multi-Chart Synchronization">
+        <label class="sync-check" title="Sync Crosshair across panes">
+          <input type="checkbox" id="sync-crosshair" checked>
+          <span>Crosshair</span>
+        </label>
+        <label class="sync-check" title="Sync Symbol across panes">
+          <input type="checkbox" id="sync-symbol">
+          <span>Symbol</span>
+        </label>
+        <label class="sync-check" title="Sync Timeframe across panes">
+          <input type="checkbox" id="sync-tf">
+          <span>TF</span>
+        </label>
+      </div>
+
+      <div class="toolbar-divider"></div>
+
+      <!-- Bar Replay Controls -->
+      <div class="replay-controls" id="replay-toolbar">
+        <button id="btn-replay-toggle" class="btn btn-toolbar" title="Toggle Bar Replay Mode">
+          <span class="icon">⏪</span> Replay
+        </button>
+        <button id="btn-replay-step" class="btn btn-icon hidden" title="Step 1 Bar Forward">⏩</button>
+        <button id="btn-replay-play" class="btn btn-icon hidden" title="Auto Play Replay">▶</button>
+      </div>
+
+      <div class="toolbar-divider"></div>
+
+      <!-- Quick Action Buttons -->
+      <button id="btn-magnet-toggle" class="btn btn-icon" title="Toggle Magnet Mode (Snap to OHLC)">🧲</button>
+      <button id="btn-screenshot" class="btn btn-icon" title="Save Chart Image">📷</button>
+      <button id="btn-fullscreen" class="btn btn-icon" title="Toggle Fullscreen">⛶</button>
+    </div>
+  </header>
+
+  <!-- Main Body Layout: Left Drawing Toolbar + Center Chart Grid + Right Sidebar -->
+  <div class="studio-body">
+
+    <!-- Left Vector Drawing Toolbar -->
+    <aside class="drawing-toolbar" id="drawing-toolbar">
+      <button class="tool-btn active" data-tool="cursor" title="Pointer / Pan (V)">↖</button>
+      <div class="tool-divider"></div>
+      <button class="tool-btn" data-tool="trendline" title="Trend Line (T)">╱</button>
+      <button class="tool-btn" data-tool="ray" title="Ray Line">↗</button>
+      <button class="tool-btn" data-tool="horizontal" title="Horizontal Line (H)">―</button>
+      <button class="tool-btn" data-tool="vertical" title="Vertical Line">│</button>
+      <div class="tool-divider"></div>
+      <button class="tool-btn" data-tool="fib" title="Fibonacci Retracement (F)">≡</button>
+      <button class="tool-btn" data-tool="rect" title="Rectangle / Supply-Demand Zone (R)">▭</button>
+      <button class="tool-btn" data-tool="long" title="Long Position (Risk / Reward) (L)">🟢</button>
+      <button class="tool-btn" data-tool="short" title="Short Position (S)">🔴</button>
+      <div class="tool-divider"></div>
+      <button class="tool-btn" data-tool="ruler" title="Price & Date Ruler (M)">📐</button>
+      <button class="tool-btn" data-tool="brush" title="Brush / Freehand">🖌</button>
+      <button class="tool-btn" data-tool="text" title="Text Annotation">✍</button>
+      <div class="tool-divider"></div>
+      <button class="tool-btn btn-danger-soft" id="btn-clear-drawings" title="Clear All Drawings on Symbol">🗑</button>
+    </aside>
+
+    <!-- Center Chart Multi-Pane Container -->
+    <main class="chart-workspace-container">
+      <div class="chart-grid layout-1x1" id="chart-grid">
+        <div class="chart-pane-slot active" id="pane-slot-0" data-index="0"></div>
+        <div class="chart-pane-slot" id="pane-slot-1" data-index="1"></div>
+        <div class="chart-pane-slot" id="pane-slot-2" data-index="2"></div>
+        <div class="chart-pane-slot" id="pane-slot-3" data-index="3"></div>
+      </div>
+
+      <!-- Bottom Collapsible Dock: Script Studio & Paper Trading -->
+      <section class="bottom-dock collapsed" id="bottom-dock">
+        <div class="dock-header">
+          <div class="dock-tabs">
+            <button class="dock-tab-btn active" data-dock="script-studio">💻 Pine/JS Script Studio</button>
+            <button class="dock-tab-btn" data-dock="paper-trading">📈 Paper Trading Terminal</button>
+          </div>
+          <div class="dock-actions">
+            <span class="dock-status" id="dock-status-msg">Ready</span>
+            <button class="btn btn-icon" id="btn-toggle-bottom-dock" title="Expand/Collapse Dock">▼</button>
+          </div>
+        </div>
+
+        <div class="dock-content">
+          <!-- 1. Script Studio Tab -->
+          <div class="dock-panel active" id="panel-script-studio">
+            <div class="script-toolbar">
+              <label for="select-script-preset">Templates:</label>
+              <select id="select-script-preset" class="form-select">
+                <option value="ema_cross">EMA Crossover + Signals</option>
+                <option value="keltner">Keltner Volatility Channel</option>
+                <option value="momentum">Custom RSI Momentum</option>
+              </select>
+              <input type="text" id="input-script-name" class="form-input" placeholder="Script Name" value="My Custom Indicator">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="check-script-overlay" checked>
+                <span>Overlay on Main Price</span>
+              </label>
+              <button id="btn-run-script" class="btn btn-primary">▶ Apply to Chart</button>
+              <button id="btn-save-script" class="btn btn-secondary">💾 Save Script</button>
+              <button id="btn-reset-script" class="btn btn-outline">↺ Reset</button>
+            </div>
+            <textarea id="script-editor" class="code-editor" spellcheck="false"></textarea>
+          </div>
+
+          <!-- 2. Paper Trading Tab -->
+          <div class="dock-panel" id="panel-paper-trading">
+            <div class="paper-trading-layout">
+              <!-- Quick Order Form -->
+              <div class="order-form-card">
+                <h3>⚡ Quick Paper Order</h3>
+                <div class="order-row">
+                  <div class="field">
+                    <label>Symbol</label>
+                    <input type="text" id="order-symbol" class="form-input" value="BTCUSDT" readonly>
+                  </div>
+                  <div class="field">
+                    <label>Side</label>
+                    <div class="side-selector">
+                      <button class="btn-side active-buy" id="btn-side-buy">BUY / LONG</button>
+                      <button class="btn-side" id="btn-side-sell">SELL / SHORT</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="order-row">
+                  <div class="field">
+                    <label>Order Type</label>
+                    <select id="order-type" class="form-select">
+                      <option value="MARKET">Market</option>
+                      <option value="LIMIT">Limit</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Entry Price ($)</label>
+                    <input type="number" id="order-entry-price" class="form-input" step="any" placeholder="Market Price">
+                  </div>
+                </div>
+
+                <div class="order-row">
+                  <div class="field">
+                    <label>Stop Loss ($)</label>
+                    <input type="number" id="order-sl-price" class="form-input" step="any" placeholder="Optional SL">
+                  </div>
+                  <div class="field">
+                    <label>Take Profit ($)</label>
+                    <input type="number" id="order-tp-price" class="form-input" step="any" placeholder="Optional TP">
+                  </div>
+                </div>
+
+                <div class="order-row">
+                  <div class="field">
+                    <label>Size (USD $)</label>
+                    <input type="number" id="order-size-usd" class="form-input" value="1000" min="10">
+                  </div>
+                  <div class="field submit-field">
+                    <button id="btn-submit-order" class="btn btn-success btn-block">Place Paper Order</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Open Positions & History -->
+              <div class="trades-tables-card">
+                <div class="trades-tables-header">
+                  <h4>Open Positions (<span id="open-trades-count">0</span>)</h4>
+                  <div class="trades-summary-pills">
+                    <span class="pill-stat">Total PnL: <b id="total-paper-pnl">$0.00</b></span>
+                  </div>
+                </div>
+                <div class="table-scroll">
+                  <table class="data-table" id="table-open-trades">
+                    <thead>
+                      <tr>
+                        <th>#ID</th>
+                        <th>Symbol</th>
+                        <th>Side</th>
+                        <th>Size ($)</th>
+                        <th>Entry</th>
+                        <th>SL</th>
+                        <th>TP</th>
+                        <th>PnL</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tbody-open-trades">
+                      <tr><td colspan="9" class="text-center text-muted">No open positions. Place an order above or from chart.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Right Collapsible Sidebar: Watchlist, Orderbook & Alerts -->
+    <aside class="studio-sidebar" id="studio-sidebar">
+      <div class="sidebar-tabs">
+        <button class="sb-tab active" data-sb="watchlist" title="Watchlist">📋 Watchlist</button>
+        <button class="sb-tab" data-sb="orderbook" title="Orderbook & Walls">🧱 Depth</button>
+        <button class="sb-tab" data-sb="alerts" title="Price Alerts">🔔 Alerts</button>
+        <button class="sb-tab" data-sb="import" title="Import CSV / JSON">📁 Import</button>
+      </div>
+
+      <!-- 1. Watchlist Panel -->
+      <div class="sb-panel active" id="sb-panel-watchlist">
+        <div class="watchlist-filter">
+          <button class="btn-filter active" data-cat="ALL">All</button>
+          <button class="btn-filter" data-cat="CRYPTO">Crypto</button>
+          <button class="btn-filter" data-cat="STOCKS">Stocks</button>
+          <button class="btn-filter" data-cat="FOREX">Forex</button>
+        </div>
+        <div class="watchlist-list" id="watchlist-container">
+          <!-- Populated by JavaScript -->
+        </div>
+        <div class="watchlist-footer">
+          <button id="btn-add-watchlist" class="btn btn-outline btn-block">+ Add Custom Symbol</button>
+        </div>
+      </div>
+
+      <!-- 2. Orderbook & Walls Panel -->
+      <div class="sb-panel" id="sb-panel-orderbook">
+        <div class="ob-header">
+          <span class="ob-title">Orderbook Depth & Imbalance</span>
+          <span class="ob-imbalance" id="ob-imbalance-badge">0.0%</span>
+        </div>
+        <div class="ob-ladder-container">
+          <div class="ob-asks-list" id="ob-asks"></div>
+          <div class="ob-spread" id="ob-spread">Spread: $0.00</div>
+          <div class="ob-bids-list" id="ob-bids"></div>
+        </div>
+      </div>
+
+      <!-- 3. Alerts Panel -->
+      <div class="sb-panel" id="sb-panel-alerts">
+        <div class="alerts-header">
+          <button id="btn-open-alert-modal" class="btn btn-primary btn-block">+ New Price Alert</button>
+        </div>
+        <div class="alerts-list" id="alerts-container">
+          <!-- Populated by JavaScript -->
+        </div>
+      </div>
+
+      <!-- 4. CSV Import Panel -->
+      <div class="sb-panel" id="sb-panel-import">
+        <div class="import-card">
+          <h4>Import Custom CSV / JSON</h4>
+          <p class="subtext">Upload or paste any OHLCV dataset. Format: time/date, open, high, low, close, volume.</p>
+          <div class="field">
+            <label>Dataset Symbol Name</label>
+            <input type="text" id="import-symbol" class="form-input" placeholder="e.g. BTC_2024_BACKTEST">
+          </div>
+          <div class="field">
+            <label>Timeframe Interval</label>
+            <input type="text" id="import-interval" class="form-input" value="1h">
+          </div>
+          <div class="field">
+            <label>Upload CSV File</label>
+            <input type="file" id="file-import-csv" accept=".csv,.json,.txt" class="form-file">
+          </div>
+          <div class="field">
+            <label>Or Paste Raw Text</label>
+            <textarea id="import-raw-text" class="form-textarea" rows="4" placeholder="timestamp,open,high,low,close,volume..."></textarea>
+          </div>
+          <button id="btn-submit-import" class="btn btn-success btn-block">Import Dataset to Database</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Native HTML5 Dialog: Symbol Search Modal -->
+  <dialog class="native-modal" id="dialog-symbol-search">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>🔍 Search Symbol</h3>
+        <button class="btn-close-dialog" data-close="dialog-symbol-search">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="text" id="input-search-symbol" class="form-input search-input" placeholder="Search Bitcoin, NVDA, AAPL, EURUSD..." autofocus>
+        <div class="search-category-tabs">
+          <button class="btn-tab active" data-search-cat="ALL">All Assets</button>
+          <button class="btn-tab" data-search-cat="CRYPTO">Crypto</button>
+          <button class="btn-tab" data-search-cat="STOCKS">Stocks</button>
+          <button class="btn-tab" data-search-cat="FOREX">Forex</button>
+          <button class="btn-tab" data-search-cat="CUSTOM">Custom Datasets</button>
+        </div>
+        <div class="symbol-search-results" id="search-results-list">
+          <!-- Dynamic search results -->
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Native HTML5 Dialog: Indicators Modal (fx) -->
+  <dialog class="native-modal" id="dialog-indicators">
+    <div class="modal-box modal-lg">
+      <div class="modal-header">
+        <h3>ƒx Indicators & Metrics</h3>
+        <button class="btn-close-dialog" data-close="dialog-indicators">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="indicators-modal-grid">
+          <!-- Left: Overlay Indicators List -->
+          <div class="indicator-group-col">
+            <h4>Main Chart Overlays</h4>
+            <label class="ind-item">
+              <input type="checkbox" id="ind-ema-20" checked>
+              <span>EMA 20 <small style="color: #3b82f6;">■</small></span>
+            </label>
+            <label class="ind-item">
+              <input type="checkbox" id="ind-ema-50" checked>
+              <span>EMA 50 <small style="color: #f59e0b;">■</small></span>
+            </label>
+            <label class="ind-item">
+              <input type="checkbox" id="ind-ema-200" checked>
+              <span>EMA 200 <small style="color: #a855f7;">■</small></span>
+            </label>
+            <label class="ind-item">
+              <input type="checkbox" id="ind-bb-20">
+              <span>Bollinger Bands (20, 2.0)</span>
+            </label>
+            <label class="ind-item">
+              <input type="checkbox" id="ind-vwap">
+              <span>VWAP (Volume Weighted Average Price)</span>
+            </label>
+            <label class="ind-item">
+              <input type="checkbox" id="ind-supertrend">
+              <span>SuperTrend (10, 3.0)</span>
+            </label>
+            <label class="ind-item">
+              <input type="checkbox" id="ind-pivots" checked>
+              <span>Auto Pivot Points (Key S/R)</span>
+            </label>
+            <label class="ind-item">
+              <input type="checkbox" id="ind-vpvr" checked>
+              <span>VPVR (Volume Profile Visible Range)</span>
+            </label>
+            <label class="ind-item">
+              <input type="checkbox" id="ind-ob-walls" checked>
+              <span>Orderbook Liquidity Walls Overlay</span>
+            </label>
+          </div>
+
+          <!-- Right: Oscillator Sub-pane Indicators List -->
+          <div class="indicator-group-col">
+            <h4>Sub-pane Oscillators</h4>
+            <label class="ind-item">
+              <input type="checkbox" id="ind-rsi" checked>
+              <span>RSI (14) - Relative Strength Index</span>
+            </label>
+            <label class="ind-item">
+              <input type="checkbox" id="ind-macd">
+              <span>MACD (12, 26, 9)</span>
+            </label>
+            <label class="ind-item">
+              <input type="checkbox" id="ind-volume" checked>
+              <span>Volume Bars</span>
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary btn-close-dialog" data-close="dialog-indicators">Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Native HTML5 Dialog: New Alert Modal -->
+  <dialog class="native-modal" id="dialog-alert">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>🔔 Create Price Alert</h3>
+        <button class="btn-close-dialog" data-close="dialog-alert">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label>Symbol</label>
+          <input type="text" id="alert-symbol" class="form-input" readonly>
+        </div>
+        <div class="field">
+          <label>Condition</label>
+          <select id="alert-condition" class="form-select">
+            <option value="CROSS_ABOVE">Crosses Above</option>
+            <option value="CROSS_BELOW">Crosses Below</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Target Price ($)</label>
+          <input type="number" id="alert-price" class="form-input" step="any" placeholder="Target Price">
+        </div>
+        <div class="field">
+          <label>Alert Message</label>
+          <input type="text" id="alert-message" class="form-input" placeholder="Notification Note">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-create-alert-submit" class="btn btn-primary">Create Alert</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Pure Vanilla Scripts -->
+  <script src="indicators_engine.js"></script>
+  <script src="chart_engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

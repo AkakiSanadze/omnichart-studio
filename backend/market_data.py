@@ -1,0 +1,499 @@
+"""
+OmniChart Studio - Multi-Asset Market Data Engine
+Supports:
+1. Crypto Spot & Perps (Binance + Bybit fallback)
+2. Stocks, ETFs, Forex & Commodities (Yahoo Finance v8 chart endpoint)
+3. Custom CSV / JSON OHLCV Datasets stored in SQLite
+4. Orderbook Depth & Liquidity Walls detection for canvas overlay
+"""
+
+import csv
+import io
+import json
+import math
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from backend.database import get_custom_dataset, get_watchlist
+
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+)
+
+_CACHE = {}
+_CACHE_TTL = {
+    "klines": 4.0,
+    "orderbook": 3.0,
+    "tickers": 5.0
+}
+
+
+def _http_get_json(url: str, timeout: float = 6.0):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _cache_get(key: str, ttl: float):
+    item = _CACHE.get(key)
+    if not item:
+        return None
+    if time.time() - item["ts"] <= ttl:
+        return item["data"]
+    return None
+
+
+def _cache_set(key: str, data):
+    _CACHE[key] = {"ts": time.time(), "data": data}
+    return data
+
+
+def is_crypto_symbol(symbol: str) -> bool:
+    sym = symbol.upper().strip()
+    if sym.endswith(("USDT", "USDC", "BUSD", "BTC", "FDUSD")):
+        return True
+    return False
+
+
+# --- 1. Klines / OHLCV Fetcher ---
+
+BINANCE_INTERVALS = {
+    "1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m",
+    "1h": "1h", "2h": "2h", "4h": "4h", "6h": "6h", "12h": "12h",
+    "1d": "1d", "3d": "3d", "1w": "1w"
+}
+
+BYBIT_INTERVALS = {
+    "1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30",
+    "1h": "60", "2h": "120", "4h": "240", "6h": "360", "12h": "720",
+    "1d": "D", "3d": "D", "1w": "W"
+}
+
+YAHOO_INTERVAL_MAP = {
+    "1m": ("1m", "5d"),
+    "3m": ("5m", "1mo"),
+    "5m": ("5m", "1mo"),
+    "15m": ("15m", "1mo"),
+    "30m": ("30m", "1mo"),
+    "1h": ("60m", "6mo"),
+    "2h": ("60m", "6mo"),
+    "4h": ("60m", "1y"),
+    "6h": ("1d", "2y"),
+    "12h": ("1d", "2y"),
+    "1d": ("1d", "2y"),
+    "3d": ("1d", "5y"),
+    "1w": ("1wk", "5y")
+}
+
+
+def fetch_binance_klines(symbol: str, interval: str = "1h", limit: int = 500) -> list:
+    sym = symbol.upper().strip()
+    tf = BINANCE_INTERVALS.get(interval, "1h")
+    lim = max(10, min(int(limit), 1000))
+    url = f"https://api.binance.com/api/v3/klines?symbol={urllib.parse.quote(sym)}&interval={tf}&limit={lim}"
+    raw = _http_get_json(url, timeout=6.0)
+    candles = []
+    for k in raw:
+        candles.append({
+            "time": int(k[0]) // 1000,
+            "open": float(k[1]),
+            "high": float(k[2]),
+            "low": float(k[3]),
+            "close": float(k[4]),
+            "volume": float(k[5])
+        })
+    return candles
+
+
+def fetch_bybit_klines(symbol: str, interval: str = "1h", limit: int = 500) -> list:
+    sym = symbol.upper().strip()
+    tf = BYBIT_INTERVALS.get(interval, "60")
+    lim = max(10, min(int(limit), 1000))
+    url = f"https://api.bybit.com/v5/market/kline?category=spot&symbol={urllib.parse.quote(sym)}&interval={tf}&limit={lim}"
+    res = _http_get_json(url, timeout=6.0)
+    rows = res.get("result", {}).get("list", [])
+    candles = []
+    for k in reversed(rows):
+        candles.append({
+            "time": int(k[0]) // 1000,
+            "open": float(k[1]),
+            "high": float(k[2]),
+            "low": float(k[3]),
+            "close": float(k[4]),
+            "volume": float(k[5])
+        })
+    return candles
+
+
+def fetch_yahoo_klines(symbol: str, interval: str = "1h", limit: int = 500) -> list:
+    sym = symbol.upper().strip()
+    yf_int, yf_range = YAHOO_INTERVAL_MAP.get(interval, ("1d", "2y"))
+    url = (
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}"
+        f"?interval={yf_int}&range={yf_range}&includePrePost=false"
+    )
+    data = _http_get_json(url, timeout=7.0)
+    result = (data.get("chart", {}).get("result") or [None])[0]
+    if not result:
+        raise ValueError(f"No Yahoo Finance data for {sym}")
+
+    timestamps = result.get("timestamp") or []
+    quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+    opens = quote.get("open") or []
+    highs = quote.get("high") or []
+    lows = quote.get("low") or []
+    closes = quote.get("close") or []
+    volumes = quote.get("volume") or []
+
+    candles = []
+    for i, ts in enumerate(timestamps):
+        o = opens[i] if i < len(opens) else None
+        h = highs[i] if i < len(highs) else None
+        l = lows[i] if i < len(lows) else None
+        c = closes[i] if i < len(closes) else None
+        v = volumes[i] if i < len(volumes) and volumes[i] is not None else 0.0
+        if None in (o, h, l, c):
+            continue
+        candles.append({
+            "time": int(ts),
+            "open": round(float(o), 6),
+            "high": round(float(h), 6),
+            "low": round(float(l), 6),
+            "close": round(float(c), 6),
+            "volume": round(float(v), 2)
+        })
+
+    # If 4h requested, aggregate every 4 hourly bars
+    if interval == "4h" and len(candles) > 8:
+        agg = []
+        for idx in range(0, len(candles), 4):
+            chunk = candles[idx:idx + 4]
+            agg.append({
+                "time": chunk[0]["time"],
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": sum(x["volume"] for x in chunk)
+            })
+        candles = agg
+
+    return candles[-int(limit):]
+
+
+def generate_synthetic_klines(symbol: str, interval: str = "1h", limit: int = 300) -> list:
+    """Offline fallback generator so the chart always works even without internet."""
+    step_map = {
+        "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
+        "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600,
+        "12h": 43200, "1d": 86400, "3d": 259200, "1w": 604800
+    }
+    step = step_map.get(interval, 3600)
+    now = (int(time.time()) // step) * step
+    sym_seed = sum(ord(ch) for ch in symbol.upper())
+    base_price = 68000.0 if "BTC" in symbol.upper() else (2600.0 if "ETH" in symbol.upper() else 150.0)
+    candles = []
+    price = base_price
+    for i in range(limit):
+        ts = now - (limit - 1 - i) * step
+        wave = math.sin((i + sym_seed) * 0.11) * (base_price * 0.004) + math.cos(i * 0.037) * (base_price * 0.003)
+        open_p = price
+        close_p = max(0.0001, open_p + wave)
+        high_p = max(open_p, close_p) + abs(wave) * 0.65 + base_price * 0.0012
+        low_p = min(open_p, close_p) - abs(wave) * 0.55 - base_price * 0.0012
+        vol = round(120.0 + abs(wave) * 25.0 + (i % 17) * 18.0, 2)
+        candles.append({
+            "time": ts,
+            "open": round(open_p, 4),
+            "high": round(high_p, 4),
+            "low": round(low_p, 4),
+            "close": round(close_p, 4),
+            "volume": vol
+        })
+        price = close_p
+    return candles
+
+
+def get_klines(symbol: str, interval: str = "1h", limit: int = 500, db_path: str = None) -> dict:
+    sym = symbol.upper().strip()
+    tf = interval.strip() if interval else "1h"
+
+    # 1. Check custom dataset in SQLite first
+    custom = get_custom_dataset(sym, tf, db_path=db_path)
+    if custom:
+        return {
+            "symbol": sym,
+            "interval": tf,
+            "source": "CUSTOM_DB",
+            "candles": custom[-int(limit):]
+        }
+
+    cache_key = f"klines:{sym}:{tf}:{limit}"
+    cached = _cache_get(cache_key, _CACHE_TTL["klines"])
+    if cached:
+        return cached
+
+    # 2. Crypto vs Traditional Asset routing
+    if is_crypto_symbol(sym):
+        try:
+            candles = fetch_binance_klines(sym, tf, limit)
+            return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BINANCE", "candles": candles})
+        except Exception:
+            try:
+                candles = fetch_bybit_klines(sym, tf, limit)
+                if candles:
+                    return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BYBIT", "candles": candles})
+            except Exception:
+                pass
+    else:
+        try:
+            candles = fetch_yahoo_klines(sym, tf, limit)
+            if candles:
+                return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "YAHOO", "candles": candles})
+        except Exception:
+            pass
+
+    # Fallback if symbol is crypto on Yahoo or offline
+    try:
+        candles = fetch_yahoo_klines(sym, tf, limit)
+        if candles:
+            return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "YAHOO", "candles": candles})
+    except Exception:
+        pass
+
+    candles = generate_synthetic_klines(sym, tf, min(int(limit), 400))
+    return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "SYNTHETIC_FALLBACK", "candles": candles})
+
+
+# --- 2. Orderbook Depth & Liquidity Walls ---
+
+def get_orderbook_walls(symbol: str = "BTCUSDT", limit: int = 100) -> dict:
+    sym = symbol.upper().strip()
+    cache_key = f"ob:{sym}:{limit}"
+    cached = _cache_get(cache_key, _CACHE_TTL["orderbook"])
+    if cached:
+        return cached
+
+    if is_crypto_symbol(sym):
+        try:
+            lim = 100 if limit <= 100 else 500
+            url = f"https://api.binance.com/api/v3/depth?symbol={urllib.parse.quote(sym)}&limit={lim}"
+            raw = _http_get_json(url, timeout=5.0)
+            bids = [[float(p), float(q)] for p, q in (raw.get("bids") or [])]
+            asks = [[float(p), float(q)] for p, q in (raw.get("asks") or [])]
+            if bids and asks:
+                return _cache_set(cache_key, _analyze_orderbook(sym, bids, asks))
+        except Exception:
+            pass
+
+    # Synthetic depth around latest candle price if non-crypto or offline
+    kdata = get_klines(sym, "15m", 20)
+    candles = kdata.get("candles") or []
+    mid = candles[-1]["close"] if candles else 100.0
+    step = max(mid * 0.0005, 0.01)
+    bids = [[round(mid - (i + 1) * step, 4), round(1.5 + (i % 7) * 2.2, 3)] for i in range(40)]
+    asks = [[round(mid + (i + 1) * step, 4), round(1.4 + (i % 6) * 2.1, 3)] for i in range(40)]
+    return _cache_set(cache_key, _analyze_orderbook(sym, bids, asks, source="SYNTHETIC"))
+
+
+def _analyze_orderbook(symbol: str, bids: list, asks: list, source: str = "BINANCE") -> dict:
+    total_bid_qty = sum(b[1] for b in bids)
+    total_ask_qty = sum(a[1] for a in asks)
+    total_bid_usd = sum(b[0] * b[1] for b in bids)
+    total_ask_usd = sum(a[0] * a[1] for a in asks)
+    denom = total_bid_usd + total_ask_usd
+    imbalance = ((total_bid_usd - total_ask_usd) / denom) if denom > 0 else 0.0
+
+    top_bids = sorted(bids, key=lambda x: x[0] * x[1], reverse=True)[:8]
+    top_asks = sorted(asks, key=lambda x: x[0] * x[1], reverse=True)[:8]
+
+    best_bid = bids[0][0] if bids else 0.0
+    best_ask = asks[0][0] if asks else 0.0
+    spread = best_ask - best_bid if (best_ask and best_bid) else 0.0
+
+    return {
+        "symbol": symbol,
+        "source": source,
+        "bestBid": best_bid,
+        "bestAsk": best_ask,
+        "spread": round(spread, 6),
+        "totalBidQty": round(total_bid_qty, 4),
+        "totalAskQty": round(total_ask_qty, 4),
+        "totalBidUsd": round(total_bid_usd, 2),
+        "totalAskUsd": round(total_ask_usd, 2),
+        "imbalance": round(imbalance, 4),
+        "bidWalls": [{"price": p, "qty": q, "usd": round(p * q, 2)} for p, q in top_bids],
+        "askWalls": [{"price": p, "qty": q, "usd": round(p * q, 2)} for p, q in top_asks],
+        "bids": bids[:25],
+        "asks": asks[:25]
+    }
+
+
+# --- 3. Watchlist Live Tickers ---
+
+def get_watchlist_tickers(db_path: str = None) -> list:
+    cached = _cache_get("watchlist_tickers", _CACHE_TTL["tickers"])
+    if cached:
+        return cached
+
+    wl = get_watchlist(db_path=db_path)
+    crypto_syms = [item["symbol"] for item in wl if item["source"] == "BINANCE" or is_crypto_symbol(item["symbol"])]
+    binance_map = {}
+
+    if crypto_syms:
+        try:
+            url = "https://api.binance.com/api/v3/ticker/24hr"
+            all_tickers = _http_get_json(url, timeout=5.0)
+            target_set = set(crypto_syms)
+            for t in all_tickers:
+                s = t.get("symbol")
+                if s in target_set:
+                    binance_map[s] = {
+                        "price": float(t.get("lastPrice") or 0.0),
+                        "changePct": float(t.get("priceChangePercent") or 0.0),
+                        "high24h": float(t.get("highPrice") or 0.0),
+                        "low24h": float(t.get("lowPrice") or 0.0),
+                        "volume24h": float(t.get("quoteVolume") or 0.0)
+                    }
+        except Exception:
+            pass
+
+    results = []
+    for item in wl:
+        sym = item["symbol"]
+        if sym in binance_map:
+            info = binance_map[sym]
+            results.append({
+                **item,
+                **info
+            })
+        else:
+            # Check custom dataset or cached klines without blocking long
+            custom = get_custom_dataset(sym, db_path=db_path)
+            if custom and len(custom) >= 2:
+                last_c = custom[-1]["close"]
+                prev_c = custom[-2]["close"]
+                chg = ((last_c - prev_c) / prev_c * 100.0) if prev_c else 0.0
+                results.append({
+                    **item,
+                    "price": last_c,
+                    "changePct": round(chg, 2),
+                    "high24h": custom[-1]["high"],
+                    "low24h": custom[-1]["low"],
+                    "volume24h": custom[-1].get("volume", 0.0)
+                })
+            else:
+                results.append({
+                    **item,
+                    "price": None,
+                    "changePct": None,
+                    "high24h": None,
+                    "low24h": None,
+                    "volume24h": None
+                })
+
+    return _cache_set("watchlist_tickers", results)
+
+
+# --- 4. CSV / JSON Custom Dataset Parser ---
+
+def parse_imported_candles(raw_text: str, fmt: str = "auto") -> list:
+    """
+    Parses CSV or JSON OHLCV text into sorted [{time, open, high, low, close, volume}].
+    Supports UNIX seconds, UNIX milliseconds, or ISO date strings (YYYY-MM-DD[ HH:MM:SS]).
+    """
+    text = (raw_text or "").strip()
+    if not text:
+        raise ValueError("Empty dataset content")
+
+    rows = []
+    if fmt == "json" or text.startswith("[") or text.startswith("{"):
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            parsed = parsed.get("candles") or parsed.get("data") or []
+        for item in parsed:
+            if isinstance(item, list) and len(item) >= 5:
+                rows.append({
+                    "time": _parse_timestamp(item[0]),
+                    "open": float(item[1]),
+                    "high": float(item[2]),
+                    "low": float(item[3]),
+                    "close": float(item[4]),
+                    "volume": float(item[5]) if len(item) > 5 else 0.0
+                })
+            elif isinstance(item, dict):
+                t_val = item.get("time") or item.get("timestamp") or item.get("date") or item.get("Date")
+                rows.append({
+                    "time": _parse_timestamp(t_val),
+                    "open": float(item.get("open") if "open" in item else item.get("Open")),
+                    "high": float(item.get("high") if "high" in item else item.get("High")),
+                    "low": float(item.get("low") if "low" in item else item.get("Low")),
+                    "close": float(item.get("close") if "close" in item else item.get("Close")),
+                    "volume": float(item.get("volume") or item.get("Volume") or 0.0)
+                })
+    else:
+        reader = csv.reader(io.StringIO(text))
+        header = None
+        for line in reader:
+            if not line or all(not c.strip() for c in line):
+                continue
+            first = line[0].strip()
+            if header is None and any(ch.isalpha() for ch in first):
+                header = [c.strip().lower() for c in line]
+                continue
+            if header:
+                row_map = {header[i]: line[i].strip() for i in range(min(len(header), len(line)))}
+                t_val = row_map.get("time") or row_map.get("timestamp") or row_map.get("date") or row_map.get("datetime") or line[0]
+                o_val = row_map.get("open") or line[1]
+                h_val = row_map.get("high") or line[2]
+                l_val = row_map.get("low") or line[3]
+                c_val = row_map.get("close") or line[4]
+                v_val = row_map.get("volume") or row_map.get("vol") or (line[5] if len(line) > 5 else "0")
+                rows.append({
+                    "time": _parse_timestamp(t_val),
+                    "open": float(o_val),
+                    "high": float(h_val),
+                    "low": float(l_val),
+                    "close": float(c_val),
+                    "volume": float(v_val or 0.0)
+                })
+            else:
+                if len(line) >= 5:
+                    rows.append({
+                        "time": _parse_timestamp(line[0]),
+                        "open": float(line[1]),
+                        "high": float(line[2]),
+                        "low": float(line[3]),
+                        "close": float(line[4]),
+                        "volume": float(line[5]) if len(line) > 5 else 0.0
+                    })
+
+    rows = [r for r in rows if r["time"] > 0]
+    rows.sort(key=lambda x: x["time"])
+    if not rows:
+        raise ValueError("No valid OHLCV rows found in dataset")
+    return rows
+
+
+def _parse_timestamp(val) -> int:
+    if val is None:
+        return 0
+    s = str(val).strip()
+    try:
+        num = float(s)
+        if num > 1e11:
+            return int(num // 1000)
+        return int(num)
+    except ValueError:
+        pass
+
+    from datetime import datetime, timezone
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d", "%Y/%m/%d %H:%M:%S", "%Y/%m/%d"):
+        try:
+            dt = datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        except ValueError:
+            continue
+    return 0
