@@ -32,6 +32,8 @@
       { symbol: 'BTCUSDT', interval: '1d', chartType: 'heikin' }
     ],
     watchlist: [],
+    binanceTickers: [],
+    pinnedTfs: JSON.parse(localStorage.getItem('ocs.pinned_tfs') || '["1m", "5m", "15m", "1h", "4h", "1D"]'),
     openTrades: [],
     alerts: [],
     customScripts: [],
@@ -332,11 +334,12 @@
   function aggregateCandles(candles, interval) {
     if (!candles || candles.length === 0) return candles;
     const rawTf = (interval || '').trim();
+    const avgStep = candles.length > 1
+      ? (candles[candles.length - 1].time - candles[0].time) / (candles.length - 1)
+      : 0;
 
     if (rawTf === '4h' || rawTf === '4H') {
-      if (candles.length < 2) return candles;
-      const avgStep = (candles[candles.length - 1].time - candles[0].time) / (candles.length - 1);
-      if (avgStep >= 13000) return candles; // Already 4h bars
+      if (candles.length < 2 || avgStep >= 13000) return candles; // Already 4h bars
 
       // Group 1h candles into 4h chunks respecting calendar day boundaries
       const groups = new Map();
@@ -363,8 +366,25 @@
       return agg;
     }
 
+    if (rawTf === '3d' || rawTf === '3D') {
+      if (candles.length < 2 || avgStep >= 200000) return candles; // Already 3d bars
+      const agg = [];
+      for (let i = 0; i < candles.length; i += 3) {
+        const chunk = candles.slice(i, i + 3);
+        agg.push({
+          time: chunk[0].time,
+          open: chunk[0].open,
+          high: Math.max(...chunk.map(c => c.high)),
+          low: Math.min(...chunk.map(c => c.low)),
+          close: chunk[chunk.length - 1].close,
+          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
+        });
+      }
+      return agg;
+    }
+
     if (rawTf === '5d' || rawTf === '5D') {
-      if (candles.length < 5) return candles;
+      if (candles.length < 2 || avgStep >= 350000) return candles; // Already 5d bars
       const agg = [];
       for (let i = 0; i < candles.length; i += 5) {
         const chunk = candles.slice(i, i + 5);
@@ -381,7 +401,7 @@
     }
 
     if (rawTf === '2w' || rawTf === '2W') {
-      if (candles.length < 2) return candles;
+      if (candles.length < 2 || avgStep >= 1000000) return candles; // Already 2w bars
       const agg = [];
       for (let i = 0; i < candles.length; i += 2) {
         const chunk = candles.slice(i, i + 2);
@@ -398,6 +418,7 @@
     }
 
     if (rawTf === '3M') {
+      if (candles.length < 2 || avgStep >= 6000000) return candles; // Already 3M bars
       const groups = new Map();
       candles.forEach(c => {
         const dt = new Date(c.time * 1000);
@@ -421,6 +442,7 @@
     }
 
     if (rawTf === '6M') {
+      if (candles.length < 2 || avgStep >= 13000000) return candles; // Already 6M bars
       const groups = new Map();
       candles.forEach(c => {
         const dt = new Date(c.time * 1000);
@@ -444,6 +466,7 @@
     }
 
     if (rawTf === '1y' || rawTf === '1Y') {
+      if (candles.length < 2 || avgStep >= 28000000) return candles; // Already 1Y bars
       const groups = new Map();
       candles.forEach(c => {
         const dt = new Date(c.time * 1000);
@@ -464,6 +487,8 @@
       });
       return agg;
     }
+
+    return candles;
 
     return candles;
   }
@@ -770,6 +795,7 @@
         const sym = (u.searchParams.get('symbol') || 'BTCUSDT').toUpperCase().trim();
         const interval = u.searchParams.get('interval') || '1h';
         const limit = parseInt(u.searchParams.get('limit') || '400');
+        const endTime = u.searchParams.get('endTime') || u.searchParams.get('end_time') || null;
 
         // Check custom dataset
         const datasetKey = `ocs.dataset.${sym}.${interval}`;
@@ -795,20 +821,23 @@
           // 1. Try Binance Direct
           try {
             const binanceTf = BINANCE_INTERVAL_MAP[interval] || '1h';
-            let bLimit = Math.max(10, Math.min(limit, 1000));
-            if (interval === '5d' || interval === '5D') {
-              bLimit = Math.min(bLimit * 5, 1000);
-            } else if (interval === '2w' || interval === '2W') {
-              bLimit = Math.min(bLimit * 2, 1000);
-            } else if (['3M', '6M', '1y', '1Y'].includes(interval)) {
-              bLimit = 1000;
-            }
-            const binanceUrl = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${binanceTf}&limit=${bLimit}`;
-            const resp = await _nativeFetch(binanceUrl);
-            if (resp.ok) {
-              const raw = await resp.json();
-              if (Array.isArray(raw) && raw.length > 0) {
-                candles = raw.map(k => ({
+            if ((interval === '5d' || interval === '5D') && !endTime) {
+              // Fetch up to 3 batches of 1000 daily candles from Binance (3000 daily = 600 5D candles, 8+ years)
+              let allRaw = [];
+              let curEnd = null;
+              for (let b = 0; b < 3; b++) {
+                let bUrl = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=1d&limit=1000`;
+                if (curEnd) bUrl += `&endTime=${curEnd}`;
+                const bResp = await _nativeFetch(bUrl);
+                if (!bResp.ok) break;
+                const bData = await bResp.json();
+                if (!Array.isArray(bData) || bData.length === 0) break;
+                allRaw = [...bData, ...allRaw];
+                if (bData.length < 1000) break;
+                curEnd = bData[0][0] - 1;
+              }
+              if (allRaw.length > 0) {
+                candles = allRaw.map(k => ({
                   time: Math.floor(k[0] / 1000),
                   open: parseFloat(k[1]),
                   high: parseFloat(k[2]),
@@ -817,6 +846,32 @@
                   volume: parseFloat(k[5])
                 }));
                 source = 'BINANCE';
+              }
+            } else {
+              let bLimit = Math.max(10, Math.min(limit, 1000));
+              if (['2w', '2W', '3M', '6M', '1y', '1Y'].includes(interval)) {
+                bLimit = 1000;
+              } else {
+                bLimit = 1000;
+              }
+              let binanceUrl = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${binanceTf}&limit=${bLimit}`;
+              if (endTime) {
+                binanceUrl += `&endTime=${encodeURIComponent(endTime)}`;
+              }
+              const resp = await _nativeFetch(binanceUrl);
+              if (resp.ok) {
+                const raw = await resp.json();
+                if (Array.isArray(raw) && raw.length > 0) {
+                  candles = raw.map(k => ({
+                    time: Math.floor(k[0] / 1000),
+                    open: parseFloat(k[1]),
+                    high: parseFloat(k[2]),
+                    low: parseFloat(k[3]),
+                    close: parseFloat(k[4]),
+                    volume: parseFloat(k[5])
+                  }));
+                  source = 'BINANCE';
+                }
               }
             }
           } catch (e) {
@@ -827,7 +882,11 @@
           if (!candles || candles.length === 0) {
             try {
               const yfSym = cryptoToYahooSymbol(sym);
-              const yahooUrl = new URL(`/api/yahoo?symbol=${encodeURIComponent(yfSym)}&interval=${encodeURIComponent(interval)}`, window.location.origin).toString();
+              let yahooUrl = new URL(`/api/yahoo?symbol=${encodeURIComponent(yfSym)}&interval=${encodeURIComponent(interval)}`, window.location.origin).toString();
+              if (endTime) {
+                const endSec = Math.floor(parseInt(endTime) / 1000);
+                yahooUrl += `&period2=${endSec}`;
+              }
               const yahooResp = await _nativeFetch(yahooUrl);
               if (yahooResp.ok) {
                 const yahooData = await yahooResp.json();
@@ -849,12 +908,15 @@
           }
 
           if (candles && candles.length > 0) {
-            candles = aggregateCandles(candles, interval);
+            if (source === 'BINANCE') {
+              candles = aggregateCandles(candles, interval);
+            }
+            const returnLimit = Math.max(limit, 1000);
             return makeJsonResponse({
               symbol: sym,
               interval: interval,
               source: source,
-              candles: candles.slice(-limit)
+              candles: candles.slice(-returnLimit)
             });
           }
 
@@ -862,7 +924,11 @@
         }
 
         // Stocks / Forex / Commodities via /api/yahoo serverless proxy
-        const yahooUrl = new URL(`/api/yahoo?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(interval)}`, window.location.origin).toString();
+        let yahooUrl = new URL(`/api/yahoo?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(interval)}`, window.location.origin).toString();
+        if (endTime) {
+          const endSec = Math.floor(parseInt(endTime) / 1000);
+          yahooUrl += `&period2=${endSec}`;
+        }
         const yahooResp = await _nativeFetch(yahooUrl);
         if (!yahooResp.ok) {
           throw new Error(`Yahoo proxy error: ${yahooResp.status}`);
@@ -876,12 +942,15 @@
           close: c[4],
           volume: c[5]
         }));
+        // api/yahoo already aggregates grouped intervals (4h, 3d, 5d, 2w, 3M, 6M, 1y).
+        // aggregateCandles will safely pass through via avgStep guard.
         candles = aggregateCandles(candles, interval);
+        const returnLimit = Math.max(limit, 1000);
         return makeJsonResponse({
           symbol: sym,
           interval: interval,
           source: 'YAHOO',
-          candles: candles.slice(-limit),
+          candles: candles.slice(-returnLimit),
           meta: yahooData.meta
         });
       }
@@ -1441,6 +1510,9 @@
     setupSidebar();
     setupModals();
     setupKeyboardShortcuts();
+    setupTypeOnChart();
+    setupMobileSwipeToDismiss();
+    ensureBinanceTickersLoaded();
 
     // Load initial data from local SQLite backend or localStorage in Static mode
     await loadWatchlist();
@@ -1549,6 +1621,49 @@
         }
       };
 
+      // Infinite scroll: fetch older historical candles
+      pane.onRequestMoreHistory = async (oldestTime) => {
+        if (pane.isLoadingHistory || pane.noMoreHistory) return;
+        pane.isLoadingHistory = true;
+        try {
+          const endTimeMs = (oldestTime * 1000) - 1;
+          const url = `/api/klines?symbol=${encodeURIComponent(pane.options.symbol)}&interval=${encodeURIComponent(pane.options.interval)}&limit=400&endTime=${endTimeMs}`;
+          const res = await apiFetch(url);
+          if (res && res.candles && res.candles.length > 0) {
+            pane.prependCandles(res.candles);
+          } else {
+            pane.noMoreHistory = true;
+          }
+        } catch (err) {
+          console.warn('Failed to load older historical klines:', err);
+          pane.noMoreHistory = true;
+        } finally {
+          pane.isLoadingHistory = false;
+        }
+      };
+
+      // Legend indicator settings modal
+      pane.onIndicatorSettings = (ind, targetPane) => {
+        openIndicatorSettingsDialog(ind, targetPane);
+      };
+
+      // Save indicators update
+      pane.onIndicatorsUpdated = (indicators) => {
+        if (state.paneConfigs[i]) {
+          state.paneConfigs[i].indicators = indicators;
+          saveWorkspacePanesState();
+        }
+      };
+
+      // Context menu action handler (Add Alert, Buy/Long, Sell/Short)
+      pane.onContextMenuAction = (action, price) => {
+        if (action === 'add_alert') {
+          openCreateAlertDialog(pane.options.symbol, price);
+        } else if (action === 'trade_long' || action === 'trade_short') {
+          openQuickOrderDialog(pane.options.symbol, action === 'trade_long' ? 'BUY' : 'SELL', price);
+        }
+      };
+
       // Reset left toolbar tool when drawing completed
       pane.onToolReset = () => {
         document.querySelectorAll('#drawing-toolbar .tool-btn').forEach(b => b.classList.remove('active'));
@@ -1595,11 +1710,7 @@
       const sourceBadge = document.getElementById('hdr-active-source');
       if (sourceBadge) sourceBadge.textContent = source;
 
-      document.querySelectorAll('#tf-selector .btn-tf').forEach(btn => {
-        const matches = btn.dataset.tf === activePane.options.interval ||
-          (btn.dataset.tf.toLowerCase() === (activePane.options.interval || '').toLowerCase() && !['1m', '1M'].includes(btn.dataset.tf));
-        btn.classList.toggle('active', matches);
-      });
+      renderTimeframeBar();
       document.getElementById('lbl-chart-type').textContent = activePane.options.chartType.toUpperCase();
       document.getElementById('order-symbol').value = activePane.options.symbol;
     }
@@ -1657,16 +1768,16 @@
     }
   }
 
-  async function loadPaneData(pane) {
+  async function loadPaneData(pane, resetView = false) {
     const symbol = pane.options.symbol;
     const interval = pane.options.interval;
 
     try {
       // 1. Fetch klines
-      const resp = await apiFetch(`/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=400`);
+      const resp = await apiFetch(`/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=1000`);
       const data = await resp.json();
       if (data.candles) {
-        pane.setCandles(data.candles);
+        pane.setCandles(data.candles, resetView);
       }
 
       // Update source badge and Live status badge accurately
@@ -1820,9 +1931,22 @@
                 }
               } else {
                 // Aggregated timeframe (5d, 2w, 3M, 6M, 1Y)
-                last.close = liveClose;
-                if (liveHigh > last.high) last.high = liveHigh;
-                if (liveLow < last.low) last.low = liveLow;
+                const kTime = Math.floor(k.t / 1000);
+                const step = (interval === '5d' || interval === '5D') ? 5 * 86400 : (interval === '2w' || interval === '2W' ? 14 * 86400 : 2592000);
+                if (kTime - last.time >= step) {
+                  candles.push({
+                    time: kTime,
+                    open: parseFloat(k.o),
+                    high: liveHigh,
+                    low: liveLow,
+                    close: liveClose,
+                    volume: liveVol
+                  });
+                } else {
+                  last.close = liveClose;
+                  if (liveHigh > last.high) last.high = liveHigh;
+                  if (liveLow < last.low) last.low = liveLow;
+                }
               }
               pane.render();
 
@@ -1866,25 +1990,9 @@
       renderSearchResults('');
     });
 
-    // Timeframe selector buttons
-    document.querySelectorAll('#tf-selector .btn-tf').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const tf = btn.dataset.tf;
-        if (state.syncTimeframe) {
-          state.panes.forEach(p => {
-            p.options.interval = tf;
-            loadPaneData(p);
-          });
-        } else {
-          const activePane = state.panes[state.activeSlotIndex];
-          if (activePane) {
-            activePane.options.interval = tf;
-            loadPaneData(activePane);
-          }
-        }
-        document.querySelectorAll('#tf-selector .btn-tf').forEach(b => b.classList.toggle('active', b.dataset.tf === tf));
-      });
-    });
+    // Pinned Timeframe Bar & TV Dropdown
+    renderTimeframeBar();
+    setupTimeframeDropdown();
 
     // Chart Type dropdown
     const btnChartType = document.getElementById('btn-chart-type');
@@ -2713,24 +2821,170 @@
     if (state.syncSymbol) {
       state.panes.forEach(p => {
         p.options.symbol = symbol;
-        loadPaneData(p);
+        loadPaneData(p, true);
       });
     } else {
       const activePane = state.panes[state.activeSlotIndex];
       if (activePane) {
         activePane.options.symbol = symbol;
-        loadPaneData(activePane);
+        loadPaneData(activePane, true);
       }
     }
     setActiveSlot(state.activeSlotIndex);
   }
 
+  // --- Timeframe System & Pinned Bar ---
+  const ALL_TIMEFRAMES = [
+    { group: 'Minutes', items: ['1m', '3m', '5m', '15m', '30m', '45m'] },
+    { group: 'Hours', items: ['1h', '2h', '3h', '4h', '6h', '12h'] },
+    { group: 'Days', items: ['1D', '3D', '5D'] },
+    { group: 'Weeks', items: ['1W', '2W'] },
+    { group: 'Months', items: ['1M', '3M', '6M', '1Y'] }
+  ];
+
+  function switchTimeframe(tf) {
+    if (state.syncTimeframe) {
+      state.panes.forEach(p => {
+        p.options.interval = tf;
+        loadPaneData(p, true);
+      });
+    } else {
+      const activePane = state.panes[state.activeSlotIndex];
+      if (activePane) {
+        activePane.options.interval = tf;
+        loadPaneData(activePane, true);
+      }
+    }
+    renderTimeframeBar();
+  }
+
+  function renderTimeframeBar() {
+    const tfGroup = document.getElementById('tf-selector');
+    if (!tfGroup) return;
+    tfGroup.innerHTML = '';
+    const activePane = state.panes[state.activeSlotIndex];
+    const currentTf = activePane ? activePane.options.interval : '1h';
+    const normCur = currentTf.toUpperCase();
+
+    const tfsToRender = [...state.pinnedTfs];
+    const hasCurrent = tfsToRender.some(t => t.toUpperCase() === normCur);
+    if (!hasCurrent) {
+      tfsToRender.push(currentTf);
+    }
+
+    tfsToRender.forEach(tf => {
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-tf';
+      if (tf.toUpperCase() === normCur) btn.classList.add('active');
+      btn.dataset.tf = tf;
+      btn.textContent = tf;
+      btn.addEventListener('click', () => {
+        switchTimeframe(tf);
+      });
+      tfGroup.appendChild(btn);
+    });
+
+    renderTimeframeDropdownMenu();
+  }
+
+  function renderTimeframeDropdownMenu() {
+    const menu = document.getElementById('menu-tf-dropdown');
+    if (!menu) return;
+    menu.innerHTML = '';
+    const activePane = state.panes[state.activeSlotIndex];
+    const currentTf = activePane ? activePane.options.interval : '1h';
+    const normCur = currentTf.toUpperCase();
+
+    ALL_TIMEFRAMES.forEach(grp => {
+      const hdr = document.createElement('div');
+      hdr.className = 'tf-group-header';
+      hdr.textContent = grp.group;
+      menu.appendChild(hdr);
+
+      grp.items.forEach(tf => {
+        const row = document.createElement('div');
+        row.className = 'tf-menu-row';
+        if (tf.toUpperCase() === normCur) row.classList.add('active');
+
+        const isPinned = state.pinnedTfs.some(p => p.toUpperCase() === tf.toUpperCase());
+        row.innerHTML = `
+          <span>${tf}</span>
+          <button class="btn-pin-tf ${isPinned ? 'pinned' : ''}" title="${isPinned ? 'Unpin' : 'Pin to bar'}">${isPinned ? '★' : '☆'}</button>
+        `;
+
+        row.addEventListener('click', (e) => {
+          if (e.target.closest('.btn-pin-tf')) return;
+          switchTimeframe(tf);
+          menu.classList.add('hidden');
+        });
+
+        row.querySelector('.btn-pin-tf').addEventListener('click', (e) => {
+          e.stopPropagation();
+          const pIndex = state.pinnedTfs.findIndex(p => p.toUpperCase() === tf.toUpperCase());
+          if (pIndex >= 0) {
+            state.pinnedTfs.splice(pIndex, 1);
+          } else {
+            state.pinnedTfs.push(tf);
+          }
+          localStorage.setItem('ocs.pinned_tfs', JSON.stringify(state.pinnedTfs));
+          renderTimeframeBar();
+        });
+
+        menu.appendChild(row);
+      });
+    });
+  }
+
+  function setupTimeframeDropdown() {
+    const btn = document.getElementById('btn-tf-dropdown');
+    const menu = document.getElementById('menu-tf-dropdown');
+    if (!btn || !menu) return;
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isHidden = menu.classList.contains('hidden');
+      document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.add('hidden'));
+      if (isHidden) {
+        menu.classList.remove('hidden');
+      }
+    });
+
+    window.addEventListener('click', () => {
+      if (menu) menu.classList.add('hidden');
+    });
+  }
+
+  // --- Binance Live Tickers & Symbol Search ---
+  async function ensureBinanceTickersLoaded() {
+    if (state.binanceTickers && state.binanceTickers.length > 0) return;
+    try {
+      const resp = await _nativeFetch('https://api.binance.com/api/v3/ticker/24hr');
+      if (resp.ok) {
+        const raw = await resp.json();
+        if (Array.isArray(raw)) {
+          state.binanceTickers = raw.map(t => ({
+            symbol: t.symbol,
+            displayName: t.symbol,
+            price: parseFloat(t.lastPrice || 0),
+            change24h: parseFloat(t.priceChangePercent || 0),
+            volume: parseFloat(t.quoteVolume || 0),
+            source: 'BINANCE',
+            category: 'CRYPTO'
+          }));
+        }
+      }
+    } catch (e) {
+      console.warn('Could not load live Binance tickers:', e);
+    }
+  }
+
   function renderSearchResults(query, catFilter = 'ALL') {
     const list = document.getElementById('search-results-list');
     list.innerHTML = '';
-    const q = query.toLowerCase();
+    const q = (query || '').toLowerCase().trim();
 
-    const matches = state.watchlist.filter(item => {
+    // 1. Matches from existing watchlist
+    let matches = state.watchlist.filter(item => {
       const matchCat = catFilter === 'ALL' || item.category === catFilter;
       const sym = (item.symbol || '').toLowerCase();
       const disp = (item.display_name || item.displayName || '').toLowerCase();
@@ -2738,28 +2992,319 @@
       return matchCat && matchQuery;
     });
 
+    // 2. Matches from live Binance tickers
+    if (catFilter === 'ALL' || catFilter === 'CRYPTO') {
+      if (!state.binanceTickers || state.binanceTickers.length === 0) {
+        ensureBinanceTickersLoaded().then(() => {
+          if (q) renderSearchResults(q, catFilter);
+        });
+      }
+
+      if (state.binanceTickers && state.binanceTickers.length > 0) {
+        const existingSyms = new Set(matches.map(m => m.symbol.toUpperCase()));
+        const bMatches = state.binanceTickers
+          .filter(t => !existingSyms.has(t.symbol) && (!q || t.symbol.toLowerCase().includes(q)))
+          .sort((a, b) => b.volume - a.volume)
+          .slice(0, 30);
+        matches = matches.concat(bMatches);
+      }
+    }
+
+    // 3. Fallback direct match if user typed a specific symbol not yet in results
+    if (q) {
+      const upperQ = q.toUpperCase();
+      if (!matches.some(m => m.symbol.toUpperCase() === upperQ)) {
+        matches.unshift({
+          symbol: upperQ,
+          displayName: 'Direct Lookup',
+          source: isCryptoSymbol(upperQ) ? 'BINANCE' : 'YAHOO',
+          category: isCryptoSymbol(upperQ) ? 'CRYPTO' : 'STOCKS',
+          price: null
+        });
+      }
+    }
+
     if (matches.length === 0) {
-      list.innerHTML = '<div style="padding: 1rem; text-align: center; color: #64748b;">No matching symbols found.</div>';
+      list.innerHTML = '<div style="padding: 1.5rem; text-align: center; color: #64748b;">No matching symbols found.</div>';
       return;
     }
 
     matches.forEach(item => {
+      const isPinnedInWatchlist = state.watchlist.some(w => w.symbol.toUpperCase() === item.symbol.toUpperCase());
       const div = document.createElement('div');
       div.className = 'sr-item';
+
+      const chg = item.change24h || item.change_24h;
+      const chgStr = chg !== null && chg !== undefined && !isNaN(chg) ? `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%` : '';
+      const chgCls = chg > 0 ? 'bull' : (chg < 0 ? 'bear' : '');
+
       div.innerHTML = `
-        <div>
-          <span style="font-weight: 700; color: #fff;">${escapeHtml(item.symbol)}</span>
-          <span style="font-size: 0.72rem; color: #94a3b8; margin-left: 0.5rem;">${escapeHtml(item.display_name || item.displayName || '')}</span>
+        <div style="display: flex; align-items: center; gap: 6px;">
+          <button class="sr-star-btn ${isPinnedInWatchlist ? 'pinned' : ''}" title="${isPinnedInWatchlist ? 'Remove from Watchlist' : 'Add to Watchlist'}">${isPinnedInWatchlist ? '★' : '☆'}</button>
+          <div>
+            <span style="font-weight: 700; color: #fff;">${escapeHtml(item.symbol)}</span>
+            <span style="font-size: 0.72rem; color: #94a3b8; margin-left: 0.5rem;">${escapeHtml(item.display_name || item.displayName || '')}</span>
+          </div>
         </div>
-        <div style="font-size: 0.72rem; background: rgba(59, 130, 246, 0.15); color: #3b82f6; padding: 2px 6px; border-radius: 4px;">
-          ${escapeHtml(item.source || '')}
+        <div style="display: flex; align-items: center; gap: 8px;">
+          ${item.price ? `<span style="font-family: var(--font-mono); font-size: 0.78rem; color: #e2e8f0;">$${formatWatchlistPrice(item.price)}</span>` : ''}
+          ${chgStr ? `<span class="wl-chg ${chgCls}" style="font-size: 0.72rem;">${chgStr}</span>` : ''}
+          <div style="font-size: 0.7rem; background: rgba(59, 130, 246, 0.15); color: #3b82f6; padding: 2px 6px; border-radius: 4px;">
+            ${escapeHtml(item.source || 'BINANCE')}
+          </div>
         </div>
       `;
+
+      // Click star to add/remove from watchlist
+      const starBtn = div.querySelector('.sr-star-btn');
+      starBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const curPinned = state.watchlist.some(w => w.symbol.toUpperCase() === item.symbol.toUpperCase());
+        if (curPinned) {
+          try {
+            await apiFetch(`/api/watchlist?symbol=${encodeURIComponent(item.symbol)}`, { method: 'DELETE' });
+            state.watchlist = state.watchlist.filter(w => w.symbol.toUpperCase() !== item.symbol.toUpperCase());
+            starBtn.classList.remove('pinned');
+            starBtn.textContent = '☆';
+            renderWatchlist();
+            showToast(`Removed ${item.symbol} from Watchlist`, 'info');
+          } catch (_) {}
+        } else {
+          try {
+            await apiFetch('/api/watchlist', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                symbol: item.symbol,
+                category: item.category || 'CRYPTO',
+                source: item.source || 'BINANCE',
+                display_name: item.displayName || item.symbol
+              })
+            });
+            state.watchlist.push({
+              symbol: item.symbol,
+              category: item.category || 'CRYPTO',
+              source: item.source || 'BINANCE',
+              display_name: item.displayName || item.symbol,
+              price: item.price || 0,
+              change_24h: item.change24h || 0
+            });
+            starBtn.classList.add('pinned');
+            starBtn.textContent = '★';
+            renderWatchlist();
+            showToast(`Added ${item.symbol} to Watchlist`, 'success');
+          } catch (_) {}
+        }
+      });
+
       div.addEventListener('click', () => {
         switchSymbol(item.symbol);
         document.getElementById('dialog-symbol-search').close();
       });
+
       list.appendChild(div);
+    });
+  }
+
+  // --- Type-on-Chart & Mobile Gesture Utilities ---
+  function setupTypeOnChart() {
+    window.addEventListener('keydown', (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
+      const openDialog = document.querySelector('dialog[open]');
+      if (openDialog && openDialog.id !== 'dialog-symbol-search') return;
+
+      if (e.key && e.key.length === 1 && /[a-zA-Z0-9]/.test(e.key)) {
+        const modal = document.getElementById('dialog-symbol-search');
+        const input = document.getElementById('input-search-symbol');
+        if (modal && input) {
+          if (!modal.open) {
+            modal.showModal();
+            input.value = e.key.toUpperCase();
+            renderSearchResults(input.value);
+            setTimeout(() => {
+              input.focus();
+              input.setSelectionRange(1, 1);
+            }, 20);
+            e.preventDefault();
+          }
+        }
+      }
+    });
+  }
+
+  function setupMobileSwipeToDismiss() {
+    // 1. Bottom Dock swipe down to minimize
+    const dockHeader = document.querySelector('.dock-header');
+    if (dockHeader) {
+      let touchStartY = 0;
+      dockHeader.addEventListener('touchstart', (e) => {
+        if (e.touches && e.touches[0]) touchStartY = e.touches[0].clientY;
+      }, { passive: true });
+      dockHeader.addEventListener('touchend', (e) => {
+        if (e.changedTouches && e.changedTouches[0]) {
+          const dy = e.changedTouches[0].clientY - touchStartY;
+          if (dy > 40) {
+            const minBtn = document.getElementById('btn-dock-minimize');
+            if (minBtn) minBtn.click();
+          }
+        }
+      }, { passive: true });
+    }
+
+    // 2. Right Sidebar swipe right to collapse
+    const sidebar = document.querySelector('.studio-sidebar');
+    if (sidebar) {
+      let touchStartX = 0;
+      sidebar.addEventListener('touchstart', (e) => {
+        if (e.touches && e.touches[0]) touchStartX = e.touches[0].clientX;
+      }, { passive: true });
+      sidebar.addEventListener('touchend', (e) => {
+        if (e.changedTouches && e.changedTouches[0]) {
+          const dx = e.changedTouches[0].clientX - touchStartX;
+          if (dx > 50 && window.innerWidth <= 768) {
+            sidebar.classList.add('collapsed');
+          }
+        }
+      }, { passive: true });
+    }
+  }
+
+  function openCreateAlertDialog(symbol, price) {
+    const dialog = document.getElementById('dialog-alert');
+    if (!dialog) return;
+    const symInput = document.getElementById('alert-symbol');
+    const priceInput = document.getElementById('alert-price');
+    if (symInput) symInput.value = symbol;
+    if (priceInput) priceInput.value = price ? Number(price).toFixed(2) : '';
+    dialog.showModal();
+  }
+
+  function openQuickOrderDialog(symbol, side, price) {
+    const symInput = document.getElementById('order-symbol');
+    const entryInput = document.getElementById('order-entry-price');
+    const sideBuy = document.querySelector('.btn-side-buy');
+    const sideSell = document.querySelector('.btn-side-sell');
+    if (symInput) symInput.value = symbol;
+    if (entryInput) entryInput.value = price ? Number(price).toFixed(2) : '';
+    if (side === 'BUY' && sideBuy) sideBuy.click();
+    else if (side === 'SELL' && sideSell) sideSell.click();
+    const paperTab = document.querySelector('.sidebar-tab[data-tab="paper"]');
+    if (paperTab) paperTab.click();
+    const sidebar = document.querySelector('.studio-sidebar');
+    if (sidebar && sidebar.classList.contains('collapsed')) {
+      sidebar.classList.remove('collapsed');
+    }
+  }
+
+  function openIndicatorSettingsDialog(ind, targetPane) {
+    let dialog = document.getElementById('dialog-ind-settings');
+    if (!dialog) {
+      dialog = document.createElement('dialog');
+      dialog.className = 'native-modal';
+      dialog.id = 'dialog-ind-settings';
+      document.body.appendChild(dialog);
+    }
+
+    const indName = (ind.name || ind.type || 'Indicator').toUpperCase();
+    dialog.innerHTML = `
+      <div class="modal-box" style="max-width: 420px;">
+        <div class="modal-header">
+          <h3>⚙️ ${escapeHtml(indName)} Settings</h3>
+          <button class="btn-close-dialog" id="btn-close-ind-settings">✕</button>
+        </div>
+        <div class="modal-body">
+          ${(ind.length !== undefined || ind.period !== undefined) ? `
+          <div class="field">
+            <label>Length / Period</label>
+            <input type="number" id="ind-set-length" class="form-input" min="1" max="500" value="${ind.length || ind.period || 14}">
+          </div>` : ''}
+          ${ind.source ? `
+          <div class="field">
+            <label>Source</label>
+            <select id="ind-set-source" class="form-select">
+              <option value="close" ${ind.source === 'close' ? 'selected' : ''}>Close</option>
+              <option value="open" ${ind.source === 'open' ? 'selected' : ''}>Open</option>
+              <option value="high" ${ind.source === 'high' ? 'selected' : ''}>High</option>
+              <option value="low" ${ind.source === 'low' ? 'selected' : ''}>Low</option>
+              <option value="hl2" ${ind.source === 'hl2' ? 'selected' : ''}>HL2 (High+Low)/2</option>
+              <option value="hlc3" ${ind.source === 'hlc3' ? 'selected' : ''}>HLC3 (Typical Price)</option>
+            </select>
+          </div>` : ''}
+          ${ind.fast !== undefined ? `
+          <div class="field">
+            <label>Fast Period</label>
+            <input type="number" id="ind-set-fast" class="form-input" min="1" max="100" value="${ind.fast || 12}">
+          </div>` : ''}
+          ${ind.slow !== undefined ? `
+          <div class="field">
+            <label>Slow Period</label>
+            <input type="number" id="ind-set-slow" class="form-input" min="1" max="200" value="${ind.slow || 26}">
+          </div>` : ''}
+          ${ind.signal !== undefined ? `
+          <div class="field">
+            <label>Signal Period</label>
+            <input type="number" id="ind-set-signal" class="form-input" min="1" max="100" value="${ind.signal || 9}">
+          </div>` : ''}
+          <div class="field">
+            <label>Color</label>
+            <input type="color" id="ind-set-color" class="form-input" style="height: 36px; padding: 2px 4px;" value="${ind.color || '#3b82f6'}">
+          </div>
+          <div class="field">
+            <label>Line Thickness</label>
+            <select id="ind-set-width" class="form-select">
+              <option value="1" ${(ind.lineWidth || ind.width) === 1 ? 'selected' : ''}>1px (Thin)</option>
+              <option value="2" ${(ind.lineWidth || ind.width || 2) === 2 ? 'selected' : ''}>2px (Normal)</option>
+              <option value="3" ${(ind.lineWidth || ind.width) === 3 ? 'selected' : ''}>3px (Bold)</option>
+              <option value="4" ${(ind.lineWidth || ind.width) === 4 ? 'selected' : ''}>4px (Extra Bold)</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-ind-settings">Cancel</button>
+          <button type="button" class="btn btn-primary" id="btn-save-ind-settings">Save</button>
+        </div>
+      </div>
+    `;
+
+    dialog.showModal();
+
+    const close = () => dialog.close();
+    dialog.querySelector('#btn-close-ind-settings').addEventListener('click', close);
+    dialog.querySelector('#btn-cancel-ind-settings').addEventListener('click', close);
+
+    dialog.querySelector('#btn-save-ind-settings').addEventListener('click', () => {
+      const lenInput = dialog.querySelector('#ind-set-length');
+      if (lenInput) {
+        const val = parseInt(lenInput.value);
+        if (ind.length !== undefined) ind.length = val;
+        if (ind.period !== undefined) ind.period = val;
+      }
+      const srcSelect = dialog.querySelector('#ind-set-source');
+      if (srcSelect) ind.source = srcSelect.value;
+      const fastInput = dialog.querySelector('#ind-set-fast');
+      if (fastInput) ind.fast = parseInt(fastInput.value);
+      const slowInput = dialog.querySelector('#ind-set-slow');
+      if (slowInput) ind.slow = parseInt(slowInput.value);
+      const sigInput = dialog.querySelector('#ind-set-signal');
+      if (sigInput) ind.signal = parseInt(sigInput.value);
+      const colInput = dialog.querySelector('#ind-set-color');
+      if (colInput) ind.color = colInput.value;
+      const widthSelect = dialog.querySelector('#ind-set-width');
+      if (widthSelect) {
+        const w = parseInt(widthSelect.value);
+        ind.lineWidth = w;
+        ind.width = w;
+      }
+
+      close();
+      targetPane._indCache = { key: '', closes: null, overlays: new Map(), subpanes: new Map(), vpvr: null, vpvrKey: '' };
+      targetPane.render();
+      if (targetPane.onIndicatorsUpdated) {
+        targetPane.onIndicatorsUpdated(targetPane.indicators);
+      }
+      showToast(`${indName} settings updated`, 'success');
     });
   }
 

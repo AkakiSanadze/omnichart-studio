@@ -67,14 +67,29 @@ YAHOO_INTERVAL_MAP = {
 }
 
 
+def _get_ssl_context():
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        pass
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
 def aggregate_yahoo_candles(candles: list, interval: str) -> list:
     if not candles:
         return candles
 
     raw_int = interval.strip()
+    avg_step = (candles[-1][0] - candles[0][0]) / (len(candles) - 1) if len(candles) > 1 else 0
 
     # 4h aggregation from 1h bars respecting daily session boundaries
     if raw_int.lower() == "4h" and len(candles) > 1:
+        if avg_step >= 13000:  # Already 4h bars
+            return candles
         groups = {}
         for c in candles:
             dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
@@ -98,6 +113,8 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
 
     # 3d aggregation from 1d bars
     if raw_int in ("3d", "3D") and len(candles) >= 3:
+        if avg_step >= 200000:  # Already 3d bars
+            return candles
         agg = []
         for idx in range(0, len(candles), 3):
             chunk = candles[idx:idx + 3]
@@ -113,6 +130,8 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
 
     # 5d aggregation from 1d bars
     if raw_int in ("5d", "5D") and len(candles) >= 5:
+        if avg_step >= 350000:  # Already 5d bars
+            return candles
         agg = []
         for idx in range(0, len(candles), 5):
             chunk = candles[idx:idx + 5]
@@ -128,6 +147,8 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
 
     # 2w aggregation from 1wk bars
     if raw_int in ("2w", "2W") and len(candles) >= 2:
+        if avg_step >= 1000000:  # Already 2w bars
+            return candles
         agg = []
         for idx in range(0, len(candles), 2):
             chunk = candles[idx:idx + 2]
@@ -143,6 +164,8 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
 
     # 3M aggregation from 1mo bars
     if raw_int == "3M":
+        if avg_step >= 6000000:
+            return candles
         groups = {}
         for c in candles:
             dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
@@ -165,6 +188,8 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
 
     # 6M aggregation from 1mo bars
     if raw_int == "6M":
+        if avg_step >= 13000000:
+            return candles
         groups = {}
         for c in candles:
             dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
@@ -187,6 +212,8 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
 
     # 1Y aggregation from 1mo bars
     if raw_int in ("1y", "1Y"):
+        if avg_step >= 28000000:
+            return candles
         groups = {}
         for c in candles:
             dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
@@ -229,7 +256,7 @@ def _fetch_yahoo_chart(symbol: str, interval: str = "1d", range_param: str = Non
     for u in urls:
         try:
             req = urllib.request.Request(u, headers=HEADERS)
-            with urllib.request.urlopen(req, timeout=6.0) as resp:
+            with urllib.request.urlopen(req, timeout=6.0, context=_get_ssl_context()) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 _CACHE[cache_key] = {"ts": time.time(), "data": data}
                 return data

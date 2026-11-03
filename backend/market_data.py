@@ -33,9 +33,21 @@ _CACHE_TTL = {
 }
 
 
+def _get_ssl_context():
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        pass
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
 def _http_get_json(url: str, timeout: float = 6.0):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=_get_ssl_context()) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -107,9 +119,12 @@ def aggregate_candles(candles: list, interval: str) -> list:
         return candles
 
     tf = interval.strip()
+    avg_step = (candles[-1]["time"] - candles[0]["time"]) / (len(candles) - 1) if len(candles) > 1 else 0
 
     # 4h from 1h bars respecting daily session boundaries
     if tf == "4h" and len(candles) > 1:
+        if avg_step >= 13000:  # Already 4h bars
+            return candles
         groups = {}
         for c in candles:
             dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
@@ -133,6 +148,8 @@ def aggregate_candles(candles: list, interval: str) -> list:
 
     # 3d from 1d bars (when daily bars were fetched)
     if tf in ("3d", "3D") and len(candles) >= 3:
+        if avg_step >= 200000:  # Already 3d bars
+            return candles
         if len(candles) > 1 and (candles[1]["time"] - candles[0]["time"]) < 170000:
             agg = []
             for idx in range(0, len(candles), 3):
@@ -149,6 +166,8 @@ def aggregate_candles(candles: list, interval: str) -> list:
 
     # 5d from 1d bars
     if tf in ("5d", "5D") and len(candles) >= 5:
+        if avg_step >= 350000:  # Already 5d bars
+            return candles
         agg = []
         for idx in range(0, len(candles), 5):
             chunk = candles[idx:idx + 5]
@@ -164,6 +183,8 @@ def aggregate_candles(candles: list, interval: str) -> list:
 
     # 2w from 1w bars
     if tf in ("2w", "2W") and len(candles) >= 2:
+        if avg_step >= 1000000:  # Already 2w bars
+            return candles
         agg = []
         for idx in range(0, len(candles), 2):
             chunk = candles[idx:idx + 2]
@@ -179,6 +200,8 @@ def aggregate_candles(candles: list, interval: str) -> list:
 
     # 3M (quarterly) from 1M bars
     if tf == "3M":
+        if avg_step >= 6000000:
+            return candles
         groups = {}
         for c in candles:
             dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
@@ -201,6 +224,8 @@ def aggregate_candles(candles: list, interval: str) -> list:
 
     # 6M (semi-annual) from 1M bars
     if tf == "6M":
+        if avg_step >= 13000000:
+            return candles
         groups = {}
         for c in candles:
             dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
@@ -223,6 +248,8 @@ def aggregate_candles(candles: list, interval: str) -> list:
 
     # 1Y (yearly) from 1M bars
     if tf in ("1y", "1Y"):
+        if avg_step >= 28000000:
+            return candles
         groups = {}
         for c in candles:
             dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
@@ -249,20 +276,38 @@ def fetch_binance_klines(symbol: str, interval: str = "1h", limit: int = 500, en
     sym = symbol.upper().strip()
     tf = BINANCE_INTERVALS.get(interval, "1h")
     lim = max(10, min(int(limit), 1000))
-    if interval in ("5d", "5D"):
-        req_lim = min(lim * 5, 1000)
-    elif interval in ("2w", "2W"):
-        req_lim = min(lim * 2, 1000)
-    elif interval in ("3M", "6M", "1y", "1Y"):
-        req_lim = 1000
-    else:
-        req_lim = lim
 
-    url = f"https://api.binance.com/api/v3/klines?symbol={urllib.parse.quote(sym)}&interval={tf}&limit={req_lim}"
-    if end_time:
-        millis = int(end_time) * 1000 if int(end_time) < 1e11 else int(end_time)
-        url += f"&endTime={millis}"
-    raw = _http_get_json(url, timeout=6.0)
+    if interval in ("5d", "5D") and not end_time:
+        # Multi-batch up to 3000 daily candles from Binance to provide ~600 5D candles (8+ years)
+        raw = []
+        cur_end = None
+        for _ in range(3):
+            u = f"https://api.binance.com/api/v3/klines?symbol={urllib.parse.quote(sym)}&interval=1d&limit=1000"
+            if cur_end:
+                u += f"&endTime={cur_end}"
+            batch = _http_get_json(u, timeout=6.0)
+            if not batch or not isinstance(batch, list):
+                break
+            raw = batch + raw
+            if len(batch) < 1000:
+                break
+            cur_end = int(batch[0][0]) - 1
+    else:
+        if interval in ("5d", "5D"):
+            req_lim = min(lim * 5, 1000)
+        elif interval in ("2w", "2W"):
+            req_lim = min(lim * 2, 1000)
+        elif interval in ("3M", "6M", "1y", "1Y"):
+            req_lim = 1000
+        else:
+            req_lim = lim
+
+        url = f"https://api.binance.com/api/v3/klines?symbol={urllib.parse.quote(sym)}&interval={tf}&limit={req_lim}"
+        if end_time:
+            millis = int(end_time) * 1000 if int(end_time) < 1e11 else int(end_time)
+            url += f"&endTime={millis}"
+        raw = _http_get_json(url, timeout=6.0)
+
     candles = []
     for k in raw:
         candles.append({
