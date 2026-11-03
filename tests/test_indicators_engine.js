@@ -158,4 +158,68 @@ console.log('Testing OmniChart Indicators Engine...');
   console.log('✔ HTML escaping XSS protection test passed');
 }
 
-console.log('\nAll 6 Indicator, Math & Security test suites passed successfully! 🎉');
+// 7. Test RSI Zero Loss & Zero Gain Edge Cases
+{
+  // Strictly increasing series: 1, 2, 3, 4, 5, ...
+  const upSeries = [];
+  for (let i = 1; i <= 25; i++) upSeries.push(i * 10);
+  const upRsi = IndicatorsEngine.rsi(upSeries, 14);
+  assert.strictEqual(upRsi[14], 100, `RSI for monotonic up series at period must be 100, got ${upRsi[14]}`);
+  assert.strictEqual(upRsi[24], 100, `RSI for monotonic up series at end must be 100, got ${upRsi[24]}`);
+
+  // Strictly decreasing series
+  const downSeries = [];
+  for (let i = 25; i >= 1; i--) downSeries.push(i * 10);
+  const downRsi = IndicatorsEngine.rsi(downSeries, 14);
+  assert.strictEqual(downRsi[14], 0, `RSI for monotonic down series must be 0, got ${downRsi[14]}`);
+  console.log('✔ RSI zero-loss and zero-gain edge cases passed (100.0 / 0.0)');
+}
+
+// 8. Test Backtester Continuous Mark-to-Market Drawdown Tracking
+{
+  // Create scenario where trade enters at $100, price drops to $50 during the trade (50% drawdown),
+  // but recovers back to $100 and exits at breakeven.
+  // Realized PnL is ~0, but maxDrawdown must capture the ~$500 adverse excursion!
+  const candles = [];
+  const startTs = 1700000000;
+  // Bar 0: initial
+  candles.push({ time: startTs, open: 100, high: 100, low: 100, close: 100, volume: 100 });
+  // Bar 1: buy signal at close
+  candles.push({ time: startTs + 3600, open: 100, high: 100, low: 100, close: 100, volume: 100 });
+  // Bar 2: order executes at open ($100), position opened with $1000 size (10 units)
+  candles.push({ time: startTs + 7200, open: 100, high: 100, low: 100, close: 100, volume: 100 });
+  // Bar 3: huge intra-trade drop to $50
+  candles.push({ time: startTs + 10800, open: 100, high: 100, low: 50, close: 50, volume: 100 });
+  // Bar 4: still at $50
+  candles.push({ time: startTs + 14400, open: 50, high: 55, low: 48, close: 50, volume: 100 });
+  // Bar 5: bounce back to $100, exit signal at close
+  candles.push({ time: startTs + 18000, open: 80, high: 100, low: 80, close: 100, volume: 100 });
+  // Bar 6: exits at open ($100)
+  candles.push({ time: startTs + 21600, open: 100, high: 100, low: 100, close: 100, volume: 100 });
+
+  const scriptCode = `
+    const buys = new Array(close.length).fill(false);
+    const sells = new Array(close.length).fill(false);
+    buys[1] = true;
+    sells[5] = true;
+    plotShape(buys, { location: 'belowbar', text: 'BUY' });
+    plotShape(sells, { location: 'abovebar', text: 'SELL' });
+  `;
+
+  const bt = IndicatorsEngine.runStrategyBacktest(scriptCode, candles, {
+    initialCapital: 10000,
+    tradeSizeUsd: 1000,
+    feeRate: 0.0,
+    slippagePct: 0.0
+  });
+
+  assert(bt.success, 'Backtest should succeed');
+  assert.strictEqual(bt.trades.length, 1, 'Should have 1 trade');
+  // At $50 close on 10 units, floating loss was ($100 - $50) * 10 = $500
+  // Mark-to-market drawdown must be approximately $500, NOT $0!
+  assert(bt.maxDrawdown >= 490, `Max drawdown must reflect intra-trade floating loss ($500), got ${bt.maxDrawdown}`);
+  assert(bt.maxDrawdownPct >= 4.9, `Max drawdown pct must reflect ~5%, got ${bt.maxDrawdownPct}%`);
+  console.log(`✔ Backtester intra-trade mark-to-market drawdown tracking passed: DD = $${bt.maxDrawdown} (${bt.maxDrawdownPct}%)`);
+}
+
+console.log('\nAll 8 Indicator, Math & Security test suites passed successfully! 🎉');

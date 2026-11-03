@@ -5,6 +5,7 @@ Custom Scripts, Paper Trades, Price Alerts, Watchlists, and Custom Datasets.
 """
 
 import json
+import math
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -596,29 +597,93 @@ def open_paper_trade(payload: dict, db_path: str = None) -> dict:
     conn = get_db_connection(db_path)
     try:
         now = utc_now_iso()
-        symbol = (payload.get("symbol") or "BTCUSDT").upper()
-        raw_side = (payload.get("side") or "LONG").upper()
+        symbol = (payload.get("symbol") or "BTCUSDT").upper().strip()
+        raw_side = str(payload.get("side") or "LONG").upper().strip()
         if raw_side in ("BUY", "LONG"):
             side = "LONG"
-        else:
+        elif raw_side in ("SELL", "SHORT"):
             side = "SHORT"
+        else:
+            raise ValueError(f"Invalid side: '{raw_side}'. Must be LONG or SHORT")
             
-        order_type = (payload.get("orderType") or payload.get("order_type") or "MARKET").upper()
-        entry_price = float(payload.get("entryPrice") or payload.get("entry_price") or 0.0)
-        if entry_price <= 0:
-            raise ValueError("entryPrice must be > 0")
-        size_usd = float(payload.get("sizeUsd") or payload.get("size_usd") or 0.0)
-        qty = float(payload.get("qty") or (size_usd / entry_price if size_usd > 0 else 1.0))
-        if size_usd <= 0 and qty > 0:
+        order_type = str(payload.get("orderType") or payload.get("order_type") or "MARKET").upper().strip()
+        if order_type not in ("MARKET", "LIMIT", "STOP", "STOP_LIMIT"):
+            order_type = "MARKET"
+
+        try:
+            entry_price = float(payload.get("entryPrice") or payload.get("entry_price") or 0.0)
+        except (ValueError, TypeError):
+            raise ValueError("entryPrice must be a valid number > 0")
+
+        if not math.isfinite(entry_price) or entry_price <= 0:
+            raise ValueError("entryPrice must be a finite positive number > 0")
+
+        raw_size_usd = payload.get("sizeUsd") if "sizeUsd" in payload else payload.get("size_usd")
+        raw_qty = payload.get("qty")
+        
+        size_usd = 0.0
+        if raw_size_usd is not None:
+            try:
+                size_usd = float(raw_size_usd)
+            except (ValueError, TypeError):
+                raise ValueError("sizeUsd must be a valid number")
+            if not math.isfinite(size_usd) or size_usd <= 0:
+                raise ValueError("sizeUsd must be a finite positive number > 0")
+
+        qty = 0.0
+        if raw_qty is not None:
+            try:
+                qty = float(raw_qty)
+            except (ValueError, TypeError):
+                raise ValueError("qty must be a valid number")
+            if not math.isfinite(qty) or qty <= 0:
+                raise ValueError("qty must be a finite positive number > 0")
+        
+        if qty <= 0:
+            qty = (size_usd / entry_price) if size_usd > 0 else 1.0
+        if size_usd <= 0:
             size_usd = qty * entry_price
+
         raw_sl = payload.get("slPrice") if "slPrice" in payload else payload.get("sl_price")
         raw_tp = payload.get("tpPrice") if "tpPrice" in payload else payload.get("tp_price")
-        sl_price = float(raw_sl) if raw_sl not in (None, "", 0, "0") else None
-        tp_price = float(raw_tp) if raw_tp not in (None, "", 0, "0") else None
-        notes = payload.get("notes") or ""
+        
+        sl_price = None
+        if raw_sl not in (None, "", 0, "0"):
+            try:
+                sl_price = float(raw_sl)
+            except (ValueError, TypeError):
+                raise ValueError("slPrice must be a valid number")
+            if not math.isfinite(sl_price) or sl_price <= 0:
+                raise ValueError("slPrice must be a positive finite number")
+
+        tp_price = None
+        if raw_tp not in (None, "", 0, "0"):
+            try:
+                tp_price = float(raw_tp)
+            except (ValueError, TypeError):
+                raise ValueError("tpPrice must be a valid number")
+            if not math.isfinite(tp_price) or tp_price <= 0:
+                raise ValueError("tpPrice must be a positive finite number")
+
+        # Validate initial SL / TP relative to entry price
+        if sl_price is not None:
+            if side == "LONG" and sl_price > entry_price:
+                raise ValueError(f"Initial slPrice ({sl_price}) cannot be greater than entryPrice ({entry_price}) for LONG")
+            if side == "SHORT" and sl_price < entry_price:
+                raise ValueError(f"Initial slPrice ({sl_price}) cannot be less than entryPrice ({entry_price}) for SHORT")
+
+        if tp_price is not None:
+            if side == "LONG" and tp_price < entry_price:
+                raise ValueError(f"Initial tpPrice ({tp_price}) cannot be less than entryPrice ({entry_price}) for LONG")
+            if side == "SHORT" and tp_price > entry_price:
+                raise ValueError(f"Initial tpPrice ({tp_price}) cannot be greater than entryPrice ({entry_price}) for SHORT")
+
+        notes = str(payload.get("notes") or "")
 
         # Limit orders start as PENDING unless status explicitly provided
         status = payload.get("status") or ("PENDING" if order_type == "LIMIT" else "OPEN")
+        if status not in ("OPEN", "PENDING", "CLOSED", "CANCELLED"):
+            status = "OPEN"
 
         cur = conn.execute(
             """
@@ -692,10 +757,32 @@ def update_paper_trade_levels(trade_id: int, entry_price: float = None, sl_price
         row = conn.execute("SELECT * FROM paper_trades WHERE id = ?", (int(trade_id),)).fetchone()
         if not row:
             return False
-        new_entry = float(entry_price) if entry_price is not None else row["entry_price"]
+
+        if entry_price is not None:
+            new_entry = float(entry_price)
+            if not math.isfinite(new_entry) or new_entry <= 0:
+                raise ValueError("entryPrice must be a finite positive number > 0")
+        else:
+            new_entry = float(row["entry_price"])
+
         new_qty = row["size_usd"] / new_entry if new_entry > 0 else row["qty"]
-        new_sl = float(sl_price) if sl_price is not None else row["sl_price"]
-        new_tp = float(tp_price) if tp_price is not None else row["tp_price"]
+
+        if sl_price is not None:
+            new_sl = float(sl_price) if sl_price not in (None, "", 0, "0") else None
+            if new_sl is not None and (not math.isfinite(new_sl) or new_sl <= 0):
+                raise ValueError("slPrice must be a finite positive number")
+        else:
+            new_sl = row["sl_price"]
+
+        if tp_price is not None:
+            new_tp = float(tp_price) if tp_price not in (None, "", 0, "0") else None
+            if new_tp is not None and (not math.isfinite(new_tp) or new_tp <= 0):
+                raise ValueError("tpPrice must be a finite positive number")
+        else:
+            new_tp = row["tp_price"]
+
+        side = row["side"]
+
         conn.execute(
             """
             UPDATE paper_trades
@@ -724,10 +811,17 @@ def close_paper_trade(trade_id: int, exit_price: float, reason: str = "Manual Cl
                 "status": row["status"],
                 "already_closed": True
             }
+
+        try:
+            exit_p = float(exit_price)
+        except (ValueError, TypeError):
+            raise ValueError("exitPrice must be a valid number")
+        if not math.isfinite(exit_p) or exit_p <= 0:
+            raise ValueError("exitPrice must be a finite positive number > 0")
+
         entry = float(row["entry_price"])
         qty = float(row["qty"])
         side = row["side"]
-        exit_p = float(exit_price)
         if side in ("LONG", "BUY"):
             pnl = (exit_p - entry) * qty
         else:

@@ -239,8 +239,14 @@ const IndicatorsEngine = (function () {
         if (i === period) {
           const avgG = gains / period;
           const avgL = losses / period;
-          const rs = avgL === 0 ? 100 : avgG / avgL;
-          res[i] = 100 - (100 / (1 + rs));
+          if (avgL === 0) {
+            res[i] = avgG === 0 ? 50 : 100;
+          } else if (avgG === 0) {
+            res[i] = 0;
+          } else {
+            const rs = avgG / avgL;
+            res[i] = 100 - (100 / (1 + rs));
+          }
         }
       } else {
         const prevRes = res[i - 1];
@@ -248,8 +254,14 @@ const IndicatorsEngine = (function () {
         // Smoothed Wilder's method
         gains = (gains * (period - 1) + g) / period;
         losses = (losses * (period - 1) + l) / period;
-        const rs = losses === 0 ? 100 : gains / losses;
-        res[i] = 100 - (100 / (1 + rs));
+        if (losses === 0) {
+          res[i] = gains === 0 ? 50 : 100;
+        } else if (gains === 0) {
+          res[i] = 0;
+        } else {
+          const rs = gains / losses;
+          res[i] = 100 - (100 / (1 + rs));
+        }
       }
     }
     return res;
@@ -1096,8 +1108,8 @@ const IndicatorsEngine = (function () {
 
       // 2. If at the very last bar and a position is still open, force close at last bar's close
       if (i === candles.length - 1 && currentPosition) {
-        const exitPrice = c.close;
         const isLong = currentPosition.side === 'LONG';
+        const exitPrice = isLong ? c.close * (1 - slippagePct) : c.close * (1 + slippagePct);
         const tradeVal = exitPrice * currentPosition.qty;
         const exitFee = tradeVal * feeRate;
         const grossPnl = isLong
@@ -1107,11 +1119,6 @@ const IndicatorsEngine = (function () {
         const pnlPct = ((exitPrice - currentPosition.entryPrice) / currentPosition.entryPrice) * (isLong ? 100 : -100);
 
         equity += netPnl;
-        if (equity > peakEquity) peakEquity = equity;
-        const dd = peakEquity - equity;
-        const ddPct = peakEquity > 0 ? (dd / peakEquity) * 100 : 0;
-        if (dd > maxDrawdown) maxDrawdown = dd;
-        if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
 
         trades.push({
           id: trades.length + 1,
@@ -1146,7 +1153,7 @@ const IndicatorsEngine = (function () {
         }
       }
 
-      // 4. Calculate mark-to-market floating equity at bar close
+      // 4. Calculate mark-to-market floating equity at bar close & track continuous drawdown
       let floatingPnl = 0;
       if (currentPosition) {
         const isLong = currentPosition.side === 'LONG';
@@ -1157,7 +1164,14 @@ const IndicatorsEngine = (function () {
           : (currentPosition.entryPrice - curExitPrice) * currentPosition.qty;
         floatingPnl = grossFloating - currentPosition.entryFee - exitFee;
       }
-      equityCurve.push({ time: c.time, equity: Math.round((equity + floatingPnl) * 100) / 100 });
+      const curMtmEquity = equity + floatingPnl;
+      if (curMtmEquity > peakEquity) peakEquity = curMtmEquity;
+      const dd = peakEquity - curMtmEquity;
+      const ddPct = peakEquity > 0 ? (dd / peakEquity) * 100 : 0;
+      if (dd > maxDrawdown) maxDrawdown = dd;
+      if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
+
+      equityCurve.push({ time: c.time, equity: Math.round(curMtmEquity * 100) / 100 });
     }
 
     const winningTrades = trades.filter(t => t.pnl > 0);

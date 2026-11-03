@@ -2823,7 +2823,7 @@ class ChartPane {
         const indRow = actionBtn.closest('.legend-ind-row');
         const indId = indRow?.getAttribute('data-id');
         const action = actionBtn.getAttribute('data-action');
-        const ind = this.indicators.find(i => (i.id || i.name) === indId);
+        const ind = this.indicators.find(i => String(i.id || i.name || i.type) === indId);
         if (!ind) return;
 
         if (action === 'toggle-visibility') {
@@ -2835,7 +2835,7 @@ class ChartPane {
             this.onIndicatorSettings(ind, this);
           }
         } else if (action === 'remove') {
-          this.indicators = this.indicators.filter(i => (i.id || i.name) !== indId);
+          this.indicators = this.indicators.filter(i => String(i.id || i.name || i.type) !== indId);
           this.render();
           if (this.onIndicatorsUpdated) this.onIndicatorsUpdated(this.indicators);
         }
@@ -2871,12 +2871,15 @@ class ChartPane {
     if (!this.legendCollapsed && this.indicators && this.indicators.length > 0) {
       html += `<div class="legend-indicators-list">`;
       for (const ind of this.indicators) {
-        if (!ind.enabled) continue;
+        if (!ind || !ind.enabled) continue;
         const isHidden = !!ind.hidden;
-        const color = ind.color || '#3b82f6';
-        const label = `${ind.name.toUpperCase()} (${ind.length || ind.period || ind.fast || ''})`;
+        const params = ind.params || {};
+        const color = ind.color || params.color || '#3b82f6';
+        const indName = String(ind.name || ind.title || ind.type || ind.id || 'Indicator').toUpperCase();
+        const paramLen = params.length || params.period || params.fast || ind.length || ind.period || ind.fast || '';
+        const label = paramLen ? `${indName} (${paramLen})` : indName;
         html += `
-          <div class="legend-ind-row ${isHidden ? 'ind-hidden' : ''}" data-id="${this._escapeHtml(ind.id || ind.name)}">
+          <div class="legend-ind-row ${isHidden ? 'ind-hidden' : ''}" data-id="${this._escapeHtml(String(ind.id || ind.name || ind.type))}">
             <span class="legend-ind-dot" style="background:${color}"></span>
             <span class="legend-ind-name">${this._escapeHtml(label)}</span>
             <span class="legend-ind-actions">

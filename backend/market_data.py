@@ -92,15 +92,15 @@ BYBIT_INTERVALS = {
 
 YAHOO_INTERVAL_MAP = {
     "1m": ("1m", "5d"),
-    "3m": ("5m", "1mo"),
+    "3m": ("1m", "5d"),
     "5m": ("5m", "1mo"),
     "15m": ("15m", "1mo"),
     "30m": ("30m", "1mo"),
     "1h": ("60m", "6mo"),
     "2h": ("60m", "6mo"),
     "4h": ("60m", "1y"),
-    "6h": ("1d", "2y"),
-    "12h": ("1d", "2y"),
+    "6h": ("60m", "2y"),
+    "12h": ("60m", "2y"),
     "1d": ("1d", "2y"),
     "3d": ("1d", "5y"),
     "5d": ("1d", "5y"),
@@ -121,8 +121,58 @@ def aggregate_candles(candles: list, interval: str) -> list:
     tf = interval.strip()
     avg_step = (candles[-1]["time"] - candles[0]["time"]) / (len(candles) - 1) if len(candles) > 1 else 0
 
+    # 3m from 1m bars
+    if tf == "3m" and len(candles) > 1:
+        if avg_step >= 160:  # Already 3m bars
+            return candles
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
+            date_hour = dt.strftime("%Y-%m-%d_%H")
+            slot = dt.minute // 3
+            key = f"{date_hour}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append({
+                "time": chunk[0]["time"],
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+            })
+        return agg
+
+    # 2h from 1h bars
+    if tf.lower() == "2h" and len(candles) > 1:
+        if avg_step >= 6500:  # Already 2h bars
+            return candles
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
+            date_key = dt.strftime("%Y-%m-%d")
+            slot = dt.hour // 2
+            key = f"{date_key}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append({
+                "time": chunk[0]["time"],
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+            })
+        return agg
+
     # 4h from 1h bars respecting daily session boundaries
-    if tf == "4h" and len(candles) > 1:
+    if tf.lower() == "4h" and len(candles) > 1:
         if avg_step >= 13000:  # Already 4h bars
             return candles
         groups = {}
@@ -130,6 +180,56 @@ def aggregate_candles(candles: list, interval: str) -> list:
             dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
             date_key = dt.strftime("%Y-%m-%d")
             slot = dt.hour // 4
+            key = f"{date_key}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append({
+                "time": chunk[0]["time"],
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+            })
+        return agg
+
+    # 6h from 1h bars
+    if tf.lower() == "6h" and len(candles) > 1:
+        if avg_step >= 20000:  # Already 6h bars
+            return candles
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
+            date_key = dt.strftime("%Y-%m-%d")
+            slot = dt.hour // 6
+            key = f"{date_key}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append({
+                "time": chunk[0]["time"],
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+            })
+        return agg
+
+    # 12h from 1h bars
+    if tf.lower() == "12h" and len(candles) > 1:
+        if avg_step >= 40000:  # Already 12h bars
+            return candles
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
+            date_key = dt.strftime("%Y-%m-%d")
+            slot = dt.hour // 12
             key = f"{date_key}_{slot}"
             if key not in groups:
                 groups[key] = []
@@ -753,11 +853,33 @@ def parse_imported_candles(raw_text: str, fmt: str = "auto") -> list:
                         "volume": float(line[5]) if len(line) > 5 else 0.0
                     })
 
-    rows = [r for r in rows if r["time"] > 0]
-    rows.sort(key=lambda x: x["time"])
-    if not rows:
+    # Filter, sanitize, deduplicate, and enforce OHLC invariants
+    cleaned = []
+    seen_times = set()
+    for r in rows:
+        t = r["time"]
+        if t <= 0 or t in seen_times:
+            continue
+        o, h, l, c, v = r["open"], r["high"], r["low"], r["close"], r["volume"]
+        if not (math.isfinite(o) and math.isfinite(h) and math.isfinite(l) and math.isfinite(c)):
+            continue
+        real_h = max(h, o, c)
+        real_l = min(l, o, c)
+        real_v = max(0.0, v) if math.isfinite(v) else 0.0
+        seen_times.add(t)
+        cleaned.append({
+            "time": t,
+            "open": o,
+            "high": real_h,
+            "low": real_l,
+            "close": c,
+            "volume": round(real_v, 4)
+        })
+
+    cleaned.sort(key=lambda x: x["time"])
+    if not cleaned:
         raise ValueError("No valid OHLCV rows found in dataset")
-    return rows
+    return cleaned
 
 
 def _parse_timestamp(val) -> int:

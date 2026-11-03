@@ -594,8 +594,29 @@
         });
       }
     }
-    candles.sort((a, b) => a.time - b.time);
-    return candles;
+    // Filter and sanitize candles: finite numbers, OHLC invariants, positive timestamp, non-negative volume
+    const validCandles = [];
+    const seenTimes = new Set();
+    for (const c of candles) {
+      if (!Number.isFinite(c.time) || c.time <= 0) continue;
+      if (!Number.isFinite(c.open) || !Number.isFinite(c.high) || !Number.isFinite(c.low) || !Number.isFinite(c.close)) continue;
+      const h = Math.max(c.high, c.open, c.close);
+      const l = Math.min(c.low, c.open, c.close);
+      const vol = Number.isFinite(c.volume) && c.volume >= 0 ? c.volume : 0;
+      if (seenTimes.has(c.time)) continue;
+      seenTimes.add(c.time);
+      validCandles.push({
+        time: c.time,
+        open: c.open,
+        high: h,
+        low: l,
+        close: c.close,
+        volume: vol
+      });
+    }
+    validCandles.sort((a, b) => a.time - b.time);
+    if (validCandles.length === 0) throw new Error('No valid candle records found');
+    return validCandles;
   }
 
   function makeJsonResponse(data, status = 200) {
@@ -1866,7 +1887,7 @@
       delete state.activeWebSockets[pane.options.paneIndex];
     }
 
-    if (!symbol.endsWith('usdt') && !symbol.endsWith('btc')) {
+    if (!isCryptoSymbol(symbol)) {
       return; // Not a Binance crypto symbol (Stocks / Forex / Custom)
     }
 

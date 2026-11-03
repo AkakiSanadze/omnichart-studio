@@ -45,15 +45,15 @@ def _normalize_interval(interval: str) -> str:
 
 YAHOO_INTERVAL_MAP = {
     "1m": ("1m", "5d"),
-    "3m": ("5m", "1mo"),
+    "3m": ("1m", "5d"),
     "5m": ("5m", "1mo"),
     "15m": ("15m", "1mo"),
     "30m": ("30m", "1mo"),
     "1h": ("60m", "6mo"),
     "2h": ("60m", "6mo"),
     "4h": ("60m", "1y"),
-    "6h": ("1d", "2y"),
-    "12h": ("1d", "2y"),
+    "6h": ("60m", "2y"),
+    "12h": ("60m", "2y"),
     "1d": ("1d", "2y"),
     "3d": ("1d", "5y"),
     "5d": ("1d", "5y"),
@@ -73,10 +73,7 @@ def _get_ssl_context():
         return ssl.create_default_context(cafile=certifi.where())
     except Exception:
         pass
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+    return ssl.create_default_context()
 
 
 def aggregate_yahoo_candles(candles: list, interval: str) -> list:
@@ -85,6 +82,56 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
 
     raw_int = interval.strip()
     avg_step = (candles[-1][0] - candles[0][0]) / (len(candles) - 1) if len(candles) > 1 else 0
+
+    # 3m aggregation from 1m bars
+    if raw_int == "3m" and len(candles) > 1:
+        if avg_step >= 160:  # Already 3m bars
+            return candles
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
+            date_hour = dt.strftime("%Y-%m-%d_%H")
+            slot = dt.minute // 3
+            key = f"{date_hour}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append([
+                chunk[0][0],
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2)
+            ])
+        return agg
+
+    # 2h aggregation from 1h bars
+    if raw_int.lower() == "2h" and len(candles) > 1:
+        if avg_step >= 6500:  # Already 2h bars
+            return candles
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
+            date_key = dt.strftime("%Y-%m-%d")
+            slot = dt.hour // 2
+            key = f"{date_key}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append([
+                chunk[0][0],
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2)
+            ])
+        return agg
 
     # 4h aggregation from 1h bars respecting daily session boundaries
     if raw_int.lower() == "4h" and len(candles) > 1:
@@ -95,6 +142,56 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
             dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
             date_key = dt.strftime("%Y-%m-%d")
             slot = dt.hour // 4
+            key = f"{date_key}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append([
+                chunk[0][0],
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2)
+            ])
+        return agg
+
+    # 6h aggregation from 1h bars
+    if raw_int.lower() == "6h" and len(candles) > 1:
+        if avg_step >= 20000:  # Already 6h bars
+            return candles
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
+            date_key = dt.strftime("%Y-%m-%d")
+            slot = dt.hour // 6
+            key = f"{date_key}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append([
+                chunk[0][0],
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2)
+            ])
+        return agg
+
+    # 12h aggregation from 1h bars
+    if raw_int.lower() == "12h" and len(candles) > 1:
+        if avg_step >= 40000:  # Already 12h bars
+            return candles
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
+            date_key = dt.strftime("%Y-%m-%d")
+            slot = dt.hour // 12
             key = f"{date_key}_{slot}"
             if key not in groups:
                 groups[key] = []

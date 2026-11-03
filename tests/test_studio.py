@@ -243,19 +243,36 @@ class TestOmniChartStudio(unittest.TestCase):
     # 10. Yahoo Quotes & Watchlist
     def test_yahoo_quotes_fetching(self):
         from backend.market_data import get_watchlist_tickers, _fetch_yahoo_single_quote
-        # Test single quote fetcher
-        res = _fetch_yahoo_single_quote("SPY")
-        self.assertIsInstance(res, dict)
-        self.assertEqual(res["symbol"], "SPY")
-        self.assertIn("price", res)
+        from unittest.mock import patch
 
-        # Test watchlist tickers integration
-        tickers = get_watchlist_tickers(db_path=self.tmp_db)
-        self.assertGreater(len(tickers), 0)
-        spy_item = next((t for t in tickers if t["symbol"] == "SPY"), None)
-        if spy_item:
-            self.assertIn("price", spy_item)
-            self.assertIn("changePct", spy_item)
+        fake_yahoo_resp = {
+            "chart": {
+                "result": [{
+                    "meta": {
+                        "regularMarketPrice": 585.50,
+                        "previousClose": 580.00,
+                        "regularMarketDayHigh": 588.00,
+                        "regularMarketDayLow": 579.50,
+                        "regularMarketVolume": 45000000
+                    }
+                }]
+            }
+        }
+        with patch("backend.market_data._http_get_json", return_value=fake_yahoo_resp):
+            # Test single quote fetcher
+            res = _fetch_yahoo_single_quote("SPY")
+            self.assertIsInstance(res, dict)
+            self.assertEqual(res["symbol"], "SPY")
+            self.assertEqual(res["price"], 585.50)
+            self.assertAlmostEqual(res["changePct"], 0.95, places=2)
+
+            # Test watchlist tickers integration
+            tickers = get_watchlist_tickers(db_path=self.tmp_db)
+            self.assertGreater(len(tickers), 0)
+            spy_item = next((t for t in tickers if t["symbol"] == "SPY"), None)
+            if spy_item:
+                self.assertIn("price", spy_item)
+                self.assertIn("changePct", spy_item)
 
     # 11. PWA Assets & Manifest Validation
     def test_pwa_assets_and_manifest(self):
@@ -464,6 +481,113 @@ class TestOmniChartStudio(unittest.TestCase):
         # Safe local origin
         dh.headers = {"Host": "127.0.0.1:8788", "Origin": "http://127.0.0.1:8788"}
         self.assertTrue(dh._is_safe_origin())
+
+    # 16. Paper Trading Validation Controls (Invalid side, negative qty, NaN, SL/TP side)
+    def test_paper_trading_validation_controls(self):
+        # 1. Invalid side must raise ValueError
+        with self.assertRaises(ValueError):
+            open_paper_trade({"symbol": "BTCUSDT", "side": "NOT_A_SIDE", "entryPrice": 60000, "qty": 1.0}, db_path=self.tmp_db)
+
+        # 2. Negative quantity must raise ValueError
+        with self.assertRaises(ValueError):
+            open_paper_trade({"symbol": "BTCUSDT", "side": "LONG", "entryPrice": 60000, "qty": -5.0}, db_path=self.tmp_db)
+
+        # 3. Non-positive entry price must raise ValueError
+        with self.assertRaises(ValueError):
+            open_paper_trade({"symbol": "BTCUSDT", "side": "LONG", "entryPrice": -100.0, "qty": 1.0}, db_path=self.tmp_db)
+
+        # 4. Invalid SL/TP for LONG (SL must be < entry, TP must be > entry)
+        with self.assertRaises(ValueError):
+            open_paper_trade({"symbol": "BTCUSDT", "side": "LONG", "entryPrice": 60000, "slPrice": 65000, "qty": 1.0}, db_path=self.tmp_db)
+        with self.assertRaises(ValueError):
+            open_paper_trade({"symbol": "BTCUSDT", "side": "LONG", "entryPrice": 60000, "tpPrice": 55000, "qty": 1.0}, db_path=self.tmp_db)
+
+        # 5. Invalid SL/TP for SHORT (SL must be > entry, TP must be < entry)
+        with self.assertRaises(ValueError):
+            open_paper_trade({"symbol": "BTCUSDT", "side": "SHORT", "entryPrice": 60000, "slPrice": 55000, "qty": 1.0}, db_path=self.tmp_db)
+        with self.assertRaises(ValueError):
+            open_paper_trade({"symbol": "BTCUSDT", "side": "SHORT", "entryPrice": 60000, "tpPrice": 65000, "qty": 1.0}, db_path=self.tmp_db)
+
+        # 6. Valid trade creation succeeds
+        trade = open_paper_trade({
+            "symbol": "BTCUSDT",
+            "side": "LONG",
+            "entryPrice": 60000.0,
+            "slPrice": 58000.0,
+            "tpPrice": 65000.0,
+            "qty": 0.5
+        }, db_path=self.tmp_db)
+        self.assertEqual(trade["side"], "LONG")
+        self.assertEqual(trade["qty"], 0.5)
+
+        # 7. Invalid exit price on close must raise ValueError
+        with self.assertRaises(ValueError):
+            close_paper_trade(trade["id"], exit_price=-500.0, db_path=self.tmp_db)
+
+    # 17. Timeframe Aggregation Tests (2h, 3m, 6h, 12h)
+    def test_timeframe_aggregations_comprehensive(self):
+        from backend.market_data import aggregate_candles
+
+        # Base 1h candles: 10 hourly candles starting at UTC 00:00
+        base_1h = []
+        start_ts = 1700006400  # 2023-11-15 00:00:00 UTC
+        for i in range(10):
+            base_1h.append({
+                "time": start_ts + i * 3600,
+                "open": 100.0 + i,
+                "high": 105.0 + i,
+                "low": 95.0 + i,
+                "close": 102.0 + i,
+                "volume": 10.0
+            })
+
+        # Test 2h aggregation: 10 1h candles should produce 5 2h candles
+        agg_2h = aggregate_candles(base_1h, "2h")
+        self.assertEqual(len(agg_2h), 5)
+        self.assertEqual(agg_2h[0]["time"], start_ts)
+        self.assertEqual(agg_2h[0]["open"], 100.0)
+        self.assertEqual(agg_2h[0]["high"], 106.0) # max(105, 106)
+        self.assertEqual(agg_2h[0]["close"], 103.0) # close of 2nd bar
+        self.assertEqual(agg_2h[0]["volume"], 20.0)
+
+        # Test 6h aggregation: 10 1h candles (00:00 to 09:00) -> 2 chunks (00-06, 06-10)
+        agg_6h = aggregate_candles(base_1h, "6h")
+        self.assertEqual(len(agg_6h), 2)
+        self.assertEqual(agg_6h[0]["open"], 100.0)
+        self.assertEqual(agg_6h[0]["volume"], 60.0)
+
+        # Test 3m aggregation from 1m candles
+        base_1m = []
+        for i in range(9):
+            base_1m.append({
+                "time": start_ts + i * 60,
+                "open": 50.0 + i,
+                "high": 52.0 + i,
+                "low": 48.0 + i,
+                "close": 51.0 + i,
+                "volume": 5.0
+            })
+        agg_3m = aggregate_candles(base_1m, "3m")
+        self.assertEqual(len(agg_3m), 3)
+        self.assertEqual(agg_3m[0]["volume"], 15.0)
+
+    # 18. Dataset Parser Sanitize & OHLC Invariant Enforcement
+    def test_dataset_parser_sanitization(self):
+        from backend.market_data import parse_imported_candles
+
+        # Malformed raw text with bad high/low and duplicate timestamp
+        raw_csv = """date,open,high,low,close,volume
+2023-01-01,100,90,110,105,10
+2023-01-01,100,120,95,115,20
+2023-01-02,110,125,105,120,-5
+"""
+        parsed = parse_imported_candles(raw_csv)
+        self.assertEqual(len(parsed), 2) # deduplicated timestamp
+        # Invariant: high must be >= max(open, close), low <= min(open, close)
+        self.assertGreaterEqual(parsed[0]["high"], max(parsed[0]["open"], parsed[0]["close"]))
+        self.assertLessEqual(parsed[0]["low"], min(parsed[0]["open"], parsed[0]["close"]))
+        # Non-negative volume
+        self.assertGreaterEqual(parsed[1]["volume"], 0.0)
 
 
 if __name__ == "__main__":
