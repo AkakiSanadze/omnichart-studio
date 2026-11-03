@@ -2994,9 +2994,6 @@ class ChartPane {
 
     ctx.restore();
   }
-      ctx.restore();
-    }
-  }
 
   // --- 13. Scale Renderers ---
 
