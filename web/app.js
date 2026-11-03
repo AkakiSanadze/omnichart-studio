@@ -17,7 +17,16 @@
     syncTimeframe: false,
     panes: [], // Array of ChartPane instances
     paneConfigs: [
-      { symbol: 'BTCUSDT', interval: '1h', chartType: 'candles' },
+      {
+        symbol: 'BTCUSDT',
+        interval: '1h',
+        chartType: 'candles',
+        indicators: [
+          { id: 'ema_20', mappingId: 'ind-ema-20', type: 'EMA', overlay: true, enabled: true, params: { length: 20, color: '#3b82f6', width: 1.8 } },
+          { id: 'ema_50', mappingId: 'ind-ema-50', type: 'EMA', overlay: true, enabled: true, params: { length: 50, color: '#f59e0b', width: 1.8 } },
+          { id: 'ema_200', mappingId: 'ind-ema-200', type: 'EMA', overlay: true, enabled: true, params: { length: 200, color: '#a855f7', width: 2.2 } }
+        ]
+      },
       { symbol: 'ETHUSDT', interval: '4h', chartType: 'candles' },
       { symbol: 'SOLUSDT', interval: '15m', chartType: 'candles' },
       { symbol: 'BTCUSDT', interval: '1d', chartType: 'heikin' }
@@ -275,8 +284,125 @@
   const BINANCE_INTERVAL_MAP = {
     '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m',
     '1h': '1h', '2h': '2h', '4h': '4h', '6h': '6h', '12h': '12h',
-    '1d': '1d', '1D': '1d', '3d': '3d', '1w': '1w', '1W': '1w'
+    '1d': '1d', '1D': '1d',
+    '3d': '3d', '3D': '3d',
+    '5d': '1d', '5D': '1d',
+    '1w': '1w', '1W': '1w',
+    '2w': '1w', '2W': '1w',
+    '1M': '1M',
+    '3M': '1M',
+    '6M': '1M',
+    '1y': '1M', '1Y': '1M'
   };
+
+  function aggregateCandles(candles, interval) {
+    if (!candles || candles.length === 0) return candles;
+    const rawTf = (interval || '').trim();
+
+    if (rawTf === '5d' || rawTf === '5D') {
+      if (candles.length < 5) return candles;
+      const agg = [];
+      for (let i = 0; i < candles.length; i += 5) {
+        const chunk = candles.slice(i, i + 5);
+        agg.push({
+          time: chunk[0].time,
+          open: chunk[0].open,
+          high: Math.max(...chunk.map(c => c.high)),
+          low: Math.min(...chunk.map(c => c.low)),
+          close: chunk[chunk.length - 1].close,
+          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
+        });
+      }
+      return agg;
+    }
+
+    if (rawTf === '2w' || rawTf === '2W') {
+      if (candles.length < 2) return candles;
+      const agg = [];
+      for (let i = 0; i < candles.length; i += 2) {
+        const chunk = candles.slice(i, i + 2);
+        agg.push({
+          time: chunk[0].time,
+          open: chunk[0].open,
+          high: Math.max(...chunk.map(c => c.high)),
+          low: Math.min(...chunk.map(c => c.low)),
+          close: chunk[chunk.length - 1].close,
+          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
+        });
+      }
+      return agg;
+    }
+
+    if (rawTf === '3M') {
+      const groups = new Map();
+      candles.forEach(c => {
+        const dt = new Date(c.time * 1000);
+        const q = Math.floor(dt.getUTCMonth() / 3);
+        const key = `${dt.getUTCFullYear()}-Q${q}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(c);
+      });
+      const agg = [];
+      groups.forEach(chunk => {
+        agg.push({
+          time: chunk[0].time,
+          open: chunk[0].open,
+          high: Math.max(...chunk.map(c => c.high)),
+          low: Math.min(...chunk.map(c => c.low)),
+          close: chunk[chunk.length - 1].close,
+          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
+        });
+      });
+      return agg;
+    }
+
+    if (rawTf === '6M') {
+      const groups = new Map();
+      candles.forEach(c => {
+        const dt = new Date(c.time * 1000);
+        const half = Math.floor(dt.getUTCMonth() / 6);
+        const key = `${dt.getUTCFullYear()}-H${half}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(c);
+      });
+      const agg = [];
+      groups.forEach(chunk => {
+        agg.push({
+          time: chunk[0].time,
+          open: chunk[0].open,
+          high: Math.max(...chunk.map(c => c.high)),
+          low: Math.min(...chunk.map(c => c.low)),
+          close: chunk[chunk.length - 1].close,
+          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
+        });
+      });
+      return agg;
+    }
+
+    if (rawTf === '1y' || rawTf === '1Y') {
+      const groups = new Map();
+      candles.forEach(c => {
+        const dt = new Date(c.time * 1000);
+        const key = `${dt.getUTCFullYear()}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(c);
+      });
+      const agg = [];
+      groups.forEach(chunk => {
+        agg.push({
+          time: chunk[0].time,
+          open: chunk[0].open,
+          high: Math.max(...chunk.map(c => c.high)),
+          low: Math.min(...chunk.map(c => c.low)),
+          close: chunk[chunk.length - 1].close,
+          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
+        });
+      });
+      return agg;
+    }
+
+    return candles;
+  }
 
   function analyzeOrderbook(symbol, bids, asks, source = 'BINANCE') {
     const totalBidQty = bids.reduce((s, b) => s + b[1], 0);
@@ -600,14 +726,21 @@
         // Crypto
         if (isCryptoSymbol(sym)) {
           const binanceTf = BINANCE_INTERVAL_MAP[interval] || '1h';
-          const bLimit = Math.max(10, Math.min(limit, 1000));
+          let bLimit = Math.max(10, Math.min(limit, 1000));
+          if (interval === '5d' || interval === '5D') {
+            bLimit = Math.min(bLimit * 5, 1000);
+          } else if (interval === '2w' || interval === '2W') {
+            bLimit = Math.min(bLimit * 2, 1000);
+          } else if (['3M', '6M', '1y', '1Y'].includes(interval)) {
+            bLimit = 1000;
+          }
           const binanceUrl = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${binanceTf}&limit=${bLimit}`;
           const resp = await _nativeFetch(binanceUrl);
           if (!resp.ok) {
             throw new Error(`Binance klines error: ${resp.status}`);
           }
           const raw = await resp.json();
-          const candles = raw.map(k => ({
+          let candles = raw.map(k => ({
             time: Math.floor(k[0] / 1000),
             open: parseFloat(k[1]),
             high: parseFloat(k[2]),
@@ -615,11 +748,12 @@
             close: parseFloat(k[4]),
             volume: parseFloat(k[5])
           }));
+          candles = aggregateCandles(candles, interval);
           return makeJsonResponse({
             symbol: sym,
             interval: interval,
             source: 'BINANCE',
-            candles: candles
+            candles: candles.slice(-limit)
           });
         }
 
@@ -630,7 +764,7 @@
           throw new Error(`Yahoo proxy error: ${yahooResp.status}`);
         }
         const yahooData = await yahooResp.json();
-        const candles = (yahooData.candles || []).map(c => ({
+        let candles = (yahooData.candles || []).map(c => ({
           time: c[0],
           open: c[1],
           high: c[2],
@@ -638,11 +772,12 @@
           close: c[4],
           volume: c[5]
         }));
+        candles = aggregateCandles(candles, interval);
         return makeJsonResponse({
           symbol: sym,
           interval: interval,
           source: 'YAHOO',
-          candles: candles,
+          candles: candles.slice(-limit),
           meta: yahooData.meta
         });
       }
@@ -1230,7 +1365,8 @@
         showVolume: true,
         showVpvr: true,
         showOrderbookWalls: true,
-        showTradeLines: true
+        showTradeLines: true,
+        indicators: cfg.indicators ? JSON.parse(JSON.stringify(cfg.indicators)) : []
       });
 
       // Crosshair sync across panes
@@ -1343,7 +1479,9 @@
       if (sourceBadge) sourceBadge.textContent = source;
 
       document.querySelectorAll('#tf-selector .btn-tf').forEach(btn => {
-        btn.classList.toggle('active', btn.dataset.tf === activePane.options.interval);
+        const matches = btn.dataset.tf === activePane.options.interval ||
+          (btn.dataset.tf.toLowerCase() === (activePane.options.interval || '').toLowerCase() && !['1m', '1M'].includes(btn.dataset.tf));
+        btn.classList.toggle('active', matches);
       });
       document.getElementById('lbl-chart-type').textContent = activePane.options.chartType.toUpperCase();
       document.getElementById('order-symbol').value = activePane.options.symbol;
@@ -1442,7 +1580,6 @@
   function connectLiveStream(pane) {
     const symbol = pane.options.symbol.toLowerCase();
     const interval = pane.options.interval;
-    const streamKey = `${symbol}@kline_${interval}`;
 
     // Close previous stream for this pane slot
     if (state.activeWebSockets[pane.options.paneIndex]) {
@@ -1454,6 +1591,22 @@
       return; // Not a Binance crypto symbol (Stocks / Forex / Custom)
     }
 
+    const BINANCE_WS_STREAM_MAP = {
+      '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m',
+      '1h': '1h', '2h': '2h', '4h': '4h', '6h': '6h', '12h': '12h',
+      '1d': '1d', '1D': '1d',
+      '3d': '3d', '3D': '3d',
+      '5d': '1d', '5D': '1d',
+      '1w': '1w', '1W': '1w',
+      '2w': '1w', '2W': '1w',
+      '1M': '1M',
+      '3M': '1M',
+      '6M': '1M',
+      '1y': '1M', '1Y': '1M'
+    };
+    const wsInterval = BINANCE_WS_STREAM_MAP[interval] || '1h';
+    const streamKey = `${symbol}@kline_${wsInterval}`;
+
     try {
       const ws = new WebSocket(`wss://stream.binance.com:9443/ws/${streamKey}`);
       ws.onmessage = (event) => {
@@ -1461,29 +1614,45 @@
           const msg = JSON.parse(event.data);
           if (msg.e === 'kline' && msg.k) {
             const k = msg.k;
-            const updatedCandle = {
-              time: Math.floor(k.t / 1000),
-              open: parseFloat(k.o),
-              high: parseFloat(k.h),
-              low: parseFloat(k.l),
-              close: parseFloat(k.c),
-              volume: parseFloat(k.v)
-            };
+            const liveHigh = parseFloat(k.h);
+            const liveLow = parseFloat(k.l);
+            const liveClose = parseFloat(k.c);
+            const liveVol = parseFloat(k.v);
 
             const candles = pane.candles;
             if (candles.length > 0) {
               const last = candles[candles.length - 1];
-              if (last.time === updatedCandle.time) {
-                // Update active candle in place
-                candles[candles.length - 1] = updatedCandle;
-              } else if (updatedCandle.time > last.time) {
-                // New bar opened
-                candles.push(updatedCandle);
+              if (['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '12h', '1d', '3d', '1w', '1M'].includes(interval)) {
+                const kTime = Math.floor(k.t / 1000);
+                if (last.time === kTime) {
+                  candles[candles.length - 1] = {
+                    time: kTime,
+                    open: parseFloat(k.o),
+                    high: liveHigh,
+                    low: liveLow,
+                    close: liveClose,
+                    volume: liveVol
+                  };
+                } else if (kTime > last.time) {
+                  candles.push({
+                    time: kTime,
+                    open: parseFloat(k.o),
+                    high: liveHigh,
+                    low: liveLow,
+                    close: liveClose,
+                    volume: liveVol
+                  });
+                }
+              } else {
+                // Aggregated timeframe (5d, 2w, 3M, 6M, 1Y)
+                last.close = liveClose;
+                if (liveHigh > last.high) last.high = liveHigh;
+                if (liveLow < last.low) last.low = liveLow;
               }
               pane.render();
 
               // Check price alerts & open trades against current live price
-              checkLivePriceTriggers(pane.options.symbol, updatedCandle.close);
+              checkLivePriceTriggers(pane.options.symbol, liveClose);
             }
           }
         } catch (e) {
@@ -1998,7 +2167,7 @@
   // --- 8. Modals (Symbol Search, Indicators, Alerts) ---
   function setupModals() {
     // Close buttons on all native dialogs
-    document.querySelectorAll('.btn-close-dialog').forEach(btn => {
+    document.querySelectorAll('[data-close]').forEach(btn => {
       btn.addEventListener('click', () => {
         const modalId = btn.dataset.close;
         const modal = document.getElementById(modalId);
@@ -2020,9 +2189,9 @@
       });
     });
 
-    // All 31 Indicators Checkbox Mappings & Synchronizer
+    // All 32 Indicators Checkbox Mappings & Synchronizer
     const indMappings = [
-      // Overlays (18)
+      // Overlays (19)
       { id: 'ind-ema-20', type: 'EMA', overlay: true, params: { length: 20, color: '#3b82f6', width: 1.8 } },
       { id: 'ind-ema-50', type: 'EMA', overlay: true, params: { length: 50, color: '#f59e0b', width: 1.8 } },
       { id: 'ind-ema-200', type: 'EMA', overlay: true, params: { length: 200, color: '#a855f7', width: 2.2 } },
@@ -2034,6 +2203,7 @@
       { id: 'ind-bb-20', type: 'BB', overlay: true, params: { length: 20, mult: 2.0, color: '#06b6d4' } },
       { id: 'ind-keltner-20', type: 'KELTNER', overlay: true, params: { length: 20, mult: 2.0, color: '#3b82f6' } },
       { id: 'ind-donchian-20', type: 'DONCHIAN', overlay: true, params: { length: 20, color: '#f59e0b' } },
+      { id: 'ind-gaussian', type: 'GAUSSIAN', overlay: true, params: { period: 144, poles: 4, mult: 1.414 } },
       { id: 'ind-vwap', type: 'VWAP', overlay: true, params: { color: '#00e5ff', width: 1.8 } },
       { id: 'ind-supertrend', type: 'SUPERTREND', overlay: true, params: { atrPeriod: 10, factor: 3.0 } },
       { id: 'ind-sar', type: 'SAR', overlay: true, params: { step: 0.02, maxStep: 0.2, color: '#eab308' } },
@@ -2064,6 +2234,9 @@
       if (ind.type !== mapping.type) return false;
       if (mapping.params && typeof mapping.params.length !== 'undefined') {
         return ind.params && ind.params.length === mapping.params.length;
+      }
+      if (mapping.params && typeof mapping.params.period !== 'undefined') {
+        return ind.params && ind.params.period === mapping.params.period;
       }
       return true;
     }
@@ -2097,9 +2270,18 @@
             }
           }
           activePane.render();
+          updateIndicatorsActiveCount();
         });
       }
     });
+
+    // Update active count badge in modal footer
+    function updateIndicatorsActiveCount() {
+      const activeCountEl = document.getElementById('indicators-active-count');
+      if (!activeCountEl) return;
+      const count = document.querySelectorAll('#dialog-indicators .ind-card input[type="checkbox"]:checked').length;
+      activeCountEl.textContent = `${count} აქტიური ინდიკატორი`;
+    }
 
     // Synchronize Indicator Checkboxes with the active pane
     function syncIndicatorModalWithActivePane() {
@@ -2119,18 +2301,26 @@
           el.checked = !!(found && found.enabled);
         }
       });
+      updateIndicatorsActiveCount();
     }
 
     // Indicator Search and Filter Chips Controls
     const indSearchInput = document.getElementById('input-search-indicators');
+    const indClearSearchBtn = document.getElementById('btn-clear-ind-search');
     const indFilterChips = document.querySelectorAll('#dialog-indicators .chip-filter');
     const indCards = document.querySelectorAll('#dialog-indicators .ind-card');
     const indCols = document.querySelectorAll('#dialog-indicators .indicator-group-col');
+    const indEmptyState = document.getElementById('indicators-empty-state');
 
     let currentIndFilter = 'all';
 
     function applyIndicatorFilter() {
       const query = (indSearchInput?.value || '').toLowerCase().trim();
+      if (indClearSearchBtn) {
+        indClearSearchBtn.style.display = query ? 'block' : 'none';
+      }
+
+      let totalVisible = 0;
       indCards.forEach(card => {
         const cat = card.dataset.category || '';
         const name = (card.dataset.name || card.textContent || '').toLowerCase();
@@ -2138,7 +2328,9 @@
         const matchesCategory = (currentIndFilter === 'all') || (cat === currentIndFilter);
         const matchesSearch = !query || name.includes(query);
 
-        card.style.display = (matchesCategory && matchesSearch) ? 'flex' : 'none';
+        const isVisible = (matchesCategory && matchesSearch);
+        card.style.display = isVisible ? 'flex' : 'none';
+        if (isVisible) totalVisible++;
       });
 
       indCols.forEach(col => {
@@ -2149,12 +2341,24 @@
         visibleCards.forEach(c => {
           if (c.style.display !== 'none') hasVisible = true;
         });
-        col.style.display = (matchesCategory && hasVisible) ? '' : 'none';
+        col.style.display = (matchesCategory && hasVisible) ? 'flex' : 'none';
       });
+
+      if (indEmptyState) {
+        indEmptyState.style.display = (totalVisible === 0) ? 'flex' : 'none';
+      }
     }
 
     if (indSearchInput) {
       indSearchInput.addEventListener('input', applyIndicatorFilter);
+    }
+
+    if (indClearSearchBtn) {
+      indClearSearchBtn.addEventListener('click', () => {
+        if (indSearchInput) indSearchInput.value = '';
+        applyIndicatorFilter();
+        if (indSearchInput) indSearchInput.focus();
+      });
     }
 
     indFilterChips.forEach(chip => {
@@ -2170,12 +2374,17 @@
     if (btnOpenInd) {
       btnOpenInd.addEventListener('click', () => {
         syncIndicatorModalWithActivePane();
+        updateIndicatorsActiveCount();
         if (indSearchInput) {
           indSearchInput.value = '';
           applyIndicatorFilter();
         }
       });
     }
+
+    // Initial sync of indicator checkboxes & active count
+    syncIndicatorModalWithActivePane();
+    updateIndicatorsActiveCount();
 
     // Alert Modal Submit
     document.getElementById('btn-open-alert-modal').addEventListener('click', () => {
@@ -3039,7 +3248,8 @@
     // Baseline ($10,000)
     const baseEq = 10000;
     const yBase = h - ((baseEq - minEq) / range) * (h - 24) - 12;
-    ctx.strokeStyle = '#232936';
+    const computedBorder = getComputedStyle(document.body).getPropertyValue('--border-color').trim();
+    ctx.strokeStyle = computedBorder || '#232936';
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
     ctx.moveTo(0, yBase);

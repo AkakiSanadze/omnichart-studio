@@ -11,10 +11,12 @@ import csv
 import io
 import json
 import math
+import ssl
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from backend.database import get_custom_dataset, get_watchlist
 
@@ -33,8 +35,15 @@ _CACHE_TTL = {
 
 def _http_get_json(url: str, timeout: float = 6.0):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.URLError as e:
+        if "CERTIFICATE_VERIFY_FAILED" in str(e):
+            ctx = ssl._create_unverified_context()
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        raise
 
 
 def _cache_get(key: str, ttl: float):
@@ -63,13 +72,17 @@ def is_crypto_symbol(symbol: str) -> bool:
 BINANCE_INTERVALS = {
     "1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m",
     "1h": "1h", "2h": "2h", "4h": "4h", "6h": "6h", "12h": "12h",
-    "1d": "1d", "3d": "3d", "1w": "1w"
+    "1d": "1d", "3d": "3d", "5d": "1d",
+    "1w": "1w", "2w": "1w",
+    "1M": "1M", "3M": "1M", "6M": "1M", "1y": "1M", "1Y": "1M"
 }
 
 BYBIT_INTERVALS = {
     "1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30",
     "1h": "60", "2h": "120", "4h": "240", "6h": "360", "12h": "720",
-    "1d": "D", "3d": "D", "1w": "W"
+    "1d": "D", "3d": "D", "5d": "D",
+    "1w": "W", "2w": "W",
+    "1M": "M", "3M": "M", "6M": "M", "1y": "M", "1Y": "M"
 }
 
 YAHOO_INTERVAL_MAP = {
@@ -85,15 +98,166 @@ YAHOO_INTERVAL_MAP = {
     "12h": ("1d", "2y"),
     "1d": ("1d", "2y"),
     "3d": ("1d", "5y"),
-    "1w": ("1wk", "5y")
+    "5d": ("1d", "5y"),
+    "1w": ("1wk", "5y"),
+    "2w": ("1wk", "10y"),
+    "1M": ("1mo", "10y"),
+    "3M": ("1mo", "max"),
+    "6M": ("1mo", "max"),
+    "1y": ("1mo", "max"),
+    "1Y": ("1mo", "max")
 }
+
+
+def aggregate_candles(candles: list, interval: str) -> list:
+    if not candles:
+        return candles
+
+    tf = interval.strip()
+
+    # 4h from 1h bars
+    if tf == "4h" and len(candles) > 8:
+        agg = []
+        for idx in range(0, len(candles), 4):
+            chunk = candles[idx:idx + 4]
+            agg.append({
+                "time": chunk[0]["time"],
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+            })
+        return agg
+
+    # 3d from 1d bars (when daily bars were fetched)
+    if tf in ("3d", "3D") and len(candles) >= 3:
+        if len(candles) > 1 and (candles[1]["time"] - candles[0]["time"]) < 170000:
+            agg = []
+            for idx in range(0, len(candles), 3):
+                chunk = candles[idx:idx + 3]
+                agg.append({
+                    "time": chunk[0]["time"],
+                    "open": chunk[0]["open"],
+                    "high": max(x["high"] for x in chunk),
+                    "low": min(x["low"] for x in chunk),
+                    "close": chunk[-1]["close"],
+                    "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+                })
+            return agg
+
+    # 5d from 1d bars
+    if tf in ("5d", "5D") and len(candles) >= 5:
+        agg = []
+        for idx in range(0, len(candles), 5):
+            chunk = candles[idx:idx + 5]
+            agg.append({
+                "time": chunk[0]["time"],
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+            })
+        return agg
+
+    # 2w from 1w bars
+    if tf in ("2w", "2W") and len(candles) >= 2:
+        agg = []
+        for idx in range(0, len(candles), 2):
+            chunk = candles[idx:idx + 2]
+            agg.append({
+                "time": chunk[0]["time"],
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+            })
+        return agg
+
+    # 3M (quarterly) from 1M bars
+    if tf == "3M":
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
+            q = (dt.month - 1) // 3
+            key = f"{dt.year}-Q{q}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append({
+                "time": chunk[0]["time"],
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+            })
+        return agg
+
+    # 6M (semi-annual) from 1M bars
+    if tf == "6M":
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
+            half = (dt.month - 1) // 6
+            key = f"{dt.year}-H{half}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append({
+                "time": chunk[0]["time"],
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+            })
+        return agg
+
+    # 1Y (yearly) from 1M bars
+    if tf in ("1y", "1Y"):
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
+            key = f"{dt.year}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append({
+                "time": chunk[0]["time"],
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+            })
+        return agg
+
+    return candles
 
 
 def fetch_binance_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: int = None) -> list:
     sym = symbol.upper().strip()
     tf = BINANCE_INTERVALS.get(interval, "1h")
     lim = max(10, min(int(limit), 1000))
-    url = f"https://api.binance.com/api/v3/klines?symbol={urllib.parse.quote(sym)}&interval={tf}&limit={lim}"
+    if interval in ("5d", "5D"):
+        req_lim = min(lim * 5, 1000)
+    elif interval in ("2w", "2W"):
+        req_lim = min(lim * 2, 1000)
+    elif interval in ("3M", "6M", "1y", "1Y"):
+        req_lim = 1000
+    else:
+        req_lim = lim
+
+    url = f"https://api.binance.com/api/v3/klines?symbol={urllib.parse.quote(sym)}&interval={tf}&limit={req_lim}"
     if end_time:
         millis = int(end_time) * 1000 if int(end_time) < 1e11 else int(end_time)
         url += f"&endTime={millis}"
@@ -108,14 +272,24 @@ def fetch_binance_klines(symbol: str, interval: str = "1h", limit: int = 500, en
             "close": float(k[4]),
             "volume": float(k[5])
         })
-    return candles
+    candles = aggregate_candles(candles, interval)
+    return candles[-int(limit):]
 
 
 def fetch_bybit_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: int = None) -> list:
     sym = symbol.upper().strip()
     tf = BYBIT_INTERVALS.get(interval, "60")
     lim = max(10, min(int(limit), 1000))
-    url = f"https://api.bybit.com/v5/market/kline?category=spot&symbol={urllib.parse.quote(sym)}&interval={tf}&limit={lim}"
+    if interval in ("5d", "5D"):
+        req_lim = min(lim * 5, 1000)
+    elif interval in ("2w", "2W"):
+        req_lim = min(lim * 2, 1000)
+    elif interval in ("3M", "6M", "1y", "1Y"):
+        req_lim = 1000
+    else:
+        req_lim = lim
+
+    url = f"https://api.bybit.com/v5/market/kline?category=spot&symbol={urllib.parse.quote(sym)}&interval={tf}&limit={req_lim}"
     if end_time:
         millis = int(end_time) * 1000 if int(end_time) < 1e11 else int(end_time)
         url += f"&end={millis}"
@@ -131,7 +305,8 @@ def fetch_bybit_klines(symbol: str, interval: str = "1h", limit: int = 500, end_
             "close": float(k[4]),
             "volume": float(k[5])
         })
-    return candles
+    candles = aggregate_candles(candles, interval)
+    return candles[-int(limit):]
 
 
 def fetch_yahoo_klines(symbol: str, interval: str = "1h", limit: int = 500) -> list:
@@ -172,20 +347,8 @@ def fetch_yahoo_klines(symbol: str, interval: str = "1h", limit: int = 500) -> l
             "volume": round(float(v), 2)
         })
 
-    # If 4h requested, aggregate every 4 hourly bars
-    if interval == "4h" and len(candles) > 8:
-        agg = []
-        for idx in range(0, len(candles), 4):
-            chunk = candles[idx:idx + 4]
-            agg.append({
-                "time": chunk[0]["time"],
-                "open": chunk[0]["open"],
-                "high": max(x["high"] for x in chunk),
-                "low": min(x["low"] for x in chunk),
-                "close": chunk[-1]["close"],
-                "volume": sum(x["volume"] for x in chunk)
-            })
-        candles = agg
+    # Aggregate candles for intervals that require grouping (4h, 3d, 5d, 2w, 3M, 6M, 1Y)
+    candles = aggregate_candles(candles, interval)
 
     return candles[-int(limit):]
 
@@ -195,7 +358,10 @@ def generate_synthetic_klines(symbol: str, interval: str = "1h", limit: int = 30
     step_map = {
         "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
         "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600,
-        "12h": 43200, "1d": 86400, "3d": 259200, "1w": 604800
+        "12h": 43200, "1d": 86400, "3d": 259200, "5d": 432000,
+        "1w": 604800, "2w": 1209600,
+        "1M": 2592000, "3M": 7776000, "6M": 15552000,
+        "1y": 31536000, "1Y": 31536000
     }
     step = step_map.get(interval, 3600)
     now = (int(time.time()) // step) * step

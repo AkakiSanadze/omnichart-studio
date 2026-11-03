@@ -393,6 +393,8 @@ const IndicatorsEngine = (function () {
       rsi: (series, len) => rsi(series, len),
       atr: (len) => atr(candles, len),
       bb: (series, len, mult) => bollingerBands(series, len, mult),
+      gaussianChannel: (len, poles, mult, lag, fast) => gaussianChannel(candles, len, poles, mult, lag, fast),
+      gaussianFilter: (series, len, poles, fast) => gaussianFilter(series, len, poles, fast),
 
       highest: (series, len) => {
         const res = new Array(series.length).fill(null);
@@ -664,6 +666,96 @@ const IndicatorsEngine = (function () {
       middle[i] = (maxH + minL) / 2;
     }
     return { middle, upper, lower };
+  }
+
+  // Gaussian Filter (John Ehlers / DonovanWall)
+  function gaussianFilter(series, period = 144, poles = 4, fastResponse = false) {
+    const len = series.length;
+    if (len === 0) return [];
+    const effPeriod = fastResponse ? Math.max(1, period / 2) : Math.max(1, period);
+    const safePoles = Math.max(1, Math.min(9, Math.round(poles)));
+    const beta = (1 - Math.cos((2 * Math.PI) / effPeriod)) / (Math.pow(1.41421356, 2.0 / safePoles) - 1);
+    const alpha = -beta + Math.sqrt(beta * beta + 2 * beta);
+
+    let stage = new Array(len);
+    let firstVal = 0;
+    for (let i = 0; i < len; i++) {
+      if (series[i] !== null && !isNaN(series[i])) {
+        firstVal = series[i];
+        break;
+      }
+    }
+    for (let i = 0; i < len; i++) {
+      stage[i] = (series[i] !== null && !isNaN(series[i])) ? series[i] : firstVal;
+    }
+
+    for (let p = 0; p < safePoles; p++) {
+      const next = new Array(len);
+      let prev = firstVal;
+      for (let i = 0; i < len; i++) {
+        const val = stage[i];
+        prev = alpha * val + (1 - alpha) * prev;
+        next[i] = prev;
+      }
+      stage = next;
+    }
+    return stage;
+  }
+
+  // Gaussian Channel [DW] (DonovanWall multi-pole Gaussian Filter + Filtered True Range bands)
+  function gaussianChannel(candles, period = 144, poles = 4, mult = 1.414, lagMode = false, fastResponse = false) {
+    const len = candles.length;
+    if (len === 0) return { middle: [], upper: [], lower: [], filtTr: [], direction: [] };
+    const closes = getCloses(candles);
+
+    // 1. True Range
+    const tr = new Array(len).fill(0);
+    for (let i = 0; i < len; i++) {
+      const c = candles[i];
+      if (i === 0) {
+        tr[i] = c.high - c.low;
+      } else {
+        const prevC = candles[i - 1].close;
+        const hl = c.high - c.low;
+        const hc = Math.abs(c.high - prevC);
+        const lc = Math.abs(c.low - prevC);
+        tr[i] = Math.max(hl, hc, lc);
+      }
+    }
+
+    // 2. Optional Lag Reduction Mode
+    let src = closes;
+    let trSrc = tr;
+    if (lagMode) {
+      const lagOffset = Math.max(1, Math.floor(period / 2));
+      src = new Array(len);
+      trSrc = new Array(len);
+      for (let i = 0; i < len; i++) {
+        const pastIdx = Math.max(0, i - lagOffset);
+        src[i] = closes[i] + (closes[i] - closes[pastIdx]);
+        trSrc[i] = tr[i] + (tr[i] - tr[pastIdx]);
+      }
+    }
+
+    // 3. Multi-pole Gaussian filter for Baseline and Volatility (FTR)
+    const middle = gaussianFilter(src, period, poles, fastResponse);
+    const filtTr = gaussianFilter(trSrc, period, poles, fastResponse);
+
+    // 4. Volatility Channel Bands and Trend Direction
+    const upper = new Array(len).fill(null);
+    const lower = new Array(len).fill(null);
+    const direction = new Array(len).fill(1); // 1 = Bullish, -1 = Bearish
+
+    for (let i = 0; i < len; i++) {
+      if (middle[i] !== null && filtTr[i] !== null) {
+        const bandWidth = filtTr[i] * mult;
+        upper[i] = middle[i] + bandWidth;
+        lower[i] = middle[i] - bandWidth;
+        direction[i] = closes[i] >= middle[i] ? 1 : -1;
+      }
+    }
+
+    return { middle, upper, lower, filtTr, direction };
   }
 
   // Classic Stochastic (%K, %D)
@@ -967,6 +1059,8 @@ const IndicatorsEngine = (function () {
     bollingerBands,
     keltnerChannels,
     donchianChannels,
+    gaussianFilter,
+    gaussianChannel,
     vwap,
     atr,
     supertrend,

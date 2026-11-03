@@ -279,6 +279,81 @@ class TestOmniChartStudio(unittest.TestCase):
             icon_file = os.path.join(BASE_DIR, "web", icon["src"].lstrip("/"))
             self.assertTrue(os.path.isfile(icon_file), f"Icon file {icon['src']} must exist")
 
+    # 12. New Timeframes & Candle Aggregation (3d, 5d, 2w, 1M, 3M, 6M, 1Y)
+    def test_new_timeframes_and_candle_aggregation(self):
+        from backend.market_data import aggregate_candles, generate_synthetic_klines
+        from api.yahoo import aggregate_yahoo_candles
+
+        # A. Synthetic step checks
+        tf_steps = {
+            "3d": 259200,
+            "5d": 432000,
+            "2w": 1209600,
+            "1M": 2592000,
+            "3M": 7776000,
+            "6M": 15552000,
+            "1Y": 31536000
+        }
+        for tf, expected_step in tf_steps.items():
+            candles = generate_synthetic_klines("BTCUSDT", tf, limit=5)
+            self.assertEqual(len(candles), 5)
+            step = candles[1]["time"] - candles[0]["time"]
+            self.assertEqual(step, expected_step, f"Interval {tf} expected step {expected_step}, got {step}")
+
+        # B. 5d aggregation from 1d bars
+        mock_daily = [
+            {"time": 1700000000 + i * 86400, "open": 100 + i, "high": 110 + i, "low": 90 + i, "close": 105 + i, "volume": 10}
+            for i in range(15)
+        ]
+        agg_5d = aggregate_candles(mock_daily, "5d")
+        self.assertEqual(len(agg_5d), 3)
+        self.assertEqual(agg_5d[0]["open"], mock_daily[0]["open"])
+        self.assertEqual(agg_5d[0]["close"], mock_daily[4]["close"])
+        self.assertEqual(agg_5d[0]["high"], max(c["high"] for c in mock_daily[:5]))
+        self.assertEqual(agg_5d[0]["low"], min(c["low"] for c in mock_daily[:5]))
+        self.assertEqual(agg_5d[0]["volume"], 50)
+
+        # C. 2w aggregation from 1w bars
+        mock_weekly = [
+            {"time": 1700000000 + i * 604800, "open": 200 + i, "high": 220 + i, "low": 190 + i, "close": 210 + i, "volume": 100}
+            for i in range(4)
+        ]
+        agg_2w = aggregate_candles(mock_weekly, "2w")
+        self.assertEqual(len(agg_2w), 2)
+        self.assertEqual(agg_2w[0]["open"], mock_weekly[0]["open"])
+        self.assertEqual(agg_2w[0]["close"], mock_weekly[1]["close"])
+
+        # D. Yahoo list-format aggregation
+        mock_yahoo_daily = [
+            [1700000000 + i * 86400, 100 + i, 110 + i, 90 + i, 105 + i, 50.0]
+            for i in range(10)
+        ]
+        agg_yahoo_5d = aggregate_yahoo_candles(mock_yahoo_daily, "5d")
+        self.assertEqual(len(agg_yahoo_5d), 2)
+        self.assertEqual(agg_yahoo_5d[0][1], mock_yahoo_daily[0][1])
+        self.assertEqual(agg_yahoo_5d[0][4], mock_yahoo_daily[4][4])
+        self.assertEqual(agg_yahoo_5d[0][5], 250.0)
+
+    # 13. Gaussian Channel Indicator Verification
+    def test_gaussian_channel_indicator(self):
+        import subprocess
+        script = """
+        const IndicatorsEngine = require('./web/indicators_engine.js');
+        if (typeof IndicatorsEngine.gaussianChannel !== 'function') process.exit(1);
+        if (typeof IndicatorsEngine.gaussianFilter !== 'function') process.exit(2);
+        const candles = [
+            { time: 100, open: 10, high: 12, low: 9, close: 11, volume: 100 },
+            { time: 200, open: 11, high: 13, low: 10, close: 12, volume: 110 },
+            { time: 300, open: 12, high: 14, low: 11, close: 13, volume: 120 }
+        ];
+        const res = IndicatorsEngine.gaussianChannel(candles, 20, 4, 1.414);
+        if (!res.middle || !res.upper || !res.lower || !res.direction) process.exit(3);
+        if (res.middle.length !== 3 || res.upper.length !== 3) process.exit(4);
+        process.exit(0);
+        """
+        proc = subprocess.run(["node", "-e", script], cwd=BASE_DIR, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"Node indicator test failed: {proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,7 +19,11 @@ class ChartPane {
       textColor: '#94a3b8',
       vpvrBull: 'rgba(16, 185, 129, 0.28)',
       vpvrBear: 'rgba(239, 68, 68, 0.28)',
-      pocColor: '#f7931a'
+      pocColor: '#f7931a',
+      subpaneSep: '#232936',
+      refLine: '#334155',
+      crosshairTagBg: '#1e293b',
+      crosshairTagText: '#f8fafc'
     },
     light: {
       bgCanvas: '#ffffff',
@@ -34,7 +38,11 @@ class ChartPane {
       textColor: '#475569',
       vpvrBull: 'rgba(8, 153, 129, 0.22)',
       vpvrBear: 'rgba(242, 54, 69, 0.22)',
-      pocColor: '#d97706'
+      pocColor: '#d97706',
+      subpaneSep: '#e2e8f0',
+      refLine: '#e2e8f0',
+      crosshairTagBg: '#2962ff',
+      crosshairTagText: '#ffffff'
     },
     oled: {
       bgCanvas: '#000000',
@@ -49,7 +57,11 @@ class ChartPane {
       textColor: '#a1a1aa',
       vpvrBull: 'rgba(0, 230, 118, 0.3)',
       vpvrBear: 'rgba(255, 23, 68, 0.3)',
-      pocColor: '#ffab00'
+      pocColor: '#ffab00',
+      subpaneSep: '#18181b',
+      refLine: '#27272a',
+      crosshairTagBg: '#27272a',
+      crosshairTagText: '#ffffff'
     },
     cyberpunk: {
       bgCanvas: '#070b19',
@@ -64,7 +76,11 @@ class ChartPane {
       textColor: '#38bdf8',
       vpvrBull: 'rgba(0, 255, 196, 0.28)',
       vpvrBear: 'rgba(255, 0, 127, 0.28)',
-      pocColor: '#f43f5e'
+      pocColor: '#f43f5e',
+      subpaneSep: '#1e294b',
+      refLine: '#253564',
+      crosshairTagBg: '#a855f7',
+      crosshairTagText: '#ffffff'
     },
     bloomberg: {
       bgCanvas: '#0a1226',
@@ -79,7 +95,11 @@ class ChartPane {
       textColor: '#94a3b8',
       vpvrBull: 'rgba(34, 197, 94, 0.25)',
       vpvrBear: 'rgba(239, 68, 68, 0.25)',
-      pocColor: '#f59e0b'
+      pocColor: '#f59e0b',
+      subpaneSep: '#1c2d54',
+      refLine: '#243b6e',
+      crosshairTagBg: '#f59e0b',
+      crosshairTagText: '#000000'
     },
     emerald: {
       bgCanvas: '#0f1715',
@@ -94,7 +114,11 @@ class ChartPane {
       textColor: '#99bcaf',
       vpvrBull: 'rgba(45, 212, 191, 0.26)',
       vpvrBear: 'rgba(251, 113, 133, 0.26)',
-      pocColor: '#fbbf24'
+      pocColor: '#fbbf24',
+      subpaneSep: '#233833',
+      refLine: '#2c4740',
+      crosshairTagBg: '#2dd4bf',
+      crosshairTagText: '#0b1210'
     }
   };
 
@@ -671,7 +695,8 @@ class ChartPane {
 
   _renderEmptyState() {
     const ctx = this.ctx;
-    ctx.fillStyle = '#64748b';
+    const theme = this.options.theme || {};
+    ctx.fillStyle = theme.textColor || '#64748b';
     ctx.font = '14px JetBrains Mono, monospace';
     ctx.textAlign = 'center';
     ctx.fillText(`Loading chart data for ${this.options.symbol} (${this.options.interval})...`, this.width / 2, this.height / 2);
@@ -1002,6 +1027,16 @@ class ChartPane {
         this._drawLineSeries(dc.upper, visRange, priceRange, areaH, params.color || '#f59e0b', 1.2, true);
         this._drawLineSeries(dc.lower, visRange, priceRange, areaH, params.color || '#f59e0b', 1.2, true);
         this._fillBandSeries(dc.upper, dc.lower, visRange, priceRange, areaH, 'rgba(245, 158, 11, 0.08)');
+      } else if (ind.type === 'GAUSSIAN') {
+        const gc = IndicatorsEngine.gaussianChannel(
+          candles,
+          params.period || 144,
+          params.poles || 4,
+          params.mult || 1.414,
+          params.lagMode || false,
+          params.fastResponse || false
+        );
+        this._drawGaussianChannel(gc, visRange, priceRange, areaH, params);
       } else if (ind.type === 'ICHIMOKU') {
         const ichi = IndicatorsEngine.ichimoku(candles, params.convPeriod || 9, params.basePeriod || 26, params.spanBPeriod || 52, params.displacement || 26);
         this._drawLineSeries(ichi.conversion, visRange, priceRange, areaH, params.convColor || '#3b82f6', 1.4);
@@ -1044,6 +1079,53 @@ class ChartPane {
       const top = Math.min(yA, yB);
       const h = Math.abs(yA - yB);
       ctx.fillRect(x - this.barSpacing / 2, top, this.barSpacing, Math.max(1, h));
+    }
+    ctx.restore();
+  }
+
+  _drawGaussianChannel(gc, visRange, priceRange, areaH, params = {}) {
+    const ctx = this.ctx;
+    const middle = gc.middle;
+    const upper = gc.upper;
+    const lower = gc.lower;
+    const direction = gc.direction;
+
+    // 1. Channel Cloud Fill (Bullish = subtle green, Bearish = subtle red)
+    ctx.save();
+    for (let i = visRange.start; i <= visRange.end; i++) {
+      const u = upper[i];
+      const l = lower[i];
+      if (u === null || l === null || isNaN(u) || isNaN(l)) continue;
+      const x = this.barIndexToX(i);
+      const yU = this.priceToY(u, priceRange, areaH);
+      const yL = this.priceToY(l, priceRange, areaH);
+      const isBull = direction[i] === 1;
+      ctx.fillStyle = isBull ? 'rgba(16, 185, 129, 0.10)' : 'rgba(239, 68, 68, 0.10)';
+      const top = Math.min(yU, yL);
+      const h = Math.abs(yU - yL);
+      ctx.fillRect(x - this.barSpacing / 2, top, this.barSpacing, Math.max(1, h));
+    }
+    ctx.restore();
+
+    // 2. Upper and Lower Bands
+    const upperColor = params.upperColor || '#10b981';
+    const lowerColor = params.lowerColor || '#ef4444';
+    this._drawLineSeries(upper, visRange, priceRange, areaH, upperColor, 1.2, true);
+    this._drawLineSeries(lower, visRange, priceRange, areaH, lowerColor, 1.2, true);
+
+    // 3. Middle Filter Line (Colored by trend direction or customizable)
+    ctx.save();
+    ctx.lineWidth = params.width || 1.8;
+    for (let i = visRange.start + 1; i <= visRange.end; i++) {
+      const val = middle[i];
+      const prevVal = middle[i - 1];
+      if (val === null || prevVal === null || isNaN(val) || isNaN(prevVal)) continue;
+      const isBull = direction[i] === 1;
+      ctx.strokeStyle = params.color || (isBull ? '#10b981' : '#ef4444');
+      ctx.beginPath();
+      ctx.moveTo(this.barIndexToX(i - 1), this.priceToY(prevVal, priceRange, areaH));
+      ctx.lineTo(this.barIndexToX(i), this.priceToY(val, priceRange, areaH));
+      ctx.stroke();
     }
     ctx.restore();
   }
@@ -1410,7 +1492,8 @@ class ChartPane {
     const pctDiff = ((priceDiff) / p1.price) * 100;
     const barsDiff = Math.abs(p2.barIndex - p1.barIndex);
 
-    ctx.fillStyle = '#fff';
+    const theme = this.options.theme || {};
+    ctx.fillStyle = theme.textColor || '#fff';
     ctx.font = '11px JetBrains Mono, monospace';
     ctx.fillText(`${priceDiff >= 0 ? '+' : ''}${this.formatPrice(priceDiff)} (${pctDiff >= 0 ? '+' : ''}${pctDiff.toFixed(2)}%)`, left + 8, top + 18);
     ctx.fillText(`${barsDiff} bars`, left + 8, top + 32);
@@ -1559,6 +1642,7 @@ class ChartPane {
   _renderSubpanes(candles, visRange, subpanes, mainAreaH, subpaneH, chartW) {
     const ctx = this.ctx;
     const closes = IndicatorsEngine.getCloses(candles);
+    const theme = this.options.theme || {};
 
     for (let s = 0; s < subpanes.length; s++) {
       const ind = subpanes[s];
@@ -1568,7 +1652,7 @@ class ChartPane {
 
       ctx.save();
       // Separator Line
-      ctx.strokeStyle = '#232936';
+      ctx.strokeStyle = theme.subpaneSep || theme.borderScale || '#232936';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(0, topY);
@@ -1585,7 +1669,7 @@ class ChartPane {
         const y50 = botY - (50 / 100) * h;
         const y30 = botY - (os / 100) * h;
 
-        ctx.strokeStyle = '#334155';
+        ctx.strokeStyle = theme.refLine || theme.gridColor || '#334155';
         ctx.setLineDash([3, 3]);
         ctx.strokeRect(0, y70, chartW, 0.1);
         ctx.strokeRect(0, y50, chartW, 0.1);
@@ -1607,7 +1691,7 @@ class ChartPane {
         }
         ctx.stroke();
 
-        ctx.fillStyle = '#94a3b8';
+        ctx.fillStyle = theme.textColor || '#94a3b8';
         ctx.font = '10px JetBrains Mono, monospace';
         const lastRsi = rsiVals[rsiVals.length - 1];
         ctx.fillText(`RSI (${ind.params?.length || 14}): ${lastRsi ? lastRsi.toFixed(1) : '--'}`, 10, topY + 16);
@@ -1622,7 +1706,7 @@ class ChartPane {
 
         const midY = topY + h / 2;
         // Zero Line
-        ctx.strokeStyle = '#334155';
+        ctx.strokeStyle = theme.refLine || theme.gridColor || '#334155';
         ctx.beginPath();
         ctx.moveTo(0, midY);
         ctx.lineTo(chartW, midY);
@@ -1664,7 +1748,7 @@ class ChartPane {
         }
         ctx.stroke();
 
-        ctx.fillStyle = '#94a3b8';
+        ctx.fillStyle = theme.textColor || '#94a3b8';
         ctx.font = '10px JetBrains Mono, monospace';
         const lastMacd = res.macd[res.macd.length - 1];
         const lastSig = res.signal[res.signal.length - 1];
@@ -1675,7 +1759,7 @@ class ChartPane {
         const y80 = botY - 0.8 * h;
         const y20 = botY - 0.2 * h;
         const y50 = botY - 0.5 * h;
-        ctx.strokeStyle = '#334155';
+        ctx.strokeStyle = theme.refLine || theme.gridColor || '#334155';
         ctx.setLineDash([3, 3]);
         ctx.strokeRect(0, y80, chartW, 0.1);
         ctx.strokeRect(0, y50, chartW, 0.1);
@@ -1712,7 +1796,7 @@ class ChartPane {
         }
         ctx.stroke();
 
-        ctx.fillStyle = '#94a3b8';
+        ctx.fillStyle = theme.textColor || '#94a3b8';
         ctx.font = '10px JetBrains Mono, monospace';
         const lastK = srsi.k[srsi.k.length - 1];
         const lastD = srsi.d[srsi.d.length - 1];
@@ -1743,7 +1827,7 @@ class ChartPane {
         }
         ctx.stroke();
 
-        ctx.fillStyle = '#94a3b8';
+        ctx.fillStyle = theme.textColor || '#94a3b8';
         ctx.font = '10px JetBrains Mono, monospace';
         const lastAtr = atrVals[atrVals.length - 1];
         ctx.fillText(`ATR (${ind.params?.length || 14}): ${lastAtr !== null && !isNaN(lastAtr) ? this.formatPrice(lastAtr) : '--'}`, 10, topY + 16);
@@ -2041,13 +2125,13 @@ class ChartPane {
         // Reference Horizontal Lines
         for (const hl of res.hlines) {
           const y = botY - ((hl.value - minVal) / span) * h;
-          ctx.strokeStyle = hl.color || '#475569';
+          ctx.strokeStyle = hl.color || theme.refLine || '#475569';
           ctx.setLineDash(hl.dashed ? [3, 3] : []);
           ctx.beginPath();
           ctx.moveTo(0, y);
           ctx.lineTo(chartW, y);
           ctx.stroke();
-          ctx.fillStyle = hl.color || '#64748b';
+          ctx.fillStyle = hl.color || theme.textColor || '#64748b';
           ctx.font = '9px JetBrains Mono, monospace';
           ctx.fillText(hl.label || String(hl.value), chartW - 42, y - 2);
         }
@@ -2070,7 +2154,7 @@ class ChartPane {
           ctx.stroke();
         }
 
-        ctx.fillStyle = '#94a3b8';
+        ctx.fillStyle = theme.textColor || '#94a3b8';
         ctx.font = '10px JetBrains Mono, monospace';
         const title = res.plots.map(p => p.name).join(' / ') || 'Custom Script';
         ctx.fillText(title, 10, topY + 16);
@@ -2149,19 +2233,30 @@ class ChartPane {
     const intervalMap = {
       '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800,
       '1h': 3600, '2h': 7200, '4h': 14400, '6h': 21600, '12h': 43200,
-      '1d': 86400, '1w': 604800
+      '1d': 86400, '1D': 86400,
+      '3d': 259200, '3D': 259200,
+      '5d': 432000, '5D': 432000,
+      '1w': 604800, '1W': 604800,
+      '2w': 1209600, '2W': 1209600,
+      '1M': 2592000,
+      '3M': 7776000,
+      '6M': 15552000,
+      '1y': 31536000, '1Y': 31536000
     };
     const sec = intervalMap[this.options.interval] || 3600;
     const nowSec = Math.floor(Date.now() / 1000);
     const closeTime = lastBarTime + sec;
     let diff = closeTime - nowSec;
     if (diff < 0) diff = 0;
-    const m = Math.floor(diff / 60);
+    const days = Math.floor(diff / 86400);
+    const hours = Math.floor((diff % 86400) / 3600);
+    const m = Math.floor((diff % 3600) / 60);
     const s = diff % 60;
-    if (m >= 60) {
-      const h = Math.floor(m / 60);
-      const remM = m % 60;
-      return `${h}h ${remM.toString().padStart(2, '0')}m`;
+    if (days > 0) {
+      return `${days}d ${hours}h`;
+    }
+    if (hours > 0) {
+      return `${hours}h ${m.toString().padStart(2, '0')}m`;
     }
     return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   }
@@ -2188,6 +2283,7 @@ class ChartPane {
     ctx.font = '10px JetBrains Mono, monospace';
     ctx.textAlign = 'center';
 
+    const tf = this.options.interval || '';
     const intervalBars = Math.max(8, Math.floor(90 / this.barSpacing));
     for (let b = visRange.start; b <= visRange.end; b++) {
       if (b % intervalBars === 0 && candles[b]) {
@@ -2196,7 +2292,16 @@ class ChartPane {
         const dt = new Date(candles[b].time * 1000);
         const timeStr = `${dt.getUTCHours().toString().padStart(2, '0')}:${dt.getUTCMinutes().toString().padStart(2, '0')}`;
         const dateStr = `${dt.getUTCMonth() + 1}/${dt.getUTCDate()}`;
-        const labelText = (this.options.interval.includes('d') || this.options.interval.includes('w')) ? dateStr : timeStr;
+
+        let labelText = timeStr;
+        if (tf.includes('y') || tf.includes('Y')) {
+          labelText = `${dt.getUTCFullYear()}`;
+        } else if (tf.includes('M')) {
+          labelText = `${dt.getUTCFullYear()}-${(dt.getUTCMonth() + 1).toString().padStart(2, '0')}`;
+        } else if (tf.includes('d') || tf.includes('D') || tf.includes('w') || tf.includes('W')) {
+          labelText = dateStr;
+        }
+
         ctx.fillText(labelText, x, timeY + Math.floor(timeH / 2) + 4);
       }
     }
@@ -2229,9 +2334,9 @@ class ChartPane {
       ctx.stroke();
 
       // Price Tag on Scale
-      ctx.fillStyle = '#1e293b';
+      ctx.fillStyle = theme.crosshairTagBg || '#1e293b';
       ctx.fillRect(chartArea.w, ch.y - 10, chartArea.priceScaleW, 20);
-      ctx.fillStyle = '#f8fafc';
+      ctx.fillStyle = theme.crosshairTagText || '#f8fafc';
       ctx.font = '11px JetBrains Mono, monospace';
       ctx.textAlign = 'left';
       ctx.fillText(this.formatPrice(ch.price), chartArea.w + 6, ch.y + 4);
@@ -2240,10 +2345,20 @@ class ChartPane {
     // Time Tag on Bottom Scale
     if (ch.x >= 0 && ch.x <= chartArea.w && ch.time > 0) {
       const dt = new Date(ch.time * 1000);
-      const str = `${dt.getUTCFullYear()}-${(dt.getUTCMonth() + 1).toString().padStart(2, '0')}-${dt.getUTCDate().toString().padStart(2, '0')} ${dt.getUTCHours().toString().padStart(2, '0')}:${dt.getUTCMinutes().toString().padStart(2, '0')}`;
-      ctx.fillStyle = '#1e293b';
+      const tf = this.options.interval || '';
+      let str = '';
+      if (tf.includes('y') || tf.includes('Y')) {
+        str = `${dt.getUTCFullYear()}`;
+      } else if (tf.includes('M')) {
+        str = `${dt.getUTCFullYear()}-${(dt.getUTCMonth() + 1).toString().padStart(2, '0')}`;
+      } else if (tf.includes('d') || tf.includes('D') || tf.includes('w') || tf.includes('W')) {
+        str = `${dt.getUTCFullYear()}-${(dt.getUTCMonth() + 1).toString().padStart(2, '0')}-${dt.getUTCDate().toString().padStart(2, '0')}`;
+      } else {
+        str = `${dt.getUTCFullYear()}-${(dt.getUTCMonth() + 1).toString().padStart(2, '0')}-${dt.getUTCDate().toString().padStart(2, '0')} ${dt.getUTCHours().toString().padStart(2, '0')}:${dt.getUTCMinutes().toString().padStart(2, '0')}`;
+      }
+      ctx.fillStyle = theme.crosshairTagBg || '#1e293b';
       ctx.fillRect(ch.x - 65, this.height - chartArea.timeScaleH, 130, chartArea.timeScaleH);
-      ctx.fillStyle = '#f8fafc';
+      ctx.fillStyle = theme.crosshairTagText || '#f8fafc';
       ctx.font = '10px JetBrains Mono, monospace';
       ctx.textAlign = 'center';
       ctx.fillText(str, ch.x, this.height - 8);

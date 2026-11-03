@@ -7,10 +7,12 @@ Zero external dependencies (Python stdlib urllib only).
 """
 
 import json
+import ssl
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
@@ -23,6 +25,19 @@ HEADERS = {
 
 _CACHE = {}
 _CACHE_TTL = 10.0  # seconds
+
+def _normalize_interval(interval: str) -> str:
+    raw = (interval or "1d").strip()
+    if raw == "1M" or raw.lower() in ("1mo", "1month", "month"):
+        return "1M"
+    if raw == "3M" or raw.lower() in ("3mo", "3month"):
+        return "3M"
+    if raw == "6M" or raw.lower() in ("6mo", "6month"):
+        return "6M"
+    if raw in ("1y", "1Y") or raw.lower() in ("1yr", "1year", "year"):
+        return "1Y"
+    return raw.lower()
+
 
 YAHOO_INTERVAL_MAP = {
     "1m": ("1m", "5d"),
@@ -37,13 +52,154 @@ YAHOO_INTERVAL_MAP = {
     "12h": ("1d", "2y"),
     "1d": ("1d", "2y"),
     "3d": ("1d", "5y"),
-    "1w": ("1wk", "5y")
+    "5d": ("1d", "5y"),
+    "1w": ("1wk", "5y"),
+    "2w": ("1wk", "10y"),
+    "1M": ("1mo", "10y"),
+    "3M": ("1mo", "max"),
+    "6M": ("1mo", "max"),
+    "1y": ("1mo", "max"),
+    "1Y": ("1mo", "max"),
 }
+
+
+def aggregate_yahoo_candles(candles: list, interval: str) -> list:
+    if not candles:
+        return candles
+
+    raw_int = interval.strip()
+
+    # 4h aggregation from 1h bars
+    if raw_int.lower() == "4h" and len(candles) > 8:
+        agg = []
+        for idx in range(0, len(candles), 4):
+            chunk = candles[idx:idx + 4]
+            agg.append([
+                chunk[0][0],
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2)
+            ])
+        return agg
+
+    # 3d aggregation from 1d bars
+    if raw_int in ("3d", "3D") and len(candles) >= 3:
+        agg = []
+        for idx in range(0, len(candles), 3):
+            chunk = candles[idx:idx + 3]
+            agg.append([
+                chunk[0][0],
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2)
+            ])
+        return agg
+
+    # 5d aggregation from 1d bars
+    if raw_int in ("5d", "5D") and len(candles) >= 5:
+        agg = []
+        for idx in range(0, len(candles), 5):
+            chunk = candles[idx:idx + 5]
+            agg.append([
+                chunk[0][0],
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2)
+            ])
+        return agg
+
+    # 2w aggregation from 1wk bars
+    if raw_int in ("2w", "2W") and len(candles) >= 2:
+        agg = []
+        for idx in range(0, len(candles), 2):
+            chunk = candles[idx:idx + 2]
+            agg.append([
+                chunk[0][0],
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2)
+            ])
+        return agg
+
+    # 3M aggregation from 1mo bars
+    if raw_int == "3M":
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
+            q = (dt.month - 1) // 3
+            key = f"{dt.year}-Q{q}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append([
+                chunk[0][0],
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2)
+            ])
+        return agg
+
+    # 6M aggregation from 1mo bars
+    if raw_int == "6M":
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
+            half = (dt.month - 1) // 6
+            key = f"{dt.year}-H{half}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append([
+                chunk[0][0],
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2)
+            ])
+        return agg
+
+    # 1Y aggregation from 1mo bars
+    if raw_int in ("1y", "1Y"):
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
+            key = f"{dt.year}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append([
+                chunk[0][0],
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2)
+            ])
+        return agg
+
+    return candles
 
 
 def _fetch_yahoo_chart(symbol: str, interval: str = "1d", range_param: str = None) -> dict:
     sym = symbol.upper().strip()
-    norm_int = interval.lower().strip()
+    norm_int = _normalize_interval(interval)
     yf_int, default_range = YAHOO_INTERVAL_MAP.get(norm_int, ("1d", "2y"))
     yf_range = range_param.strip() if range_param else default_range
 
@@ -61,10 +217,19 @@ def _fetch_yahoo_chart(symbol: str, interval: str = "1d", range_param: str = Non
     for u in urls:
         try:
             req = urllib.request.Request(u, headers=HEADERS)
-            with urllib.request.urlopen(req, timeout=6.0) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                _CACHE[cache_key] = {"ts": time.time(), "data": data}
-                return data
+            try:
+                with urllib.request.urlopen(req, timeout=6.0) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    _CACHE[cache_key] = {"ts": time.time(), "data": data}
+                    return data
+            except urllib.error.URLError as e:
+                if "CERTIFICATE_VERIFY_FAILED" in str(e):
+                    ctx = ssl._create_unverified_context()
+                    with urllib.request.urlopen(req, timeout=6.0, context=ctx) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                        _CACHE[cache_key] = {"ts": time.time(), "data": data}
+                        return data
+                raise
         except Exception as e:
             last_err = e
 
@@ -108,21 +273,8 @@ def get_klines_data(symbol: str, interval: str = "1d", range_param: str = None) 
             round(float(v), 2)
         ])
 
-    # 4h aggregation from 1h bars if requested
-    norm_int = interval.lower().strip()
-    if norm_int == "4h" and len(candles) > 8:
-        agg = []
-        for idx in range(0, len(candles), 4):
-            chunk = candles[idx:idx + 4]
-            agg.append([
-                chunk[0][0],
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        candles = agg
+    # Aggregate candles for intervals that require grouping (4h, 3d, 5d, 2w, 3M, 6M, 1Y)
+    candles = aggregate_yahoo_candles(candles, interval)
 
     return {
         "candles": candles,

@@ -47,7 +47,14 @@
         <button class="btn btn-tf active" data-tf="1h">1h</button>
         <button class="btn btn-tf" data-tf="4h">4h</button>
         <button class="btn btn-tf" data-tf="1d">1D</button>
+        <button class="btn btn-tf" data-tf="3d">3D</button>
+        <button class="btn btn-tf" data-tf="5d">5D</button>
         <button class="btn btn-tf" data-tf="1w">1W</button>
+        <button class="btn btn-tf" data-tf="2w">2W</button>
+        <button class="btn btn-tf" data-tf="1M">1M</button>
+        <button class="btn btn-tf" data-tf="3M">3M</button>
+        <button class="btn btn-tf" data-tf="6M">6M</button>
+        <button class="btn btn-tf" data-tf="1Y">1Y</button>
       </div>
 
       <div class="toolbar-divider"></div>
@@ -583,21 +590,26 @@
   <dialog class="native-modal" id="dialog-indicators">
     <div class="modal-box modal-lg">
       <div class="modal-header">
-        <div style="display: flex; align-items: center; gap: 0.5rem;">
-          <span style="font-size: 1.25rem; color: var(--color-accent); font-weight: 800;">ƒx</span>
-          <h3 style="margin: 0; font-size: 1.05rem;">ინდიკატორები და მეტრიკები (Indicators & Metrics)</h3>
+        <div class="modal-title-wrap">
+          <span class="modal-title-icon">ƒx</span>
+          <div>
+            <h3 style="margin: 0; font-size: 1.05rem;">ინდიკატორები და მეტრიკები (Indicators & Metrics)</h3>
+            <span class="modal-subtitle">აირჩიეთ გრაფიკის ფენები და ქვედა პანელის ოსცილატორები</span>
+          </div>
         </div>
-        <button class="btn-close-dialog" data-close="dialog-indicators">✕</button>
+        <button type="button" class="btn-close-dialog" data-close="dialog-indicators" title="დახურვა">✕</button>
       </div>
 
       <div class="indicator-search-header">
         <div class="indicator-search-input-wrap">
+          <span class="search-lens">🔍</span>
           <input type="text" id="input-search-indicators" placeholder="ძებნა (Search indicators, e.g. RSI, EMA, SAR, Keltner, Volume...)" autocomplete="off">
+          <button type="button" id="btn-clear-ind-search" class="btn-clear-search" title="გასუფთავება" style="display: none;">✕</button>
         </div>
         <div class="indicator-filter-chips">
-          <button class="chip-filter active" data-filter="all">ყველა (All)</button>
-          <button class="chip-filter" data-filter="overlay">გრაფიკის ფენები (Overlays)</button>
-          <button class="chip-filter" data-filter="oscillator">ოსცილატორები (Oscillators)</button>
+          <button type="button" class="chip-filter active" data-filter="all">ყველა (32)</button>
+          <button type="button" class="chip-filter" data-filter="overlay">გრაფიკის ფენები (19)</button>
+          <button type="button" class="chip-filter" data-filter="oscillator">ოსცილატორები (13)</button>
         </div>
       </div>
 
@@ -606,8 +618,11 @@
           <!-- Left: Main Chart Overlays -->
           <div class="indicator-group-col" data-col="overlay">
             <div class="col-title-bar">
-              <h4>Main Chart Overlays</h4>
-              <span class="col-badge">18 ინდიკატორი</span>
+              <div class="col-title-left">
+                <span class="col-icon">📈</span>
+                <h4>გრაფიკის ფენები (Main Chart Overlays)</h4>
+              </div>
+              <span class="col-badge">19 ინდიკატორი</span>
             </div>
 
             <!-- EMA 20 -->
@@ -742,6 +757,18 @@
               <span class="ind-tag tag-overlay">Overlay</span>
             </label>
 
+            <!-- Gaussian Channel -->
+            <label class="ind-card" data-category="overlay" data-name="gaussian channel გაუსის არხი გაუსი dw donovanwall ehlers volatility band 144 4">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-gaussian">
+                <div>
+                  <div class="ind-name">Gaussian Channel (144, 4, 1.414) <span class="color-dot" style="background: #10b981;"></span></div>
+                  <div class="ind-desc">გაუსის არხი - Ehlers/DonovanWall multi-pole Gaussian filter & FTR bands</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
+            </label>
+
             <!-- VWAP -->
             <label class="ind-card" data-category="overlay" data-name="vwap volume weighted average price">
               <div class="ind-card-left">
@@ -830,7 +857,10 @@
           <!-- Right: Sub-pane Oscillators -->
           <div class="indicator-group-col" data-col="oscillator">
             <div class="col-title-bar">
-              <h4>Sub-pane Oscillators</h4>
+              <div class="col-title-left">
+                <span class="col-icon">📊</span>
+                <h4>ქვედა პანელის ოსცილატორები (Sub-pane Oscillators)</h4>
+              </div>
               <span class="col-badge">13 ოსცილატორი</span>
             </div>
 
@@ -991,9 +1021,19 @@
             </label>
           </div>
         </div>
+
+        <!-- Empty search state -->
+        <div class="ind-empty-state" id="indicators-empty-state" style="display: none;">
+          <div class="ind-empty-icon">🔍</div>
+          <h4>შესატყვისი ინდიკატორი ვერ მოიძებნა</h4>
+          <p>სცადეთ სხვა საძიებო სიტყვა (მაგ. RSI, EMA, Bollinger, Volume...)</p>
+        </div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-primary btn-close-dialog" data-close="dialog-indicators">დახურვა (Done)</button>
+        <div class="modal-footer-left">
+          <span id="indicators-active-count" class="ind-active-count">0 აქტიური ინდიკატორი</span>
+        </div>
+        <button type="button" class="btn btn-primary" data-close="dialog-indicators">დახურვა (Done)</button>
       </div>
     </div>
   </dialog>
