@@ -19,12 +19,15 @@
     paneConfigs: [
       {
         symbol: 'BTCUSDT',
-        interval: '1h',
+        interval: '1W',
         chartType: 'candles',
+        showVolume: true,
+        showVpvr: false,
+        showOrderbookWalls: false,
         indicators: [
-          { id: 'ema_20', mappingId: 'ind-ema-20', type: 'EMA', overlay: true, enabled: true, params: { length: 20, color: '#3b82f6', width: 1.8 } },
-          { id: 'ema_50', mappingId: 'ind-ema-50', type: 'EMA', overlay: true, enabled: true, params: { length: 50, color: '#f59e0b', width: 1.8 } },
-          { id: 'ema_200', mappingId: 'ind-ema-200', type: 'EMA', overlay: true, enabled: true, params: { length: 200, color: '#a855f7', width: 2.2 } }
+          { id: 'gaussian_1', mappingId: 'ind-gaussian', type: 'GAUSSIAN', overlay: true, enabled: true, params: { period: 144, poles: 4, mult: 1.414 } },
+          { id: 'macd_1', mappingId: 'ind-macd', type: 'MACD', overlay: false, enabled: true, params: { fast: 12, slow: 26, signal: 9 } },
+          { id: 'stoch_rsi_1', mappingId: 'ind-stoch-rsi', type: 'STOCH_RSI', overlay: false, enabled: true, params: { rsiPeriod: 14, stochPeriod: 14, kSmooth: 3, dSmooth: 3 } }
         ]
       },
       { symbol: 'ETHUSDT', interval: '4h', chartType: 'candles' },
@@ -33,7 +36,12 @@
     ],
     watchlist: [],
     binanceTickers: [],
-    pinnedTfs: JSON.parse(localStorage.getItem('ocs.pinned_tfs') || '["1m", "5m", "15m", "1h", "4h", "1D"]'),
+    pinnedTfs: JSON.parse(localStorage.getItem('ocs.pinned_tfs') || '["1m", "5m", "15m", "1h", "4h", "1D", "1W"]'),
+    activeWorkspaceId: null,
+    activeWorkspaceName: 'Default Pro Workspace',
+    workspacesList: [],
+    obMode: 'ladder',
+    obTickSize: 'auto',
     openTrades: [],
     alerts: [],
     customScripts: [],
@@ -129,7 +137,7 @@
 
   const DEFAULT_STATIC_WORKSPACES = [{
     id: 1,
-    name: "ნაგულისხმევი სამუშაო სივრცე",
+    name: "Default Pro Workspace",
     isActive: true,
     layout: "1x1",
     syncCrosshair: true,
@@ -152,18 +160,17 @@
       {
         paneIndex: 0,
         symbol: "BTCUSDT",
-        interval: "1h",
+        interval: "1W",
         chartType: "candles",
         scaleMode: "normal",
         showVolume: true,
-        showVpvr: true,
-        showOrderbookWalls: true,
+        showVpvr: false,
+        showOrderbookWalls: false,
         showTradeLines: true,
         indicators: [
-          { id: "ema_20", type: "EMA", overlay: true, enabled: true, params: { length: 20, color: "#3b82f6", width: 1.8 } },
-          { id: "ema_50", type: "EMA", overlay: true, enabled: true, params: { length: 50, color: "#f59e0b", width: 1.8 } },
-          { id: "ema_200", type: "EMA", overlay: true, enabled: true, params: { length: 200, color: "#a855f7", width: 2.2 } },
-          { id: "rsi_14", type: "RSI", overlay: false, enabled: true, params: { length: 14, color: "#f7931a", overbought: 70, oversold: 30 } }
+          { id: "gaussian_1", mappingId: "ind-gaussian", type: "GAUSSIAN", overlay: true, enabled: true, params: { period: 144, poles: 4, mult: 1.414 } },
+          { id: "macd_1", mappingId: "ind-macd", type: "MACD", overlay: false, enabled: true, params: { fast: 12, slow: 26, signal: 9 } },
+          { id: "stoch_rsi_1", mappingId: "ind-stoch-rsi", type: "STOCH_RSI", overlay: false, enabled: true, params: { rsiPeriod: 14, stochPeriod: 14, kSmooth: 3, dSmooth: 3 } }
         ]
       },
       {
@@ -318,8 +325,8 @@
   }
 
   const BINANCE_INTERVAL_MAP = {
-    '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m',
-    '1h': '1h', '2h': '2h', '4h': '4h', '6h': '6h', '12h': '12h',
+    '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '45m': '15m',
+    '1h': '1h', '2h': '2h', '3h': '1h', '4h': '4h', '6h': '6h', '12h': '12h',
     '1d': '1d', '1D': '1d',
     '3d': '3d', '3D': '3d',
     '5d': '1d', '5D': '1d',
@@ -337,6 +344,58 @@
     const avgStep = candles.length > 1
       ? (candles[candles.length - 1].time - candles[0].time) / (candles.length - 1)
       : 0;
+
+    // 45m from 15m bars
+    if (rawTf.toLowerCase() === '45m' && candles.length > 1) {
+      if (avgStep >= 2500) return candles;
+      const groups = new Map();
+      candles.forEach(c => {
+        const dt = new Date(c.time * 1000);
+        const dateHour = `${dt.getUTCFullYear()}-${dt.getUTCMonth()+1}-${dt.getUTCDate()}_${dt.getUTCHours()}`;
+        const slot = Math.floor(dt.getUTCMinutes() / 45);
+        const key = `${dateHour}_${slot}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(c);
+      });
+      const agg = [];
+      groups.forEach(chunk => {
+        agg.push({
+          time: chunk[0].time,
+          open: chunk[0].open,
+          high: Math.max(...chunk.map(c => c.high)),
+          low: Math.min(...chunk.map(c => c.low)),
+          close: chunk[chunk.length - 1].close,
+          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
+        });
+      });
+      return agg;
+    }
+
+    // 3h from 1h bars
+    if (rawTf.toLowerCase() === '3h' && candles.length > 1) {
+      if (avgStep >= 10000) return candles;
+      const groups = new Map();
+      candles.forEach(c => {
+        const dt = new Date(c.time * 1000);
+        const dateKey = `${dt.getUTCFullYear()}-${dt.getUTCMonth()+1}-${dt.getUTCDate()}`;
+        const slot = Math.floor(dt.getUTCHours() / 3);
+        const key = `${dateKey}_${slot}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(c);
+      });
+      const agg = [];
+      groups.forEach(chunk => {
+        agg.push({
+          time: chunk[0].time,
+          open: chunk[0].open,
+          high: Math.max(...chunk.map(c => c.high)),
+          low: Math.min(...chunk.map(c => c.low)),
+          close: chunk[chunk.length - 1].close,
+          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
+        });
+      });
+      return agg;
+    }
 
     if (rawTf === '4h' || rawTf === '4H') {
       if (candles.length < 2 || avgStep >= 13000) return candles; // Already 4h bars
@@ -650,9 +709,25 @@
           const list = JSON.parse(localStorage.getItem('ocs.workspaces') || '[]');
           return makeJsonResponse(list);
         }
+        if (method === 'DELETE') {
+          const wsId = parseInt(u.searchParams.get('id') || '0');
+          let list = JSON.parse(localStorage.getItem('ocs.workspaces') || '[]');
+          const beforeLen = list.length;
+          list = list.filter(w => w.id !== wsId);
+          if (list.length === 0) {
+            list = JSON.parse(JSON.stringify(DEFAULT_STATIC_WORKSPACES));
+          } else if (!list.some(w => w.isActive)) {
+            list[0].isActive = true;
+          }
+          localStorage.setItem('ocs.workspaces', JSON.stringify(list));
+          return makeJsonResponse({ success: list.length < beforeLen, id: wsId });
+        }
         if (method === 'POST') {
           const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
           let list = JSON.parse(localStorage.getItem('ocs.workspaces') || '[]');
+          if (payload.isActive) {
+            list.forEach(w => w.isActive = false);
+          }
           let savedWs;
           if (payload.id) {
             const idx = list.findIndex(w => w.id === payload.id);
@@ -1514,6 +1589,94 @@
     });
   }
 
+  // --- Modern Web Interest-Triggered Educational Tooltips (WCAG 2.1 SC 1.4.13) ---
+  function setupRichTooltips() {
+    const tooltip = document.getElementById('ocs-rich-tooltip');
+    const titleEl = document.getElementById('ocs-tooltip-title');
+    const bodyEl = document.getElementById('ocs-tooltip-body');
+    if (!tooltip || !titleEl || !bodyEl) return;
+
+    let activeTrigger = null;
+    let hideTimer = null;
+
+    function showTooltip(el) {
+      if (hideTimer) clearTimeout(hideTimer);
+      const title = el.getAttribute('data-tooltip-title');
+      const body = el.getAttribute('data-tooltip-body');
+      if (!title && !body) return;
+
+      activeTrigger = el;
+      titleEl.textContent = title || '';
+      titleEl.style.display = title ? 'flex' : 'none';
+      bodyEl.textContent = body || '';
+
+      tooltip.classList.remove('hidden');
+      tooltip.setAttribute('aria-hidden', 'false');
+
+      const rect = el.getBoundingClientRect();
+      const tipW = 280;
+      let left = rect.left + rect.width / 2 - tipW / 2;
+      let top = rect.bottom + 8;
+
+      if (left < 10) left = 10;
+      if (left + tipW > window.innerWidth - 10) {
+        left = window.innerWidth - tipW - 10;
+      }
+      if (top + 120 > window.innerHeight && rect.top > 120) {
+        top = Math.max(10, rect.top - 8 - tooltip.offsetHeight);
+      }
+
+      tooltip.style.left = `${left}px`;
+      tooltip.style.top = `${top}px`;
+      tooltip.style.width = `${tipW}px`;
+    }
+
+    function scheduleHide() {
+      if (hideTimer) clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        tooltip.classList.add('hidden');
+        tooltip.setAttribute('aria-hidden', 'true');
+        activeTrigger = null;
+      }, 180);
+    }
+
+    document.addEventListener('mouseover', (e) => {
+      const trigger = e.target.closest('[data-tooltip-title], [data-tooltip-body]');
+      if (trigger) {
+        showTooltip(trigger);
+      } else if (!e.target.closest('#ocs-rich-tooltip')) {
+        scheduleHide();
+      }
+    });
+
+    document.addEventListener('focusin', (e) => {
+      const trigger = e.target.closest('[data-tooltip-title], [data-tooltip-body]');
+      if (trigger) showTooltip(trigger);
+    });
+
+    document.addEventListener('focusout', (e) => {
+      if (!e.relatedTarget || !e.relatedTarget.closest('#ocs-rich-tooltip')) {
+        scheduleHide();
+      }
+    });
+
+    tooltip.addEventListener('mouseenter', () => {
+      if (hideTimer) clearTimeout(hideTimer);
+    });
+
+    tooltip.addEventListener('mouseleave', () => {
+      scheduleHide();
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        tooltip.classList.add('hidden');
+        tooltip.setAttribute('aria-hidden', 'true');
+        activeTrigger = null;
+      }
+    });
+  }
+
   // --- 1. Initialization ---
   async function init() {
     applyAppTheme(state.currentTheme);
@@ -1530,6 +1693,7 @@
     setupStrategyTester();
     setupSidebar();
     setupModals();
+    setupRichTooltips();
     setupKeyboardShortcuts();
     setupTypeOnChart();
     setupMobileSwipeToDismiss();
@@ -1737,10 +1901,286 @@
     }
   }
 
+  // --- Sessions / Workspaces Persistence & Manager ---
+  let _saveWsTimeout = null;
+  function saveWorkspacePanesState() {
+    if (_saveWsTimeout) clearTimeout(_saveWsTimeout);
+    _saveWsTimeout = setTimeout(async () => {
+      try {
+        const panesData = state.panes.map((p, idx) => {
+          const cfg = state.paneConfigs[idx] || {};
+          return {
+            paneIndex: idx,
+            symbol: p.options.symbol || cfg.symbol || 'BTCUSDT',
+            interval: p.options.interval || cfg.interval || '1W',
+            chartType: p.options.chartType || cfg.chartType || 'candles',
+            scaleMode: p.options.scaleMode || 'normal',
+            showVolume: p.options.showVolume !== undefined ? p.options.showVolume : true,
+            showVpvr: p.options.showVpvr !== undefined ? p.options.showVpvr : false,
+            showOrderbookWalls: p.options.showOrderbookWalls !== undefined ? p.options.showOrderbookWalls : false,
+            showTradeLines: p.options.showTradeLines !== undefined ? p.options.showTradeLines : true,
+            indicators: p.indicators || cfg.indicators || []
+          };
+        });
+
+        const payload = {
+          id: state.activeWorkspaceId,
+          name: state.activeWorkspaceName || 'Default Pro Workspace',
+          layout: state.layout,
+          syncCrosshair: state.syncCrosshair,
+          syncSymbol: state.syncSymbol,
+          syncTimeframe: state.syncTimeframe,
+          panes: panesData,
+          isActive: true
+        };
+
+        const resp = await apiFetch('/api/workspaces', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (resp.ok) {
+          const res = await resp.json();
+          if (res && res.id) {
+            state.activeWorkspaceId = res.id;
+            state.activeWorkspaceName = res.name;
+            const label = document.getElementById('active-workspace-label');
+            if (label) label.textContent = res.name;
+          }
+        }
+      } catch (e) {
+        console.warn('Auto-save workspace error:', e);
+      }
+    }, 300);
+  }
+
+  async function applyWorkspace(ws) {
+    if (!ws) return;
+    state.activeWorkspaceId = ws.id;
+    state.activeWorkspaceName = ws.name || 'Default Pro Workspace';
+
+    const label = document.getElementById('active-workspace-label');
+    if (label) label.textContent = state.activeWorkspaceName;
+
+    state.syncCrosshair = ws.syncCrosshair !== undefined ? !!ws.syncCrosshair : true;
+    state.syncSymbol = ws.syncSymbol !== undefined ? !!ws.syncSymbol : false;
+    state.syncTimeframe = ws.syncTimeframe !== undefined ? !!ws.syncTimeframe : false;
+
+    const chkCrosshair = document.getElementById('sync-crosshair');
+    if (chkCrosshair) chkCrosshair.checked = state.syncCrosshair;
+    const chkSymbol = document.getElementById('sync-symbol');
+    if (chkSymbol) chkSymbol.checked = state.syncSymbol;
+    const chkTF = document.getElementById('sync-tf');
+    if (chkTF) chkTF.checked = state.syncTimeframe;
+
+    if (Array.isArray(ws.panes) && ws.panes.length > 0) {
+      ws.panes.forEach((p, idx) => {
+        if (!state.paneConfigs[idx]) state.paneConfigs[idx] = {};
+        state.paneConfigs[idx].symbol = p.symbol || 'BTCUSDT';
+        state.paneConfigs[idx].interval = p.interval || '1W';
+        state.paneConfigs[idx].chartType = p.chartType || 'candles';
+        state.paneConfigs[idx].scaleMode = p.scaleMode || 'normal';
+        state.paneConfigs[idx].showVolume = p.showVolume !== undefined ? p.showVolume : true;
+        state.paneConfigs[idx].showVpvr = p.showVpvr !== undefined ? p.showVpvr : false;
+        state.paneConfigs[idx].showOrderbookWalls = p.showOrderbookWalls !== undefined ? p.showOrderbookWalls : false;
+        state.paneConfigs[idx].indicators = Array.isArray(p.indicators) ? p.indicators : [];
+      });
+    }
+
+    setLayout(ws.layout || '1x1');
+
+    state.panes.forEach((pane, idx) => {
+      const cfg = state.paneConfigs[idx];
+      if (cfg) {
+        pane.options.symbol = cfg.symbol || pane.options.symbol;
+        pane.options.interval = cfg.interval || pane.options.interval;
+        pane.options.chartType = cfg.chartType || pane.options.chartType;
+        pane.options.scaleMode = cfg.scaleMode || pane.options.scaleMode;
+        pane.options.showVolume = cfg.showVolume !== undefined ? cfg.showVolume : pane.options.showVolume;
+        pane.options.showVpvr = cfg.showVpvr !== undefined ? cfg.showVpvr : pane.options.showVpvr;
+        pane.options.showOrderbookWalls = cfg.showOrderbookWalls !== undefined ? cfg.showOrderbookWalls : pane.options.showOrderbookWalls;
+        if (cfg.indicators) {
+          pane.indicators = JSON.parse(JSON.stringify(cfg.indicators));
+        }
+        loadPaneData(pane, true);
+      }
+    });
+
+    renderTimeframeBar();
+    syncIndicatorModalWithActivePane();
+  }
+
+  function setupWorkspacesManager() {
+    const btn = document.getElementById('btn-workspaces');
+    const menu = document.getElementById('menu-workspaces');
+    if (!btn || !menu) return;
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isHidden = menu.classList.contains('hidden');
+      document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.add('hidden'));
+      if (isHidden) {
+        renderWorkspacesMenu();
+        menu.classList.remove('hidden');
+        const rect = btn.getBoundingClientRect();
+        menu.style.top = `${rect.bottom + 6}px`;
+        menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 320))}px`;
+      }
+    });
+
+    window.addEventListener('click', (e) => {
+      if (menu && !menu.contains(e.target) && e.target !== btn) {
+        menu.classList.add('hidden');
+      }
+    });
+
+    const btnSaveCurrent = document.getElementById('btn-ws-save-current');
+    if (btnSaveCurrent) {
+      btnSaveCurrent.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        saveWorkspacePanesState();
+        showToast(`სესია "${state.activeWorkspaceName}" წარმატებით შეინახა!`, 'success');
+        menu.classList.add('hidden');
+      });
+    }
+
+    const btnCreateNew = document.getElementById('btn-ws-create-new');
+    const inputNew = document.getElementById('input-new-ws-name');
+    if (btnCreateNew && inputNew) {
+      const handleCreate = async (e) => {
+        e.stopPropagation();
+        const name = (inputNew.value || '').trim();
+        if (!name) {
+          showToast('გთხოვთ შეიყვანოთ სესიის სახელი', 'error');
+          return;
+        }
+        const panesData = state.panes.map((p, idx) => ({
+          paneIndex: idx,
+          symbol: p.options.symbol,
+          interval: p.options.interval,
+          chartType: p.options.chartType,
+          scaleMode: p.options.scaleMode,
+          showVolume: p.options.showVolume,
+          showVpvr: p.options.showVpvr,
+          showOrderbookWalls: p.options.showOrderbookWalls,
+          showTradeLines: p.options.showTradeLines,
+          indicators: p.indicators
+        }));
+        try {
+          const resp = await apiFetch('/api/workspaces', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name,
+              layout: state.layout,
+              syncCrosshair: state.syncCrosshair,
+              syncSymbol: state.syncSymbol,
+              syncTimeframe: state.syncTimeframe,
+              panes: panesData,
+              isActive: true
+            })
+          });
+          const saved = await resp.json();
+          inputNew.value = '';
+          showToast(`ახალი სესია "${saved.name}" შეიქმნა!`, 'success');
+          await loadWorkspaces();
+          menu.classList.add('hidden');
+        } catch (err) {
+          console.error('Error creating workspace:', err);
+          showToast('სესიის შექმნა ვერ მოხერხდა', 'error');
+        }
+      };
+
+      btnCreateNew.addEventListener('click', handleCreate);
+      inputNew.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') handleCreate(e);
+      });
+    }
+  }
+
+  function renderWorkspacesMenu() {
+    const listEl = document.getElementById('ws-menu-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+
+    (state.workspacesList || []).forEach(ws => {
+      const item = document.createElement('div');
+      item.className = 'ws-item' + (ws.id === state.activeWorkspaceId ? ' active' : '');
+      item.innerHTML = `
+        <span class="ws-item-name" title="${ws.name}">${ws.name}</span>
+        <div class="ws-item-actions">
+          <button class="ws-btn-icon btn-rename-ws" title="სახელის გადარქმევა">✏️</button>
+          ${state.workspacesList.length > 1 ? '<button class="ws-btn-icon btn-delete-ws" title="სესიის წაშლა">🗑️</button>' : ''}
+        </div>
+      `;
+
+      item.querySelector('.ws-item-name').addEventListener('click', async () => {
+        if (ws.id !== state.activeWorkspaceId) {
+          try {
+            await apiFetch('/api/workspaces/activate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: ws.id })
+            });
+            await applyWorkspace(ws);
+            document.getElementById('menu-workspaces')?.classList.add('hidden');
+            showToast(`სესია გადაირთო: ${ws.name}`, 'info');
+          } catch (e) {
+            console.error('Activate workspace error:', e);
+          }
+        }
+      });
+
+      const btnRename = item.querySelector('.btn-rename-ws');
+      if (btnRename) {
+        btnRename.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const newName = prompt('შეიყვანეთ ახალი სახელი სესიისთვის:', ws.name);
+          if (newName && newName.trim() && newName.trim() !== ws.name) {
+            try {
+              await apiFetch('/api/workspaces', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ...ws, name: newName.trim(), id: ws.id })
+              });
+              await loadWorkspaces();
+              showToast('სესიის სახელი განახლდა', 'success');
+            } catch (err) {
+              console.error('Rename error:', err);
+            }
+          }
+        });
+      }
+
+      const btnDelete = item.querySelector('.btn-delete-ws');
+      if (btnDelete) {
+        btnDelete.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (confirm(`დარწმუნებული ხართ რომ გსურთ წაშალოთ სესია "${ws.name}"?`)) {
+            try {
+              await apiFetch(`/api/workspaces?id=${ws.id}`, { method: 'DELETE' });
+              await loadWorkspaces();
+              showToast('სესია წაიშალა', 'info');
+            } catch (err) {
+              console.error('Delete error:', err);
+            }
+          }
+        });
+      }
+
+      listEl.appendChild(item);
+    });
+  }
+
   function setLayout(layout) {
     state.layout = layout;
     const grid = document.getElementById('chart-grid');
     grid.className = `chart-grid layout-${layout}`;
+
+    const syncGroup = document.getElementById('sync-group');
+    if (syncGroup) {
+      syncGroup.classList.toggle('sync-disabled-1x1', layout === '1x1');
+    }
 
     document.querySelectorAll('#layout-selector button').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.layout === layout);
@@ -2085,16 +2525,61 @@
     document.querySelectorAll('#layout-selector button').forEach(btn => {
       btn.addEventListener('click', () => {
         setLayout(btn.dataset.layout);
+        saveWorkspacePanesState();
       });
     });
 
+    // Workspaces Manager Dropdown
+    setupWorkspacesManager();
+
     // Sync Checkboxes
     const chkCrosshair = document.getElementById('sync-crosshair');
-    chkCrosshair.addEventListener('change', () => state.syncCrosshair = chkCrosshair.checked);
+    if (chkCrosshair) {
+      chkCrosshair.addEventListener('change', () => {
+        state.syncCrosshair = chkCrosshair.checked;
+        saveWorkspacePanesState();
+      });
+    }
+
     const chkSymbol = document.getElementById('sync-symbol');
-    chkSymbol.addEventListener('change', () => state.syncSymbol = chkSymbol.checked);
+    if (chkSymbol) {
+      chkSymbol.addEventListener('change', () => {
+        state.syncSymbol = chkSymbol.checked;
+        if (state.syncSymbol && state.layout !== '1x1') {
+          const activePane = state.panes[state.activeSlotIndex];
+          if (activePane) {
+            const sym = activePane.options.symbol;
+            state.panes.forEach((p, idx) => {
+              if (idx !== state.activeSlotIndex) {
+                p.options.symbol = sym;
+                loadPaneData(p, true);
+              }
+            });
+          }
+        }
+        saveWorkspacePanesState();
+      });
+    }
+
     const chkTF = document.getElementById('sync-tf');
-    chkTF.addEventListener('change', () => state.syncTimeframe = chkTF.checked);
+    if (chkTF) {
+      chkTF.addEventListener('change', () => {
+        state.syncTimeframe = chkTF.checked;
+        if (state.syncTimeframe && state.layout !== '1x1') {
+          const activePane = state.panes[state.activeSlotIndex];
+          if (activePane) {
+            const tf = activePane.options.interval;
+            state.panes.forEach((p, idx) => {
+              if (idx !== state.activeSlotIndex) {
+                p.options.interval = tf;
+                loadPaneData(p, true);
+              }
+            });
+          }
+        }
+        saveWorkspacePanesState();
+      });
+    }
 
     // Bar Replay Controls
     const btnReplayToggle = document.getElementById('btn-replay-toggle');
@@ -2421,6 +2906,50 @@
         renderWatchlist(btn.dataset.cat);
       });
     });
+
+    // Order Book Mode & Controls
+    const btnObModeLadder = document.getElementById('btn-ob-mode-ladder');
+    const btnObModeWalls = document.getElementById('btn-ob-mode-walls');
+    if (btnObModeLadder && btnObModeWalls) {
+      btnObModeLadder.addEventListener('click', () => {
+        state.obMode = 'ladder';
+        btnObModeLadder.classList.add('active');
+        btnObModeWalls.classList.remove('active');
+        const activePane = state.panes[state.activeSlotIndex];
+        if (activePane && activePane.orderbook) updateOrderbookUI(activePane.orderbook);
+      });
+      btnObModeWalls.addEventListener('click', () => {
+        state.obMode = 'walls';
+        btnObModeWalls.classList.add('active');
+        btnObModeLadder.classList.remove('active');
+        const activePane = state.panes[state.activeSlotIndex];
+        if (activePane && activePane.orderbook) updateOrderbookUI(activePane.orderbook);
+      });
+    }
+
+    const selectObTick = document.getElementById('ob-tick-group');
+    if (selectObTick) {
+      selectObTick.addEventListener('change', (e) => {
+        state.obTickSize = e.target.value;
+        const activePane = state.panes[state.activeSlotIndex];
+        if (activePane && activePane.orderbook) updateOrderbookUI(activePane.orderbook);
+      });
+    }
+
+    const btnObChartWalls = document.getElementById('btn-ob-chart-walls');
+    if (btnObChartWalls) {
+      btnObChartWalls.addEventListener('click', () => {
+        const activePane = state.panes[state.activeSlotIndex];
+        if (!activePane) return;
+        activePane.options.showOrderbookWalls = !activePane.options.showOrderbookWalls;
+        btnObChartWalls.classList.toggle('active', activePane.options.showOrderbookWalls);
+        const indCheck = document.getElementById('ind-ob-walls');
+        if (indCheck) indCheck.checked = activePane.options.showOrderbookWalls;
+        activePane.render();
+        saveWorkspacePanesState();
+        showToast(`ორდერ ბუქის კედლები ჩარტზე: ${activePane.options.showOrderbookWalls ? 'ჩართულია' : 'გამორთულია'}`, 'info', 1800);
+      });
+    }
 
     // Add Symbol to Watchlist Button
     document.getElementById('btn-add-watchlist').addEventListener('click', async () => {
@@ -2852,6 +3381,7 @@
       }
     }
     setActiveSlot(state.activeSlotIndex);
+    saveWorkspacePanesState();
   }
 
   // --- Timeframe System & Pinned Bar ---
@@ -2877,6 +3407,7 @@
       }
     }
     renderTimeframeBar();
+    saveWorkspacePanesState();
   }
 
   function renderTimeframeBar() {
@@ -2961,18 +3492,48 @@
     const menu = document.getElementById('menu-tf-dropdown');
     if (!btn || !menu) return;
 
+    function positionMenu() {
+      const rect = btn.getBoundingClientRect();
+      const menuW = 200;
+      let left = rect.left;
+      let top = rect.bottom + 4;
+      if (left + menuW > window.innerWidth - 8) {
+        left = window.innerWidth - menuW - 8;
+      }
+      if (left < 8) left = 8;
+      menu.style.top = `${top}px`;
+      menu.style.left = `${left}px`;
+    }
+
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const isHidden = menu.classList.contains('hidden');
       document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.add('hidden'));
       if (isHidden) {
+        renderTimeframeDropdownMenu();
+        positionMenu();
         menu.classList.remove('hidden');
+      } else {
+        menu.classList.add('hidden');
       }
     });
 
-    window.addEventListener('click', () => {
-      if (menu) menu.classList.add('hidden');
+    window.addEventListener('click', (e) => {
+      if (menu && !menu.contains(e.target) && e.target !== btn) {
+        menu.classList.add('hidden');
+      }
     });
+
+    window.addEventListener('resize', () => {
+      if (!menu.classList.contains('hidden')) positionMenu();
+    });
+
+    const headerControls = document.querySelector('.header-controls');
+    if (headerControls) {
+      headerControls.addEventListener('scroll', () => {
+        if (!menu.classList.contains('hidden')) positionMenu();
+      }, { passive: true });
+    }
   }
 
   // --- Binance Live Tickers & Symbol Search ---
@@ -3228,63 +3789,120 @@
       document.body.appendChild(dialog);
     }
 
+    if (!ind.params) ind.params = {};
+    const p = ind.params;
+    const type = (ind.type || '').toUpperCase();
     const indName = (ind.name || ind.type || 'Indicator').toUpperCase();
-    dialog.innerHTML = `
-      <div class="modal-box" style="max-width: 420px;">
-        <div class="modal-header">
-          <h3>⚙️ ${escapeHtml(indName)} Settings</h3>
-          <button class="btn-close-dialog" id="btn-close-ind-settings">✕</button>
+
+    let fieldsHtml = '';
+
+    if (type === 'GAUSSIAN') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Period (Length)</label>
+          <input type="number" id="ind-set-period" class="form-input" min="1" max="500" value="${p.period || 144}">
         </div>
-        <div class="modal-body">
-          ${(ind.length !== undefined || ind.period !== undefined) ? `
+        <div class="field">
+          <label>Poles (Filter Order)</label>
+          <select id="ind-set-poles" class="form-select">
+            <option value="1" ${p.poles === 1 ? 'selected' : ''}>1 Pole</option>
+            <option value="2" ${p.poles === 2 ? 'selected' : ''}>2 Poles</option>
+            <option value="3" ${p.poles === 3 ? 'selected' : ''}>3 Poles</option>
+            <option value="4" ${(p.poles || 4) === 4 ? 'selected' : ''}>4 Poles (Standard)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>True Range Multiplier</label>
+          <input type="number" id="ind-set-mult" class="form-input" step="0.1" min="0.1" max="10" value="${p.mult || 1.414}">
+        </div>
+      `;
+    } else if (type === 'MACD') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Fast Period</label>
+          <input type="number" id="ind-set-fast" class="form-input" min="1" max="100" value="${p.fast || 12}">
+        </div>
+        <div class="field">
+          <label>Slow Period</label>
+          <input type="number" id="ind-set-slow" class="form-input" min="1" max="200" value="${p.slow || 26}">
+        </div>
+        <div class="field">
+          <label>Signal Period</label>
+          <input type="number" id="ind-set-signal" class="form-input" min="1" max="100" value="${p.signal || 9}">
+        </div>
+      `;
+    } else if (type === 'STOCH_RSI') {
+      fieldsHtml += `
+        <div class="field">
+          <label>RSI Length</label>
+          <input type="number" id="ind-set-rsi-len" class="form-input" min="1" max="100" value="${p.rsiPeriod || 14}">
+        </div>
+        <div class="field">
+          <label>Stochastic Length</label>
+          <input type="number" id="ind-set-stoch-len" class="form-input" min="1" max="100" value="${p.stochPeriod || 14}">
+        </div>
+        <div class="field">
+          <label>%K Smoothing</label>
+          <input type="number" id="ind-set-k-smooth" class="form-input" min="1" max="50" value="${p.kSmooth || 3}">
+        </div>
+        <div class="field">
+          <label>%D Smoothing</label>
+          <input type="number" id="ind-set-d-smooth" class="form-input" min="1" max="50" value="${p.dSmooth || 3}">
+        </div>
+      `;
+    } else {
+      if (p.length !== undefined || ind.length !== undefined) {
+        fieldsHtml += `
           <div class="field">
             <label>Length / Period</label>
-            <input type="number" id="ind-set-length" class="form-input" min="1" max="500" value="${ind.length || ind.period || 14}">
-          </div>` : ''}
-          ${ind.source ? `
+            <input type="number" id="ind-set-length" class="form-input" min="1" max="500" value="${p.length || ind.length || 14}">
+          </div>
+        `;
+      }
+      if (p.mult !== undefined) {
+        fieldsHtml += `
           <div class="field">
-            <label>Source</label>
-            <select id="ind-set-source" class="form-select">
-              <option value="close" ${ind.source === 'close' ? 'selected' : ''}>Close</option>
-              <option value="open" ${ind.source === 'open' ? 'selected' : ''}>Open</option>
-              <option value="high" ${ind.source === 'high' ? 'selected' : ''}>High</option>
-              <option value="low" ${ind.source === 'low' ? 'selected' : ''}>Low</option>
-              <option value="hl2" ${ind.source === 'hl2' ? 'selected' : ''}>HL2 (High+Low)/2</option>
-              <option value="hlc3" ${ind.source === 'hlc3' ? 'selected' : ''}>HLC3 (Typical Price)</option>
-            </select>
-          </div>` : ''}
-          ${ind.fast !== undefined ? `
-          <div class="field">
-            <label>Fast Period</label>
-            <input type="number" id="ind-set-fast" class="form-input" min="1" max="100" value="${ind.fast || 12}">
-          </div>` : ''}
-          ${ind.slow !== undefined ? `
-          <div class="field">
-            <label>Slow Period</label>
-            <input type="number" id="ind-set-slow" class="form-input" min="1" max="200" value="${ind.slow || 26}">
-          </div>` : ''}
-          ${ind.signal !== undefined ? `
-          <div class="field">
-            <label>Signal Period</label>
-            <input type="number" id="ind-set-signal" class="form-input" min="1" max="100" value="${ind.signal || 9}">
-          </div>` : ''}
+            <label>Multiplier</label>
+            <input type="number" id="ind-set-mult" class="form-input" step="0.1" min="0.1" max="10" value="${p.mult || 2.0}">
+          </div>
+        `;
+      }
+      if (p.color || ind.color) {
+        fieldsHtml += `
           <div class="field">
             <label>Color</label>
-            <input type="color" id="ind-set-color" class="form-input" style="height: 36px; padding: 2px 4px;" value="${ind.color || '#3b82f6'}">
+            <input type="color" id="ind-set-color" class="form-input" style="height: 36px; padding: 2px 4px;" value="${p.color || ind.color || '#3b82f6'}">
           </div>
+        `;
+      }
+      if (p.width || ind.width || ind.lineWidth) {
+        const curW = p.width || ind.width || ind.lineWidth || 2;
+        fieldsHtml += `
           <div class="field">
             <label>Line Thickness</label>
             <select id="ind-set-width" class="form-select">
-              <option value="1" ${(ind.lineWidth || ind.width) === 1 ? 'selected' : ''}>1px (Thin)</option>
-              <option value="2" ${(ind.lineWidth || ind.width || 2) === 2 ? 'selected' : ''}>2px (Normal)</option>
-              <option value="3" ${(ind.lineWidth || ind.width) === 3 ? 'selected' : ''}>3px (Bold)</option>
-              <option value="4" ${(ind.lineWidth || ind.width) === 4 ? 'selected' : ''}>4px (Extra Bold)</option>
+              <option value="1" ${curW === 1 ? 'selected' : ''}>1px (Thin)</option>
+              <option value="2" ${curW === 2 ? 'selected' : ''}>2px (Normal)</option>
+              <option value="3" ${curW === 3 ? 'selected' : ''}>3px (Bold)</option>
+              <option value="4" ${curW === 4 ? 'selected' : ''}>4px (Extra Bold)</option>
             </select>
           </div>
+        `;
+      }
+    }
+
+    dialog.innerHTML = `
+      <div class="modal-box" style="max-width: 420px;">
+        <div class="modal-header">
+          <h3>⚙️ ${escapeHtml(indName)} პარამეტრები</h3>
+          <button class="btn-close-dialog" id="btn-close-ind-settings">✕</button>
+        </div>
+        <div class="modal-body">
+          ${fieldsHtml}
         </div>
         <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" id="btn-cancel-ind-settings">Cancel</button>
-          <button type="button" class="btn btn-primary" id="btn-save-ind-settings">Save</button>
+          <button type="button" class="btn btn-secondary" id="btn-cancel-ind-settings">გაუქმება</button>
+          <button type="button" class="btn btn-primary" id="btn-save-ind-settings">შენახვა</button>
         </div>
       </div>
     `;
@@ -3296,27 +3914,55 @@
     dialog.querySelector('#btn-cancel-ind-settings').addEventListener('click', close);
 
     dialog.querySelector('#btn-save-ind-settings').addEventListener('click', () => {
-      const lenInput = dialog.querySelector('#ind-set-length');
-      if (lenInput) {
-        const val = parseInt(lenInput.value);
-        if (ind.length !== undefined) ind.length = val;
-        if (ind.period !== undefined) ind.period = val;
-      }
-      const srcSelect = dialog.querySelector('#ind-set-source');
-      if (srcSelect) ind.source = srcSelect.value;
-      const fastInput = dialog.querySelector('#ind-set-fast');
-      if (fastInput) ind.fast = parseInt(fastInput.value);
-      const slowInput = dialog.querySelector('#ind-set-slow');
-      if (slowInput) ind.slow = parseInt(slowInput.value);
-      const sigInput = dialog.querySelector('#ind-set-signal');
-      if (sigInput) ind.signal = parseInt(sigInput.value);
-      const colInput = dialog.querySelector('#ind-set-color');
-      if (colInput) ind.color = colInput.value;
-      const widthSelect = dialog.querySelector('#ind-set-width');
-      if (widthSelect) {
-        const w = parseInt(widthSelect.value);
-        ind.lineWidth = w;
-        ind.width = w;
+      if (type === 'GAUSSIAN') {
+        const per = parseInt(dialog.querySelector('#ind-set-period')?.value);
+        const pol = parseInt(dialog.querySelector('#ind-set-poles')?.value);
+        const mul = parseFloat(dialog.querySelector('#ind-set-mult')?.value);
+        if (!isNaN(per)) p.period = per;
+        if (!isNaN(pol)) p.poles = pol;
+        if (!isNaN(mul)) p.mult = mul;
+      } else if (type === 'MACD') {
+        const f = parseInt(dialog.querySelector('#ind-set-fast')?.value);
+        const s = parseInt(dialog.querySelector('#ind-set-slow')?.value);
+        const sig = parseInt(dialog.querySelector('#ind-set-signal')?.value);
+        if (!isNaN(f)) p.fast = f;
+        if (!isNaN(s)) p.slow = s;
+        if (!isNaN(sig)) p.signal = sig;
+      } else if (type === 'STOCH_RSI') {
+        const rsiL = parseInt(dialog.querySelector('#ind-set-rsi-len')?.value);
+        const stochL = parseInt(dialog.querySelector('#ind-set-stoch-len')?.value);
+        const kS = parseInt(dialog.querySelector('#ind-set-k-smooth')?.value);
+        const dS = parseInt(dialog.querySelector('#ind-set-d-smooth')?.value);
+        if (!isNaN(rsiL)) p.rsiPeriod = rsiL;
+        if (!isNaN(stochL)) p.stochPeriod = stochL;
+        if (!isNaN(kS)) p.kSmooth = kS;
+        if (!isNaN(dS)) p.dSmooth = dS;
+      } else {
+        const lenInput = dialog.querySelector('#ind-set-length');
+        if (lenInput) {
+          const val = parseInt(lenInput.value);
+          if (!isNaN(val)) {
+            p.length = val;
+            ind.length = val;
+          }
+        }
+        const multInput = dialog.querySelector('#ind-set-mult');
+        if (multInput) {
+          const val = parseFloat(multInput.value);
+          if (!isNaN(val)) p.mult = val;
+        }
+        const colInput = dialog.querySelector('#ind-set-color');
+        if (colInput) {
+          p.color = colInput.value;
+          ind.color = colInput.value;
+        }
+        const widthSelect = dialog.querySelector('#ind-set-width');
+        if (widthSelect) {
+          const w = parseInt(widthSelect.value);
+          p.width = w;
+          ind.width = w;
+          ind.lineWidth = w;
+        }
       }
 
       close();
@@ -3325,8 +3971,24 @@
       if (targetPane.onIndicatorsUpdated) {
         targetPane.onIndicatorsUpdated(targetPane.indicators);
       }
-      showToast(`${indName} settings updated`, 'success');
+      saveWorkspacePanesState();
+      showToast(`${indName} პარამეტრები განახლდა`, 'success');
     });
+  }
+
+  function fillOrderbookPriceToInputs(price) {
+    const pStr = typeof price === 'number' ? price.toFixed(2) : String(price);
+    const orderPriceInput = document.getElementById('order-entry-price');
+    if (orderPriceInput) {
+      orderPriceInput.value = pStr;
+      const orderTypeSelect = document.getElementById('order-type');
+      if (orderTypeSelect) orderTypeSelect.value = 'LIMIT';
+    }
+    const alertPriceInput = document.getElementById('alert-price');
+    if (alertPriceInput) {
+      alertPriceInput.value = pStr;
+    }
+    showToast(`ფასი $${pStr} გადატანილია ორდერისა და ალერტის ველებში`, 'info', 2000);
   }
 
   function updateOrderbookUI(ob) {
@@ -3334,50 +3996,145 @@
     const spreadEl = document.getElementById('ob-spread');
     const asksList = document.getElementById('ob-asks');
     const bidsList = document.getElementById('ob-bids');
+    const bidPctEl = document.getElementById('ob-bid-pct');
+    const askPctEl = document.getElementById('ob-ask-pct');
+    const bidUsdEl = document.getElementById('ob-bid-usd');
+    const askUsdEl = document.getElementById('ob-ask-usd');
+    const fillBidEl = document.getElementById('ob-pressure-bid');
+    const fillAskEl = document.getElementById('ob-pressure-ask');
+    const btnWallsChart = document.getElementById('btn-ob-chart-walls');
+
+    const activePane = state.panes[state.activeSlotIndex];
+    if (btnWallsChart && activePane) {
+      btnWallsChart.classList.toggle('active', !!activePane.options.showOrderbookWalls);
+    }
 
     if (!ob) return;
 
+    // 1. Imbalance badge
     const imbPct = (ob.imbalance * 100).toFixed(1);
     if (imbalanceEl) {
       imbalanceEl.textContent = `${imbPct >= 0 ? '+' : ''}${imbPct}% Imbalance`;
       imbalanceEl.style.color = ob.imbalance >= 0 ? '#10b981' : '#ef4444';
+      imbalanceEl.style.background = ob.imbalance >= 0 ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)';
     }
+
+    // 2. Spread
     if (spreadEl) {
-      spreadEl.textContent = `Spread: $${ob.spread ? ob.spread.toFixed(2) : '0.00'} (${ob.bestBid || '--'} / ${ob.bestAsk || '--'})`;
+      const mid = (ob.bestBid + ob.bestAsk) / 2 || 1;
+      const spPct = (ob.spread / mid * 100).toFixed(3);
+      spreadEl.textContent = `Spread: $${ob.spread ? ob.spread.toFixed(2) : '0.00'} (${spPct}%)`;
     }
 
-    const askWalls = (ob.askWalls || []).slice(0, 7);
-    const bidWalls = (ob.bidWalls || []).slice(0, 7);
-    const maxUsd = Math.max(1, ...askWalls.map(a => a.usd || 0), ...bidWalls.map(b => b.usd || 0));
+    // 3. Pressure Bar totals
+    let rawBids = (ob.bids || []).map(b => ({ price: b[0], qty: b[1], usd: b[0] * b[1] }));
+    let rawAsks = (ob.asks || []).map(a => ({ price: a[0], qty: a[1], usd: a[0] * a[1] }));
 
-    // Asks (Red)
+    const totalBidUsd = rawBids.reduce((s, b) => s + b.usd, 0);
+    const totalAskUsd = rawAsks.reduce((s, a) => s + a.usd, 0);
+    const sumUsd = totalBidUsd + totalAskUsd;
+    const bidPct = sumUsd > 0 ? Math.round((totalBidUsd / sumUsd) * 100) : 50;
+    const askPct = 100 - bidPct;
+
+    function formatUsdShort(v) {
+      if (v >= 1e6) return `$${(v / 1e6).toFixed(2)}M`;
+      if (v >= 1e3) return `$${(v / 1e3).toFixed(1)}K`;
+      return `$${Math.round(v)}`;
+    }
+
+    if (bidPctEl) bidPctEl.textContent = `${bidPct}%`;
+    if (askPctEl) askPctEl.textContent = `${askPct}%`;
+    if (bidUsdEl) bidUsdEl.textContent = formatUsdShort(totalBidUsd);
+    if (askUsdEl) askUsdEl.textContent = formatUsdShort(totalAskUsd);
+    if (fillBidEl) fillBidEl.style.width = `${bidPct}%`;
+    if (fillAskEl) fillAskEl.style.width = `${askPct}%`;
+
+    // 4. Tick Aggregation
+    function aggregateLevels(levels, tickVal, isAsk) {
+      if (tickVal === 'auto' || isNaN(parseFloat(tickVal))) return levels;
+      const tick = parseFloat(tickVal);
+      if (tick <= 0) return levels;
+      const map = new Map();
+      levels.forEach(l => {
+        const p = isAsk ? Math.ceil(l.price / tick) * tick : Math.floor(l.price / tick) * tick;
+        const key = p.toFixed(4);
+        if (!map.has(key)) map.set(key, { price: p, qty: 0, usd: 0 });
+        const entry = map.get(key);
+        entry.qty += l.qty;
+        entry.usd += l.usd;
+      });
+      return Array.from(map.values()).sort((a, b) => isAsk ? a.price - b.price : b.price - a.price);
+    }
+
+    let displayBids = aggregateLevels(rawBids, state.obTickSize, false);
+    let displayAsks = aggregateLevels(rawAsks, state.obTickSize, true);
+
+    // Filter if in 'walls' mode
+    if (state.obMode === 'walls') {
+      const avgBidUsd = displayBids.length > 0 ? totalBidUsd / displayBids.length : 1;
+      const avgAskUsd = displayAsks.length > 0 ? totalAskUsd / displayAsks.length : 1;
+      displayBids = displayBids.filter(b => b.usd >= avgBidUsd * 1.5).slice(0, 10);
+      displayAsks = displayAsks.filter(a => a.usd >= avgAskUsd * 1.5).slice(0, 10);
+    } else {
+      displayBids = displayBids.slice(0, 10);
+      displayAsks = displayAsks.slice(0, 10);
+    }
+
+    // Cumulative calculations
+    let cumAskUsd = 0;
+    const askRows = displayAsks.slice().reverse().map(a => {
+      cumAskUsd += a.usd;
+      return { ...a, cumUsd: cumAskUsd };
+    });
+
+    let cumBidUsd = 0;
+    const bidRows = displayBids.map(b => {
+      cumBidUsd += b.usd;
+      return { ...b, cumUsd: cumBidUsd };
+    });
+
+    const maxRowUsd = Math.max(1, ...displayAsks.map(a => a.usd), ...displayBids.map(b => b.usd));
+
+    // Render Asks
     if (asksList) {
       asksList.innerHTML = '';
-      askWalls.slice().reverse().forEach(a => {
+      askRows.forEach(a => {
         const row = document.createElement('div');
-        row.className = 'ob-row';
-        const pct = Math.min(100, Math.max(4, (a.usd / maxUsd) * 100));
+        row.className = 'ob-row ob-row-ask';
+        row.dataset.price = a.price.toFixed(2);
+        const depthPct = Math.min(100, Math.max(4, (a.usd / maxRowUsd) * 100));
+        const isWhale = a.usd > totalAskUsd * 0.15;
         row.innerHTML = `
-          <span style="color: #ef4444;">${escapeHtml(a.price.toFixed(2))}</span>
-          <span style="color: #94a3b8;">${escapeHtml(a.qty.toFixed(2))}</span>
-          <div class="ob-depth-bar ask" style="width: ${pct.toFixed(1)}%;"></div>
+          <span class="ob-p">${escapeHtml(a.price.toFixed(2))}${isWhale ? ' <span class="whale-wall-badge" title="დიდი ლიკვიდურობის კედელი">🐋</span>' : ''}</span>
+          <span class="ob-q">${escapeHtml(a.qty.toFixed(2))}</span>
+          <span class="ob-t">${formatUsdShort(a.usd)}</span>
+          <div class="ob-depth-bar ask" style="width: ${depthPct.toFixed(1)}%;"></div>
         `;
+        row.addEventListener('click', () => {
+          fillOrderbookPriceToInputs(a.price);
+        });
         asksList.appendChild(row);
       });
     }
 
-    // Bids (Green)
+    // Render Bids
     if (bidsList) {
       bidsList.innerHTML = '';
-      bidWalls.forEach(b => {
+      bidRows.forEach(b => {
         const row = document.createElement('div');
-        row.className = 'ob-row';
-        const pct = Math.min(100, Math.max(4, (b.usd / maxUsd) * 100));
+        row.className = 'ob-row ob-row-bid';
+        row.dataset.price = b.price.toFixed(2);
+        const depthPct = Math.min(100, Math.max(4, (b.usd / maxRowUsd) * 100));
+        const isWhale = b.usd > totalBidUsd * 0.15;
         row.innerHTML = `
-          <span style="color: #10b981;">${escapeHtml(b.price.toFixed(2))}</span>
-          <span style="color: #94a3b8;">${escapeHtml(b.qty.toFixed(2))}</span>
-          <div class="ob-depth-bar bid" style="width: ${pct.toFixed(1)}%;"></div>
+          <span class="ob-p">${escapeHtml(b.price.toFixed(2))}${isWhale ? ' <span class="whale-wall-badge" title="დიდი ლიკვიდურობის კედელი">🐋</span>' : ''}</span>
+          <span class="ob-q">${escapeHtml(b.qty.toFixed(2))}</span>
+          <span class="ob-t">${formatUsdShort(b.usd)}</span>
+          <div class="ob-depth-bar bid" style="width: ${depthPct.toFixed(1)}%;"></div>
         `;
+        row.addEventListener('click', () => {
+          fillOrderbookPriceToInputs(b.price);
+        });
         bidsList.appendChild(row);
       });
     }
@@ -3711,11 +4468,38 @@
   async function loadWorkspaces() {
     try {
       const resp = await apiFetch('/api/workspaces');
-      const list = await resp.json();
-      if (list && list.length > 0) {
-        const active = list.find(w => w.isActive) || list[0];
-        setLayout(active.layout || '1x1');
+      let list = await resp.json();
+      if (!Array.isArray(list) || list.length === 0) {
+        list = JSON.parse(JSON.stringify(DEFAULT_STATIC_WORKSPACES));
       }
+
+      // One-time migration: ensure BTC 1W with Gaussian + MACD + Stoch RSI is set as default
+      const hasMigrated = localStorage.getItem('ocs.default_btc_1w_v2');
+      if (!hasMigrated) {
+        const defaultWs = list.find(w => w.name === 'Default Pro Workspace' || w.name === 'ნაგულისხმევი სამუშაო სივრცე');
+        if (defaultWs && defaultWs.panes && defaultWs.panes[0]) {
+          defaultWs.panes[0].symbol = 'BTCUSDT';
+          defaultWs.panes[0].interval = '1W';
+          defaultWs.panes[0].showVpvr = false;
+          defaultWs.panes[0].showOrderbookWalls = false;
+          defaultWs.panes[0].showVolume = true;
+          defaultWs.panes[0].indicators = [
+            { id: "gaussian_1", mappingId: "ind-gaussian", type: "GAUSSIAN", overlay: true, enabled: true, params: { period: 144, poles: 4, mult: 1.414 } },
+            { id: "macd_1", mappingId: "ind-macd", type: "MACD", overlay: false, enabled: true, params: { fast: 12, slow: 26, signal: 9 } },
+            { id: "stoch_rsi_1", mappingId: "ind-stoch-rsi", type: "STOCH_RSI", overlay: false, enabled: true, params: { rsiPeriod: 14, stochPeriod: 14, kSmooth: 3, dSmooth: 3 } }
+          ];
+        }
+        if (!state.pinnedTfs.some(t => t.toUpperCase() === '1W')) {
+          state.pinnedTfs.push('1W');
+          localStorage.setItem('ocs.pinned_tfs', JSON.stringify(state.pinnedTfs));
+        }
+        localStorage.setItem('ocs.default_btc_1w_v2', '1');
+      }
+
+      state.workspacesList = list;
+      const active = list.find(w => w.isActive) || list[0];
+      await applyWorkspace(active);
+      renderWorkspacesMenu();
     } catch (e) {
       console.error('Workspaces load error:', e);
     }

@@ -127,12 +127,12 @@ class ChartPane {
     this.options = Object.assign({
       paneIndex: 0,
       symbol: 'BTCUSDT',
-      interval: '1h',
+      interval: '1W',
       chartType: 'candles', // 'candles' | 'hollow' | 'heikin' | 'line' | 'area'
       scaleMode: 'normal',  // 'normal' | 'log'
       showVolume: true,
-      showVpvr: true,
-      showOrderbookWalls: true,
+      showVpvr: false,
+      showOrderbookWalls: false,
       showTradeLines: true,
       magnetMode: false,
       theme: {
@@ -166,6 +166,10 @@ class ChartPane {
     this.priceScaleY = 1.0;    // manual vertical zoom
     this.priceOffsetY = 0.0;   // manual vertical shift
     this.autoScale = true;
+    this._lockedAutoMin = null;
+    this._lockedAutoMax = null;
+    this._lastAutoMin = 0;
+    this._lastAutoMax = 100;
 
     // Layout Dimensions
     this.width = 800;
@@ -287,20 +291,25 @@ class ChartPane {
     this.scaleControls = document.createElement('div');
     this.scaleControls.className = 'chart-scale-controls';
     this.scaleControls.innerHTML = `
-      <button class="btn-scale-toggle btn-scale-auto" title="Reset auto scale">auto</button>
-      <button class="btn-scale-toggle btn-scale-log" title="Toggle logarithmic scale">log</button>
+      <button class="btn-scale-toggle btn-scale-reset" title="ჩარტის საწყის პოზიციაზე დაბრუნება (ორმაგი კლიკი)">⟲</button>
+      <button class="btn-scale-toggle btn-scale-auto active" title="ავტომატური ვერტიკალური მასშტაბირება (Toggle)">auto</button>
+      <button class="btn-scale-toggle btn-scale-log" title="ლოგარითმული სკალა (Toggle)">log</button>
     `;
     this.container.appendChild(this.scaleControls);
 
-    this.scaleControls.querySelector('.btn-scale-auto').addEventListener('click', (e) => {
+    this.scaleControls.querySelector('.btn-scale-reset').addEventListener('click', (e) => {
       e.stopPropagation();
       this.fitContent();
+    });
+
+    this.scaleControls.querySelector('.btn-scale-auto').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setAutoScale(!this.autoScale);
     });
 
     this.scaleControls.querySelector('.btn-scale-log').addEventListener('click', (e) => {
       e.stopPropagation();
       this.options.scaleMode = this.options.scaleMode === 'log' ? 'normal' : 'log';
-      this.scaleControls.querySelector('.btn-scale-log').classList.toggle('active', this.options.scaleMode === 'log');
       this.render();
     });
 
@@ -375,6 +384,8 @@ class ChartPane {
     this.priceScaleY = 1.0;
     this.priceOffsetY = 0.0;
     this.scrollOffset = 0;
+    this._lockedAutoMin = null;
+    this._lockedAutoMax = null;
 
     const totalBars = this.getActiveCandles().length;
     const chartArea = this.getChartArea();
@@ -394,16 +405,38 @@ class ChartPane {
     this.render();
   }
 
+  setAutoScale(enable) {
+    this.autoScale = !!enable;
+    if (this.autoScale) {
+      this.priceScaleY = 1.0;
+      this.priceOffsetY = 0.0;
+      this._lockedAutoMin = null;
+      this._lockedAutoMax = null;
+    } else {
+      if (this._lockedAutoMin === null || this._lockedAutoMax === null) {
+        this._lockedAutoMin = this._lastAutoMin;
+        this._lockedAutoMax = this._lastAutoMax;
+      }
+    }
+    if (this.scaleControls) {
+      const autoBtn = this.scaleControls.querySelector('.btn-scale-auto');
+      if (autoBtn) autoBtn.classList.toggle('active', this.autoScale);
+    }
+    this.render();
+  }
+
   _clampScrollOffset() {
     const totalBars = this.getActiveCandles().length;
     if (totalBars === 0) {
       this.scrollOffset = 0;
       return;
     }
-    // Prevent dragging or zooming latest candle into the middle of the screen
-    const minScroll = -2;
+    const chartW = Math.max(200, this.getChartArea().w || 800);
+    const visibleCapacity = Math.max(20, Math.floor(chartW / Math.max(2, this.barSpacing)));
+    // Allow dragging chart into future empty space on the right (negative scrollOffset)
+    const minScroll = -Math.max(40, Math.floor(visibleCapacity * 0.75));
     // Prevent scrolling past the oldest bar off the screen
-    const maxScroll = Math.max(0, totalBars - 3);
+    const maxScroll = Math.max(0, totalBars - 2);
 
     this.scrollOffset = Math.max(minScroll, Math.min(maxScroll, this.scrollOffset));
   }
@@ -445,8 +478,8 @@ class ChartPane {
 
   _getIntervalSeconds() {
     const intervalMap = {
-      '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800,
-      '1h': 3600, '2h': 7200, '4h': 14400, '6h': 21600, '12h': 43200,
+      '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800, '45m': 2700,
+      '1h': 3600, '2h': 7200, '3h': 10800, '4h': 14400, '6h': 21600, '12h': 43200,
       '1d': 86400, '1D': 86400,
       '3d': 259200, '3D': 259200,
       '5d': 432000, '5D': 432000,
@@ -644,16 +677,22 @@ class ChartPane {
     min -= padding;
     max += padding;
 
-    // Apply manual Y offset and zoom
-    if (!this.autoScale) {
-      const center = (min + max) / 2 + this.priceOffsetY;
-      const span = ((max - min) / 2) / this.priceScaleY;
+    if (this.autoScale) {
+      this._lastAutoMin = min;
+      this._lastAutoMax = max;
+      this._lockedAutoMin = min;
+      this._lockedAutoMax = max;
+    } else {
+      const baseMin = Number.isFinite(this._lockedAutoMin) ? this._lockedAutoMin : min;
+      const baseMax = Number.isFinite(this._lockedAutoMax) ? this._lockedAutoMax : max;
+      const center = (baseMin + baseMax) / 2 + this.priceOffsetY;
+      const span = ((baseMax - baseMin) / 2) / this.priceScaleY;
       min = center - span;
       max = center + span;
     }
 
-    // Guard against negative price scales on standard assets
-    if (min < 0 && max > 0) {
+    // Guard against non-positive price scales only in logarithmic mode
+    if (this.options.scaleMode === 'log' && min <= 0) {
       min = Math.max(0.000001, min);
     }
 
@@ -783,10 +822,12 @@ class ChartPane {
     const chartArea = this.getChartArea();
     const activeCandles = this.getActiveCandles();
 
-    // Sync Scale Controls Auto Button state
+    // Sync Scale Controls Auto & Log buttons state
     if (this.scaleControls) {
       const autoBtn = this.scaleControls.querySelector('.btn-scale-auto');
       if (autoBtn) autoBtn.classList.toggle('active', !!this.autoScale);
+      const logBtn = this.scaleControls.querySelector('.btn-scale-log');
+      if (logBtn) logBtn.classList.toggle('active', this.options.scaleMode === 'log');
     }
 
     // 1. Clear background
@@ -2657,8 +2698,8 @@ class ChartPane {
   _getBarCountdownText(lastBarTime) {
     if (!lastBarTime) return null;
     const intervalMap = {
-      '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800,
-      '1h': 3600, '2h': 7200, '4h': 14400, '6h': 21600, '12h': 43200,
+      '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800, '45m': 2700,
+      '1h': 3600, '2h': 7200, '3h': 10800, '4h': 14400, '6h': 21600, '12h': 43200,
       '1d': 86400, '1D': 86400,
       '3d': 259200, '3D': 259200,
       '5d': 432000, '5D': 432000,
@@ -3321,8 +3362,12 @@ class ChartPane {
       x,
       y,
       scrollOffset: this.scrollOffset,
-      priceOffsetY: this.priceOffsetY
+      priceOffsetY: this.priceOffsetY,
+      startPriceRange: priceRange
     };
+    if (this.canvas) {
+      this.canvas.style.cursor = 'grabbing';
+    }
   }
 
   _onMouseMove(e) {
@@ -3403,12 +3448,19 @@ class ChartPane {
     if (this.isDragging) {
       const dx = x - this.dragStart.x;
       const dy = y - this.dragStart.y;
-      const barsDelta = Math.round(dx / this.barSpacing);
+      const barsDelta = dx / this.barSpacing;
       this.scrollOffset = this.dragStart.scrollOffset + barsDelta;
       this._clampScrollOffset();
 
+      // If user drags vertically by more than 5px, disable auto-scale and pan vertically freely
+      if (Math.abs(dy) > 5 && this.autoScale) {
+        this.setAutoScale(false);
+      }
+
       if (!this.autoScale) {
-        const pricePerPx = priceRange.range / chartArea.h;
+        const startRange = this.dragStart.startPriceRange ? this.dragStart.startPriceRange.range : priceRange.range;
+        const mainH = Math.max(80, this._lastMainAreaH || chartArea.h);
+        const pricePerPx = startRange / mainH;
         this.priceOffsetY = this.dragStart.priceOffsetY + dy * pricePerPx;
       }
       this._checkInfiniteScroll();
@@ -3490,6 +3542,9 @@ class ChartPane {
     this.isDraggingScaleY = false;
     this.isDraggingScaleX = false;
     this.isDraggingSubpaneSep = false;
+    if (this.canvas) {
+      this.canvas.style.cursor = this.activeTool !== 'cursor' ? 'crosshair' : 'default';
+    }
 
     if (this.draggedTradeLevel) {
       const trade = this.draggedTradeLevel.trade;

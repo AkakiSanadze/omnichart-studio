@@ -47,23 +47,25 @@ DEFAULT_PANES = [
     {
         "paneIndex": 0,
         "symbol": "BTCUSDT",
-        "interval": "1h",
+        "interval": "1W",
         "chartType": "candles",
         "scaleMode": "normal",
         "showVolume": True,
-        "showVpvr": True,
-        "showOrderbookWalls": True,
+        "showVpvr": False,
+        "showOrderbookWalls": False,
         "showTradeLines": True,
         "indicators": [
-            {"id": "ema_20", "type": "EMA", "overlay": True, "enabled": True, "params": {"length": 20, "color": "#3b82f6", "width": 1.8}},
-            {"id": "ema_50", "type": "EMA", "overlay": True, "enabled": True, "params": {"length": 50, "color": "#f59e0b", "width": 1.8}},
-            {"id": "ema_200", "type": "EMA", "overlay": True, "enabled": True, "params": {"length": 200, "color": "#a855f7", "width": 2.2}},
+            {"id": "gaussian_1", "type": "GAUSSIAN", "overlay": True, "enabled": True, "params": {"period": 144, "poles": 4, "mult": 1.414}},
+            {"id": "macd_1", "type": "MACD", "overlay": False, "enabled": True, "params": {"fast": 12, "slow": 26, "signal": 9}},
+            {"id": "stoch_rsi_1", "type": "STOCH_RSI", "overlay": False, "enabled": True, "params": {"rsiPeriod": 14, "stochPeriod": 14, "kSmooth": 3, "dSmooth": 3}},
+            {"id": "ema_20", "type": "EMA", "overlay": True, "enabled": False, "params": {"length": 20, "color": "#3b82f6", "width": 1.8}},
+            {"id": "ema_50", "type": "EMA", "overlay": True, "enabled": False, "params": {"length": 50, "color": "#f59e0b", "width": 1.8}},
+            {"id": "ema_200", "type": "EMA", "overlay": True, "enabled": False, "params": {"length": 200, "color": "#a855f7", "width": 2.2}},
             {"id": "bb_20", "type": "BB", "overlay": True, "enabled": False, "params": {"length": 20, "mult": 2.0, "color": "#06b6d4"}},
             {"id": "vwap_1", "type": "VWAP", "overlay": True, "enabled": False, "params": {"color": "#ec4899", "width": 1.8}},
             {"id": "supertrend_1", "type": "SUPERTREND", "overlay": True, "enabled": False, "params": {"atrPeriod": 10, "factor": 3.0}},
-            {"id": "pivots_1", "type": "PIVOTS", "overlay": True, "enabled": True, "params": {"leftBars": 10, "rightBars": 10}},
-            {"id": "rsi_14", "type": "RSI", "overlay": False, "enabled": True, "params": {"length": 14, "color": "#f7931a", "overbought": 70, "oversold": 30}},
-            {"id": "macd_1", "type": "MACD", "overlay": False, "enabled": False, "params": {"fast": 12, "slow": 26, "signal": 9}}
+            {"id": "pivots_1", "type": "PIVOTS", "overlay": True, "enabled": False, "params": {"leftBars": 10, "rightBars": 10}},
+            {"id": "rsi_14", "type": "RSI", "overlay": False, "enabled": False, "params": {"length": 14, "color": "#f7931a", "overbought": 70, "oversold": 30}}
         ]
     },
     {
@@ -326,6 +328,16 @@ def init_db(db_path: str = None) -> None:
                     (sc["name"], sc["overlay"], sc["code"], json.dumps(sc["params"]), sc["enabled"], now)
                 )
 
+        # Check and migrate default workspace if using legacy 1h/ema defaults
+        default_ws = conn.execute("SELECT id, panes_json FROM workspaces WHERE name = 'Default Pro Workspace'").fetchone()
+        if default_ws:
+            try:
+                pj = json.loads(default_ws["panes_json"] or "[]")
+                if pj and (pj[0].get("interval") == "1h" or not any(ind.get("type") == "GAUSSIAN" for ind in pj[0].get("indicators", []))):
+                    conn.execute("UPDATE workspaces SET panes_json = ?, updated_at = ? WHERE id = ?", (json.dumps(DEFAULT_PANES), now, default_ws["id"]))
+            except Exception:
+                pass
+
         conn.commit()
     finally:
         conn.close()
@@ -360,6 +372,7 @@ def save_workspace(payload: dict, db_path: str = None) -> dict:
     conn = get_db_connection(db_path)
     try:
         now = utc_now_iso()
+        req_id = payload.get("id")
         name = (payload.get("name") or "Default Pro Workspace").strip()
         layout = payload.get("layout") or "1x1"
         sync_crosshair = 1 if payload.get("syncCrosshair", True) else 0
@@ -372,16 +385,21 @@ def save_workspace(payload: dict, db_path: str = None) -> dict:
         if set_active:
             conn.execute("UPDATE workspaces SET is_active = 0")
 
-        existing = conn.execute("SELECT id FROM workspaces WHERE name = ?", (name,)).fetchone()
+        existing = None
+        if req_id:
+            existing = conn.execute("SELECT id FROM workspaces WHERE id = ?", (int(req_id),)).fetchone()
+        if not existing:
+            existing = conn.execute("SELECT id FROM workspaces WHERE name = ?", (name,)).fetchone()
+
         if existing:
             conn.execute(
                 """
                 UPDATE workspaces
-                SET is_active = ?, layout = ?, sync_crosshair = ?, sync_symbol = ?,
+                SET name = ?, is_active = ?, layout = ?, sync_crosshair = ?, sync_symbol = ?,
                     sync_timeframe = ?, theme_json = ?, panes_json = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (set_active, layout, sync_crosshair, sync_symbol, sync_timeframe,
+                (name, set_active, layout, sync_crosshair, sync_symbol, sync_timeframe,
                  theme_json, panes_json, now, existing["id"])
             )
             ws_id = existing["id"]
@@ -400,6 +418,31 @@ def save_workspace(payload: dict, db_path: str = None) -> dict:
 
         conn.commit()
         return {"id": ws_id, "name": name, "updatedAt": now}
+    finally:
+        conn.close()
+
+
+def delete_workspace(ws_id: int, db_path: str = None) -> bool:
+    conn = get_db_connection(db_path)
+    try:
+        cur = conn.execute("DELETE FROM workspaces WHERE id = ?", (ws_id,))
+        deleted = cur.rowcount > 0
+        rem = conn.execute("SELECT id, is_active FROM workspaces ORDER BY id ASC").fetchall()
+        if not rem:
+            now = utc_now_iso()
+            conn.execute(
+                """
+                INSERT INTO workspaces (
+                    name, is_active, layout, sync_crosshair, sync_symbol,
+                    sync_timeframe, theme_json, panes_json, updated_at
+                ) VALUES (?, 1, '1x1', 1, 0, 0, ?, ?, ?)
+                """,
+                ("Default Pro Workspace", json.dumps(DEFAULT_THEME), json.dumps(DEFAULT_PANES), now)
+            )
+        elif not any(r["is_active"] for r in rem):
+            conn.execute("UPDATE workspaces SET is_active = 1 WHERE id = ?", (rem[0]["id"],))
+        conn.commit()
+        return deleted
     finally:
         conn.close()
 

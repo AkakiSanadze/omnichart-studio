@@ -75,18 +75,18 @@ def is_crypto_symbol(symbol: str) -> bool:
 # --- 1. Klines / OHLCV Fetcher ---
 
 BINANCE_INTERVALS = {
-    "1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m",
-    "1h": "1h", "2h": "2h", "4h": "4h", "6h": "6h", "12h": "12h",
+    "1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m", "45m": "15m",
+    "1h": "1h", "2h": "2h", "3h": "1h", "4h": "4h", "6h": "6h", "12h": "12h",
     "1d": "1d", "3d": "3d", "5d": "1d",
-    "1w": "1w", "2w": "1w",
+    "1w": "1w", "1W": "1w", "2w": "1w", "2W": "1w",
     "1M": "1M", "3M": "1M", "6M": "1M", "1y": "1M", "1Y": "1M"
 }
 
 BYBIT_INTERVALS = {
-    "1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30",
-    "1h": "60", "2h": "120", "4h": "240", "6h": "360", "12h": "720",
+    "1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30", "45m": "15",
+    "1h": "60", "2h": "120", "3h": "60", "4h": "240", "6h": "360", "12h": "720",
     "1d": "D", "3d": "D", "5d": "D",
-    "1w": "W", "2w": "W",
+    "1w": "W", "1W": "W", "2w": "W", "2W": "W",
     "1M": "M", "3M": "M", "6M": "M", "1y": "M", "1Y": "M"
 }
 
@@ -96,8 +96,10 @@ YAHOO_INTERVAL_MAP = {
     "5m": ("5m", "1mo"),
     "15m": ("15m", "1mo"),
     "30m": ("30m", "1mo"),
+    "45m": ("15m", "1mo"),
     "1h": ("60m", "6mo"),
     "2h": ("60m", "6mo"),
+    "3h": ("60m", "6mo"),
     "4h": ("60m", "1y"),
     "6h": ("60m", "2y"),
     "12h": ("60m", "2y"),
@@ -105,7 +107,9 @@ YAHOO_INTERVAL_MAP = {
     "3d": ("1d", "5y"),
     "5d": ("1d", "5y"),
     "1w": ("1wk", "5y"),
+    "1W": ("1wk", "5y"),
     "2w": ("1wk", "10y"),
+    "2W": ("1wk", "10y"),
     "1M": ("1mo", "10y"),
     "3M": ("1mo", "max"),
     "6M": ("1mo", "max"),
@@ -146,6 +150,31 @@ def aggregate_candles(candles: list, interval: str) -> list:
             })
         return agg
 
+    # 45m from 15m bars
+    if tf.lower() == "45m" and len(candles) > 1:
+        if avg_step >= 2500:  # Already 45m bars
+            return candles
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
+            date_hour = dt.strftime("%Y-%m-%d_%H")
+            slot = dt.minute // 45
+            key = f"{date_hour}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append({
+                "time": chunk[0]["time"],
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+            })
+        return agg
+
     # 2h from 1h bars
     if tf.lower() == "2h" and len(candles) > 1:
         if avg_step >= 6500:  # Already 2h bars
@@ -155,6 +184,31 @@ def aggregate_candles(candles: list, interval: str) -> list:
             dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
             date_key = dt.strftime("%Y-%m-%d")
             slot = dt.hour // 2
+            key = f"{date_key}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append({
+                "time": chunk[0]["time"],
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+            })
+        return agg
+
+    # 3h from 1h bars
+    if tf.lower() == "3h" and len(candles) > 1:
+        if avg_step >= 10000:  # Already 3h bars
+            return candles
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
+            date_key = dt.strftime("%Y-%m-%d")
+            slot = dt.hour // 3
             key = f"{date_key}_{slot}"
             if key not in groups:
                 groups[key] = []
@@ -395,6 +449,8 @@ def fetch_binance_klines(symbol: str, interval: str = "1h", limit: int = 500, en
     else:
         if interval in ("5d", "5D"):
             req_lim = min(lim * 5, 1000)
+        elif interval in ("45m", "3h"):
+            req_lim = min(lim * 3, 1000)
         elif interval in ("2w", "2W"):
             req_lim = min(lim * 2, 1000)
         elif interval in ("3M", "6M", "1y", "1Y"):

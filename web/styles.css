@@ -689,10 +689,19 @@ body.dark-terminal {
   border-radius: 4px;
   border: 1px solid var(--border-color);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
-  pointer-events: auto;
+  pointer-events: none;
   user-select: none;
   z-index: 5;
   max-width: 90%;
+}
+
+.chart-legend button,
+.chart-legend input,
+.legend-collapse-btn,
+.legend-ind-actions,
+.legend-ind-actions button,
+.legend-row-clickable {
+  pointer-events: auto;
 }
 
 .legend-main-row {
@@ -2521,18 +2530,16 @@ body:not([data-theme="light"]) .tag-volume {
 }
 
 #menu-tf-dropdown {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
+  position: fixed;
   min-width: 190px;
-  max-height: 380px;
+  max-height: 400px;
   overflow-y: auto;
   background: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(12px);
-  z-index: 100;
+  z-index: 1000;
   padding: 4px 0;
 }
 
@@ -2609,4 +2616,391 @@ html, body {
 }
 .chart-canvas {
   touch-action: none;
+}
+
+/* ==========================================================================
+   Sessions / Workspaces Dropdown
+   ========================================================================== */
+.workspaces-dropdown-menu {
+  position: fixed;
+  min-width: 280px;
+  max-width: 340px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(14px);
+  z-index: 1000;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-menu-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.ws-menu-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.ws-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.ws-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ws-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-color);
+}
+
+.ws-item.active {
+  background: rgba(59, 130, 246, 0.15);
+  border-color: var(--color-primary);
+}
+
+.ws-item-name {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 170px;
+}
+
+.ws-item.active .ws-item-name {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.ws-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ws-btn-icon {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.8rem;
+  padding: 2px 4px;
+  border-radius: 3px;
+  line-height: 1;
+}
+
+.ws-btn-icon:hover {
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.ws-menu-create {
+  display: flex;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+}
+
+.ws-name-input {
+  flex: 1;
+  font-size: 0.75rem;
+  padding: 4px 8px;
+  height: 28px;
+}
+
+/* ==========================================================================
+   Sync Controls & Disabled 1x1 State
+   ========================================================================== */
+.sync-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: opacity 0.2s ease;
+}
+
+.sync-group-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.sync-group.sync-disabled-1x1 {
+  opacity: 0.45;
+  filter: grayscale(0.5);
+  cursor: help;
+}
+
+.sync-group.sync-disabled-1x1 input {
+  cursor: help;
+}
+
+/* ==========================================================================
+   Upgraded Pro Order Book
+   ========================================================================== */
+.ob-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ob-info-icon {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  background: rgba(255, 255, 255, 0.06);
+}
+.ob-info-icon:hover {
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.ob-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  gap: 6px;
+  background: rgba(0, 0, 0, 0.15);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.ob-mode-toggle {
+  display: flex;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.btn-mode {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 3px 7px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.btn-mode.active {
+  background: var(--color-primary);
+  color: #fff;
+}
+
+.ob-tick-select-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ob-tick-label {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+}
+
+.ob-tick-select {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  color: var(--text-main);
+  font-size: 0.68rem;
+  border-radius: var(--radius-sm);
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.btn-ob-toggle-walls {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.btn-ob-toggle-walls:hover,
+.btn-ob-toggle-walls.active {
+  background: rgba(59, 130, 246, 0.2);
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+}
+
+.ob-pressure-wrap {
+  padding: 6px 10px;
+  background: rgba(0, 0, 0, 0.08);
+  border-bottom: 1px solid var(--border-color);
+  cursor: help;
+}
+
+.ob-pressure-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.68rem;
+  font-family: var(--font-mono);
+  margin-bottom: 4px;
+}
+
+.ob-bid-label {
+  color: var(--color-bull);
+}
+
+.ob-ask-label {
+  color: var(--color-bear);
+}
+
+.ob-pressure-bar {
+  display: flex;
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.ob-pressure-fill-bid {
+  background: var(--color-bull);
+  transition: width 0.3s ease;
+}
+
+.ob-pressure-fill-ask {
+  background: var(--color-bear);
+  transition: width 0.3s ease;
+}
+
+.ob-col-headers {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  padding: 4px 10px;
+  font-size: 0.65rem;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  border-bottom: 1px solid var(--border-color);
+  user-select: none;
+}
+
+.ob-col-headers > span {
+  cursor: help;
+}
+.ob-col-headers > span:nth-child(2) {
+  text-align: center;
+}
+.ob-col-headers > span:last-child {
+  text-align: right;
+}
+
+.ob-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  padding: 2.5px 10px;
+  font-size: 0.72rem;
+  font-family: var(--font-mono);
+  cursor: pointer;
+  position: relative;
+  transition: background 0.1s ease;
+}
+
+.ob-row:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+.ob-row-bid .ob-p {
+  color: var(--color-bull);
+  font-weight: 600;
+}
+
+.ob-row-ask .ob-p {
+  color: var(--color-bear);
+  font-weight: 600;
+}
+
+.ob-row .ob-q {
+  color: var(--text-main);
+  text-align: center;
+}
+
+.ob-row .ob-t {
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.whale-wall-badge {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 0.65rem;
+}
+
+/* ==========================================================================
+   Global Rich Educational Tooltip (Modern Web WCAG 1.4.13 Compliant)
+   ========================================================================== */
+.ocs-rich-tooltip {
+  position: fixed;
+  z-index: 99999;
+  max-width: 320px;
+  min-width: 180px;
+  background: rgba(15, 23, 42, 0.94);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
+  border-radius: 8px;
+  padding: 9px 12px;
+  pointer-events: auto;
+  user-select: text;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+  line-height: 1.4;
+}
+
+.ocs-rich-tooltip.hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  display: none;
+}
+
+.ocs-tooltip-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #38bdf8;
+  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ocs-tooltip-body {
+  font-size: 0.72rem;
+  color: #e2e8f0;
 }

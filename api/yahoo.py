@@ -49,8 +49,10 @@ YAHOO_INTERVAL_MAP = {
     "5m": ("5m", "1mo"),
     "15m": ("15m", "1mo"),
     "30m": ("30m", "1mo"),
+    "45m": ("15m", "1mo"),
     "1h": ("60m", "6mo"),
     "2h": ("60m", "6mo"),
+    "3h": ("60m", "6mo"),
     "4h": ("60m", "1y"),
     "6h": ("60m", "2y"),
     "12h": ("60m", "2y"),
@@ -58,7 +60,9 @@ YAHOO_INTERVAL_MAP = {
     "3d": ("1d", "5y"),
     "5d": ("1d", "5y"),
     "1w": ("1wk", "5y"),
+    "1W": ("1wk", "5y"),
     "2w": ("1wk", "10y"),
+    "2W": ("1wk", "10y"),
     "1M": ("1mo", "10y"),
     "3M": ("1mo", "max"),
     "6M": ("1mo", "max"),
@@ -108,6 +112,31 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
             ])
         return agg
 
+    # 45m aggregation from 15m bars
+    if raw_int.lower() == "45m" and len(candles) > 1:
+        if avg_step >= 2500:  # Already 45m bars
+            return candles
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
+            date_hour = dt.strftime("%Y-%m-%d_%H")
+            slot = dt.minute // 45
+            key = f"{date_hour}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append([
+                chunk[0][0],
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2)
+            ])
+        return agg
+
     # 2h aggregation from 1h bars
     if raw_int.lower() == "2h" and len(candles) > 1:
         if avg_step >= 6500:  # Already 2h bars
@@ -117,6 +146,31 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
             dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
             date_key = dt.strftime("%Y-%m-%d")
             slot = dt.hour // 2
+            key = f"{date_key}_{slot}"
+            if key not in groups:
+                groups[key] = []
+            groups[key].append(c)
+        agg = []
+        for chunk in groups.values():
+            agg.append([
+                chunk[0][0],
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2)
+            ])
+        return agg
+
+    # 3h aggregation from 1h bars
+    if raw_int.lower() == "3h" and len(candles) > 1:
+        if avg_step >= 10000:  # Already 3h bars
+            return candles
+        groups = {}
+        for c in candles:
+            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
+            date_key = dt.strftime("%Y-%m-%d")
+            slot = dt.hour // 3
             key = f"{date_key}_{slot}"
             if key not in groups:
                 groups[key] = []

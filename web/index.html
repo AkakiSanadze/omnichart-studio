@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=5">
+  <link rel="stylesheet" href="styles.css?v=6">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -45,9 +45,10 @@
           <button class="btn btn-tf" data-tf="1m">1m</button>
           <button class="btn btn-tf" data-tf="5m">5m</button>
           <button class="btn btn-tf" data-tf="15m">15m</button>
-          <button class="btn btn-tf active" data-tf="1h">1h</button>
+          <button class="btn btn-tf" data-tf="1h">1h</button>
           <button class="btn btn-tf" data-tf="4h">4h</button>
           <button class="btn btn-tf" data-tf="1D">1D</button>
+          <button class="btn btn-tf active" data-tf="1W">1W</button>
         </div>
         <button id="btn-tf-dropdown" class="btn btn-tf-more" title="More Timeframes">▾</button>
         <div class="dropdown-menu hidden" id="menu-tf-dropdown"></div>
@@ -76,6 +77,28 @@
 
       <div class="toolbar-divider"></div>
 
+      <!-- Sessions / Workspaces Manager -->
+      <div class="dropdown-wrapper" id="workspaces-wrapper">
+        <button class="btn btn-toolbar" id="btn-workspaces"
+          data-tooltip-title="სესიების მენეჯერი (Workspaces)"
+          data-tooltip-body="შეინახეთ და გადართეთ სხვადასხვა სესია: სიმბოლოები, ტაიმფრეიმები, ინდიკატორები, განლაგება (1x1/2x2) და ნახაზები.">
+          <span class="icon">💾</span> <span id="active-workspace-label">Default Pro Workspace</span> ▾
+        </button>
+        <div class="dropdown-menu workspaces-dropdown-menu hidden" id="menu-workspaces">
+          <div class="ws-menu-header">
+            <span class="ws-menu-title">სესიები (Workspaces)</span>
+            <button class="btn btn-xs btn-accent" id="btn-ws-save-current" title="მიმდინარე მდგომარეობის შენახვა">💾 შენახვა</button>
+          </div>
+          <div class="ws-list" id="ws-menu-list"></div>
+          <div class="ws-menu-create">
+            <input type="text" id="input-new-ws-name" class="form-input ws-name-input" placeholder="ახალი სესიის სახელი..." maxlength="40" />
+            <button class="btn btn-xs btn-primary" id="btn-ws-create-new">+ ახალი</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar-divider"></div>
+
       <!-- Layout Splitter (1x1, 1x2, 2x1, 2x2) -->
       <div class="layout-group" id="layout-selector">
         <button class="btn btn-icon active" data-layout="1x1" title="Single Chart (1x1)">⬚</button>
@@ -86,16 +109,25 @@
       </div>
 
       <!-- Multi-Chart Sync Controls -->
-      <div class="sync-group" id="sync-group" title="Multi-Chart Synchronization">
-        <label class="sync-check" title="Sync Crosshair across panes">
+      <div class="sync-group sync-disabled-1x1" id="sync-group"
+        data-tooltip-title="მულტი-ჩარტის სინქრონიზაცია (Multi-Chart Sync)"
+        data-tooltip-body="ეს პარამეტრები აკავშირებს რამდენიმე ჩარტს (1x2, 2x1, 2x2 რეჟიმებში). 1x1 რეჟიმში არააქტიურია.">
+        <span class="sync-group-label">🔗 Sync:</span>
+        <label class="sync-check"
+          data-tooltip-title="Crosshair სინქრონიზაცია"
+          data-tooltip-body="კურსორის მიტანისას დროისა და სანთლის კვეთა ერთდროულად ჩანს ყველა ჩარტზე.">
           <input type="checkbox" id="sync-crosshair" checked>
           <span>Crosshair</span>
         </label>
-        <label class="sync-check" title="Sync Symbol across panes">
+        <label class="sync-check"
+          data-tooltip-title="Symbol სინქრონიზაცია"
+          data-tooltip-body="ჩართვისას აქტიური ჩარტის სიმბოლო (მაგ. BTCUSDT) ავტომატურად გადაეცემა ყველა დანარჩენ ჩარტს.">
           <input type="checkbox" id="sync-symbol">
           <span>Symbol</span>
         </label>
-        <label class="sync-check" title="Sync Timeframe across panes">
+        <label class="sync-check"
+          data-tooltip-title="TF (ტაიმფრეიმის) სინქრონიზაცია"
+          data-tooltip-body="ჩართვისას აქტიური ჩარტის ტაიმფრეიმი (მაგ. 1W, 1h) ავტომატურად გადაეცემა ყველა დანარჩენ ჩარტს.">
           <input type="checkbox" id="sync-tf">
           <span>TF</span>
         </label>
@@ -511,12 +543,71 @@
       <!-- 2. Orderbook & Walls Panel -->
       <div class="sb-panel" id="sb-panel-orderbook">
         <div class="ob-header">
-          <span class="ob-title">Orderbook Depth & Imbalance</span>
-          <span class="ob-imbalance" id="ob-imbalance-badge">0.0%</span>
+          <div class="ob-title-wrap">
+            <span class="ob-title">Order Book Depth</span>
+            <span class="ob-info-icon"
+              data-tooltip-title="ორდერ ბუქი (Order Book Depth)"
+              data-tooltip-body="რეალურ დროში არსებული ყიდვის (Bids) და გაყიდვის (Asks) ლიმიტური ორდერების სრული სიღრმე.">ⓘ</span>
+          </div>
+          <span class="ob-imbalance" id="ob-imbalance-badge"
+            data-tooltip-title="ბაზრის იმბალანსი (Order Book Imbalance)"
+            data-tooltip-body="ფორმულა: (Bids - Asks) / (Bids + Asks) * 100%. დადებითი პროცენტი (მწვანე) ნიშნავს მყიდველთა უპირატესობას და მოთხოვნის წნეხს, უარყოფითი (წითელი) — გამყიდველთა უპირატესობას.">0.0%</span>
         </div>
+
+        <!-- Controls: View Mode, Tick Grouping, Chart Walls Toggle -->
+        <div class="ob-controls-bar">
+          <div class="ob-mode-toggle" role="group">
+            <button class="btn-xs btn-mode active" id="btn-ob-mode-ladder" title="ორდერების სტანდარტული კიბე">Ladder</button>
+            <button class="btn-xs btn-mode" id="btn-ob-mode-walls" title="მხოლოდ დიდი ლიკვიდურობის კედლები (Whale Walls)">🐋 Walls</button>
+          </div>
+          <div class="ob-tick-select-wrap">
+            <label for="ob-tick-group" class="ob-tick-label">ბიჯი:</label>
+            <select id="ob-tick-group" class="ob-tick-select" title="ფასის დაჯგუფება (Tick Aggregation)">
+              <option value="auto" selected>Auto</option>
+              <option value="0.1">0.1</option>
+              <option value="1">1.0</option>
+              <option value="10">10</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+          </div>
+          <button class="btn-xs btn-ob-toggle-walls" id="btn-ob-chart-walls"
+            data-tooltip-title="კედლები ჩარტზე (Chart Liquidity Walls)"
+            data-tooltip-body="ჩართავს ორდერ ბუქის ძირითადი კედლების ჰორიზონტალურ ვიზუალიზაციას უშუალოდ ჩარტის ფასის სკალაზე.">📊 კედლები</button>
+        </div>
+
+        <!-- Buy / Sell Pressure Bar -->
+        <div class="ob-pressure-wrap"
+          data-tooltip-title="მოთხოვნა-მიწოდების წნეხი (Buy vs Sell Pressure)"
+          data-tooltip-body="ტოპ 100 ორდერის ჯამური მოცულობის განაწილება მყიდველებსა და გამყიდველებს შორის დოლარებში ($) და პროცენტულად.">
+          <div class="ob-pressure-labels">
+            <span class="ob-bid-label"><strong id="ob-bid-pct">50%</strong> (<span id="ob-bid-usd">$0</span>)</span>
+            <span class="ob-ask-label">(<span id="ob-ask-usd">$0</span>) <strong id="ob-ask-pct">50%</strong></span>
+          </div>
+          <div class="ob-pressure-bar">
+            <div class="ob-pressure-fill-bid" id="ob-pressure-bid" style="width: 50%;"></div>
+            <div class="ob-pressure-fill-ask" id="ob-pressure-ask" style="width: 50%;"></div>
+          </div>
+        </div>
+
+        <!-- Column Headers -->
+        <div class="ob-col-headers">
+          <span class="ob-col-price"
+            data-tooltip-title="ფასი (USD)"
+            data-tooltip-body="ლიმიტური ორდერის ფასი დოლარში. დააჭირეთ ფასს, რათა ავტომატურად გადაიტანოთ Paper Trading-ის Limit ფასში ან Alert-ში.">ფასი ($)</span>
+          <span class="ob-col-qty"
+            data-tooltip-title="რაოდენობა (Size)"
+            data-tooltip-body="ამ ფასის დონეზე განთავსებული აქტივის საერთო რაოდენობა.">რაოდ.</span>
+          <span class="ob-col-total"
+            data-tooltip-title="კუმულაციური ჯამი ($)"
+            data-tooltip-body="მოცულობის კუმულაციური ჯამი საუკეთესო ფასიდან მოცემულ დონემდე დოლარებში.">ჯამი ($)</span>
+        </div>
+
         <div class="ob-ladder-container">
           <div class="ob-asks-list" id="ob-asks"></div>
-          <div class="ob-spread" id="ob-spread">Spread: $0.00</div>
+          <div class="ob-spread" id="ob-spread"
+            data-tooltip-title="სპრედი (Spread)"
+            data-tooltip-body="სხვაობა საუკეთესო გაყიდვის ფასსა (Ask) და საუკეთესო ყიდვის ფასს (Bid) შორის. რაც უფრო ვიწროა სპრედი, მით მაღალია ბაზრის ლიკვიდურობა.">Spread: $0.00 (0.00%)</div>
           <div class="ob-bids-list" id="ob-bids"></div>
         </div>
       </div>
@@ -624,7 +715,7 @@
             <!-- EMA 20 -->
             <label class="ind-card" data-category="overlay" data-name="ema 20 exponential moving average">
               <div class="ind-card-left">
-                <input type="checkbox" id="ind-ema-20" checked>
+                <input type="checkbox" id="ind-ema-20">
                 <div>
                   <div class="ind-name">EMA 20 <span class="color-dot" style="background: #3b82f6;"></span></div>
                   <div class="ind-desc">Exponential Moving Average (Short-term trend)</div>
@@ -636,7 +727,7 @@
             <!-- EMA 50 -->
             <label class="ind-card" data-category="overlay" data-name="ema 50 exponential moving average">
               <div class="ind-card-left">
-                <input type="checkbox" id="ind-ema-50" checked>
+                <input type="checkbox" id="ind-ema-50">
                 <div>
                   <div class="ind-name">EMA 50 <span class="color-dot" style="background: #f59e0b;"></span></div>
                   <div class="ind-desc">Exponential Moving Average (Medium-term trend)</div>
@@ -648,7 +739,7 @@
             <!-- EMA 200 -->
             <label class="ind-card" data-category="overlay" data-name="ema 200 exponential moving average long term">
               <div class="ind-card-left">
-                <input type="checkbox" id="ind-ema-200" checked>
+                <input type="checkbox" id="ind-ema-200">
                 <div>
                   <div class="ind-name">EMA 200 <span class="color-dot" style="background: #a855f7;"></span></div>
                   <div class="ind-desc">Major Long-term Trend Filter & Institutional S/R</div>
@@ -756,7 +847,7 @@
             <!-- Gaussian Channel -->
             <label class="ind-card" data-category="overlay" data-name="gaussian channel გაუსის არხი გაუსი dw donovanwall ehlers volatility band 144 4">
               <div class="ind-card-left">
-                <input type="checkbox" id="ind-gaussian">
+                <input type="checkbox" id="ind-gaussian" checked>
                 <div>
                   <div class="ind-name">Gaussian Channel (144, 4, 1.414) <span class="color-dot" style="background: #10b981;"></span></div>
                   <div class="ind-desc">გაუსის არხი - Ehlers/DonovanWall multi-pole Gaussian filter & FTR bands</div>
@@ -816,7 +907,7 @@
             <!-- Auto Pivot Points -->
             <label class="ind-card" data-category="overlay" data-name="auto pivot points support resistance classic pp r1 s1">
               <div class="ind-card-left">
-                <input type="checkbox" id="ind-pivots" checked>
+                <input type="checkbox" id="ind-pivots">
                 <div>
                   <div class="ind-name">Auto Pivot Points (Key S/R)</div>
                   <div class="ind-desc">Dynamic horizontal Pivot, R1, R2, S1, S2 levels</div>
@@ -828,7 +919,7 @@
             <!-- VPVR Volume Profile -->
             <label class="ind-card" data-category="overlay" data-name="vpvr volume profile visible range poc value area">
               <div class="ind-card-left">
-                <input type="checkbox" id="ind-vpvr" checked>
+                <input type="checkbox" id="ind-vpvr">
                 <div>
                   <div class="ind-name">VPVR (Volume Profile Visible Range)</div>
                   <div class="ind-desc">Visible price-level histogram with POC highlight</div>
@@ -840,7 +931,7 @@
             <!-- Orderbook Walls -->
             <label class="ind-card" data-category="overlay" data-name="orderbook liquidity walls depth bid ask">
               <div class="ind-card-left">
-                <input type="checkbox" id="ind-ob-walls" checked>
+                <input type="checkbox" id="ind-ob-walls">
                 <div>
                   <div class="ind-name">Orderbook Liquidity Walls</div>
                   <div class="ind-desc">Real-time Level 2 bid/ask depth support & resistance</div>
@@ -863,7 +954,7 @@
             <!-- RSI 14 -->
             <label class="ind-card" data-category="oscillator" data-name="rsi 14 relative strength index momentum overbought oversold">
               <div class="ind-card-left">
-                <input type="checkbox" id="ind-rsi" checked>
+                <input type="checkbox" id="ind-rsi">
                 <div>
                   <div class="ind-name">RSI (14) - Relative Strength Index</div>
                   <div class="ind-desc">Momentum oscillator with 70/30 overbought/oversold levels</div>
@@ -887,7 +978,7 @@
             <!-- Stoch RSI -->
             <label class="ind-card" data-category="oscillator" data-name="stochastic rsi stoch rsi 14 14 3 3">
               <div class="ind-card-left">
-                <input type="checkbox" id="ind-stoch-rsi">
+                <input type="checkbox" id="ind-stoch-rsi" checked>
                 <div>
                   <div class="ind-name">Stochastic RSI (14, 14, 3, 3)</div>
                   <div class="ind-desc">High-frequency momentum oscillator based on RSI</div>
@@ -899,7 +990,7 @@
             <!-- MACD -->
             <label class="ind-card" data-category="oscillator" data-name="macd moving average convergence divergence 12 26 9">
               <div class="ind-card-left">
-                <input type="checkbox" id="ind-macd">
+                <input type="checkbox" id="ind-macd" checked>
                 <div>
                   <div class="ind-name">MACD (12, 26, 9)</div>
                   <div class="ind-desc">MACD line, signal line and color histogram bars</div>
@@ -1113,9 +1204,15 @@
     </button>
   </nav>
 
+  <!-- Global Modern Web Rich Educational Tooltip -->
+  <div id="ocs-rich-tooltip" class="ocs-rich-tooltip hidden" role="tooltip" aria-hidden="true">
+    <div class="ocs-tooltip-title" id="ocs-tooltip-title"></div>
+    <div class="ocs-tooltip-body" id="ocs-tooltip-body"></div>
+  </div>
+
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=9"></script>
-  <script src="chart_engine.js?v=9"></script>
-  <script src="app.js?v=9"></script>
+  <script src="indicators_engine.js?v=10"></script>
+  <script src="chart_engine.js?v=10"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>

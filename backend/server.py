@@ -25,7 +25,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from backend.database import (
-    init_db, get_workspaces, save_workspace, activate_workspace,
+    init_db, get_workspaces, save_workspace, activate_workspace, delete_workspace,
     get_drawings, save_drawing, delete_drawing,
     get_custom_scripts, save_custom_script, delete_custom_script,
     get_paper_trades, open_paper_trade, activate_pending_trade, delete_paper_trade,
@@ -339,7 +339,12 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         qs = parse_qs(parsed.query)
 
         try:
-            if path == "/api/drawings":
+            if path == "/api/workspaces":
+                ws_id = int(qs.get("id", [0])[0])
+                ok = delete_workspace(ws_id)
+                return self._send_json({"success": ok, "id": ws_id})
+
+            elif path == "/api/drawings":
                 drawing_id = qs.get("id", [None])[0]
                 symbol = qs.get("symbol", [None])[0]
                 if symbol:
