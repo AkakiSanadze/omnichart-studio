@@ -2661,7 +2661,7 @@
     if (state.openTrades.length === 0) {
       tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted" style="padding: 1rem;">No open positions.</td></tr>';
       totalPnlEl.textContent = '$0.00';
-      totalPnlEl.style.color = '#fff';
+      totalPnlEl.style.color = 'var(--text-main)';
       return;
     }
 

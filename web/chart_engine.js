@@ -2693,10 +2693,74 @@ class ChartPane {
 
   _onWheel(e) {
     e.preventDefault();
-    const zoomFactor = e.deltaY < 0 ? 1.15 : 0.85;
-    this.barSpacing = Math.max(2.5, Math.min(60, this.barSpacing * zoomFactor));
-    this.barWidth = Math.max(1.5, Math.floor(this.barSpacing * 0.7));
-    this.render();
+
+    let dy = e.deltaY;
+    let dx = e.deltaX;
+
+    // Normalize deltas across modes (pixels vs lines vs pages)
+    if (e.deltaMode === 1) { // DOM_DELTA_LINE
+      dy *= 20;
+      dx *= 20;
+    } else if (e.deltaMode === 2) { // DOM_DELTA_PAGE
+      dy *= 300;
+      dx *= 300;
+    }
+
+    // Horizontal panning (Shift key or trackpad horizontal swipe)
+    const isHorizontalPan = e.shiftKey || (Math.abs(dx) > Math.abs(dy) * 1.5 && Math.abs(dx) > 3);
+    if (isHorizontalPan) {
+      const panDelta = e.shiftKey ? (dy || dx) : dx;
+      const barShift = panDelta / (this.barSpacing * 1.5);
+      this.scrollOffset -= barShift;
+      this.render();
+      return;
+    }
+
+    const rect = this.canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const chartArea = this.getChartArea();
+
+    // Vertical Price Scale Zoom (when hovering over price axis on the right)
+    if (x > chartArea.w) {
+      this.autoScale = false;
+      const clampedDy = Math.max(-80, Math.min(80, dy));
+      const zoomFactorY = Math.exp(-clampedDy * 0.0006);
+      this.priceScaleY = Math.max(0.2, Math.min(6.0, this.priceScaleY * zoomFactorY));
+      this.render();
+      return;
+    }
+
+    // Horizontal Time Zoom (Main chart area)
+    // Clamp delta per event to prevent huge jumps on fast flicks
+    const clampedDy = Math.max(-80, Math.min(80, dy));
+    // Damped sensitivity: smooth, fine-grained control
+    const zoomFactor = Math.exp(-clampedDy * 0.0006);
+
+    const oldSpacing = this.barSpacing;
+    const newSpacing = Math.max(2.5, Math.min(60, oldSpacing * zoomFactor));
+
+    if (Math.abs(newSpacing - oldSpacing) > 0.0001) {
+      this.barSpacing = newSpacing;
+      this.barWidth = Math.max(1.5, Math.floor(this.barSpacing * 0.7));
+
+      // Anchor zoom around cursor position (anchorX) so candles under mouse do not jump away
+      const anchorX = Math.max(0, Math.min(chartArea.w, x));
+      this.scrollOffset += (chartArea.w - anchorX) * (1 / oldSpacing - 1 / newSpacing);
+
+      // Update crosshair bar index and time under cursor if crosshair is active
+      if (this.crosshair && this.crosshair.active) {
+        const candles = this.getActiveCandles();
+        const barIdx = this.xToBarIndex(anchorX);
+        this.crosshair.barIndex = barIdx;
+        this.crosshair.time = candles[barIdx]?.time || 0;
+        if (this.onCrosshairSync) {
+          this.onCrosshairSync(this, this.crosshair);
+        }
+      }
+
+      this.render();
+    }
   }
 
   _onDoubleClick(e) {
@@ -2840,13 +2904,11 @@ class ChartPane {
       const ratio = curDist / (this._pinchDist || 1);
       const newSpacing = Math.max(2.5, Math.min(60, this._pinchSpacing * ratio));
       if (Math.abs(newSpacing - this.barSpacing) > 0.05) {
+        const oldSpacing = this.barSpacing;
         this.barSpacing = newSpacing;
         this.barWidth = Math.max(1.5, Math.floor(this.barSpacing * 0.7));
         const chartArea = this.getChartArea();
-        const candles = this.getActiveCandles();
-        const totalBars = candles.length;
-        const targetBarsFromRight = (chartArea.w - this._pinchMidX) / this.barSpacing;
-        this.scrollOffset = targetBarsFromRight - (totalBars - 1 + this.rightOffset - this._pinchMidBar);
+        this.scrollOffset += (chartArea.w - this._pinchMidX) * (1 / oldSpacing - 1 / newSpacing);
         this.render();
       }
       return;
