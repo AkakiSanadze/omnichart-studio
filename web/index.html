@@ -2,9 +2,16 @@
 <html lang="ka">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>OmniChart Studio | TradingView Pro Personal Analogue</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.json">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="OmniChart">
+  <meta name="theme-color" content="#0b0e14">
+  <meta name="mobile-web-app-capable" content="yes">
   <link rel="stylesheet" href="styles.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +27,7 @@
         <h1>OmniChart <span class="badge-pro">PRO</span></h1>
         <span class="subtext">100% Private TradingView Analogue</span>
       </div>
-      <span id="static-mode-badge" class="static-mode-badge hidden" title="ღრუბლოვანი რეჟიმი (მონაცემები ლოკალურად ინახება)">☁️ ღრუბლოვანი</span>
+      <span id="static-mode-badge" class="static-mode-badge hidden" title="სტატიკური რეჟიმი: ბექენდი მიუწვდომელია, მონაცემები ინახება ბრაუზერში">☁️ Offline</span>
     </div>
 
     <!-- Active Chart Controls Bar -->
@@ -76,7 +83,7 @@
       </div>
 
       <!-- Multi-Chart Sync Controls -->
-      <div class="sync-group" title="Multi-Chart Synchronization">
+      <div class="sync-group" id="sync-group" title="Multi-Chart Synchronization">
         <label class="sync-check" title="Sync Crosshair across panes">
           <input type="checkbox" id="sync-crosshair" checked>
           <span>Crosshair</span>
@@ -98,11 +105,117 @@
         <button id="btn-replay-toggle" class="btn btn-toolbar" title="Toggle Bar Replay Mode">
           <span class="icon">⏪</span> Replay
         </button>
+        <button id="btn-replay-jump" class="btn btn-icon hidden" title="Jump to Bar (Scissors)">✂️</button>
         <button id="btn-replay-step" class="btn btn-icon hidden" title="Step 1 Bar Forward">⏩</button>
         <button id="btn-replay-play" class="btn btn-icon hidden" title="Auto Play Replay">▶</button>
       </div>
 
       <div class="toolbar-divider"></div>
+
+      <!-- Theme Switcher Dropdown -->
+      <div class="dropdown-wrapper">
+        <button id="btn-theme-switcher" class="btn btn-toolbar" title="თემების არჩევა (Themes)">
+          <span class="icon" id="lbl-theme-icon">🌙</span> <span id="lbl-theme-name" class="hide-mobile">Dark</span> ▾
+        </button>
+        <div class="dropdown-menu theme-menu hidden" id="menu-theme-switcher">
+          <div class="theme-menu-header">აირჩიეთ თემა (Select Theme)</div>
+          <button class="theme-option active" data-theme="dark">
+            <div class="theme-opt-left">
+              <span class="theme-icon">🌙</span>
+              <div>
+                <strong>Dark Pro</strong>
+                <small>TradingView Midnight</small>
+              </div>
+            </div>
+            <div class="theme-swatch">
+              <span style="background: #0b0e14;"></span>
+              <span style="background: #151922;"></span>
+              <span style="background: #10b981;"></span>
+              <span style="background: #ef4444;"></span>
+            </div>
+          </button>
+
+          <button class="theme-option" data-theme="light">
+            <div class="theme-opt-left">
+              <span class="theme-icon">☀️</span>
+              <div>
+                <strong>Light Pro</strong>
+                <small>TradingView Daylight</small>
+              </div>
+            </div>
+            <div class="theme-swatch">
+              <span style="background: #ffffff; border: 1px solid #ccc;"></span>
+              <span style="background: #f0f3fa;"></span>
+              <span style="background: #089981;"></span>
+              <span style="background: #f23645;"></span>
+            </div>
+          </button>
+
+          <button class="theme-option" data-theme="oled">
+            <div class="theme-opt-left">
+              <span class="theme-icon">🖤</span>
+              <div>
+                <strong>OLED Black</strong>
+                <small>True Pitch Black / Matrix</small>
+              </div>
+            </div>
+            <div class="theme-swatch">
+              <span style="background: #000000; border: 1px solid #333;"></span>
+              <span style="background: #141416;"></span>
+              <span style="background: #00e676;"></span>
+              <span style="background: #ff1744;"></span>
+            </div>
+          </button>
+
+          <button class="theme-option" data-theme="cyberpunk">
+            <div class="theme-opt-left">
+              <span class="theme-icon">⚡</span>
+              <div>
+                <strong>Cyberpunk Neon</strong>
+                <small>Synthwave & Electric Cyan</small>
+              </div>
+            </div>
+            <div class="theme-swatch">
+              <span style="background: #070b19;"></span>
+              <span style="background: #0e152e;"></span>
+              <span style="background: #00ffc4;"></span>
+              <span style="background: #ff007f;"></span>
+            </div>
+          </button>
+
+          <button class="theme-option" data-theme="bloomberg">
+            <div class="theme-opt-left">
+              <span class="theme-icon">🏛️</span>
+              <div>
+                <strong>Navy Bloomberg</strong>
+                <small>Wall St Institutional Navy</small>
+              </div>
+            </div>
+            <div class="theme-swatch">
+              <span style="background: #0a1226;"></span>
+              <span style="background: #101c3b;"></span>
+              <span style="background: #22c55e;"></span>
+              <span style="background: #ef4444;"></span>
+            </div>
+          </button>
+
+          <button class="theme-option" data-theme="emerald">
+            <div class="theme-opt-left">
+              <span class="theme-icon">🌲</span>
+              <div>
+                <strong>Monokai Emerald</strong>
+                <small>Calm Forest Slate & Teal</small>
+              </div>
+            </div>
+            <div class="theme-swatch">
+              <span style="background: #0f1715;"></span>
+              <span style="background: #162420;"></span>
+              <span style="background: #2dd4bf;"></span>
+              <span style="background: #fb7185;"></span>
+            </div>
+          </button>
+        </div>
+      </div>
 
       <!-- Quick Action Buttons -->
       <button id="btn-magnet-toggle" class="btn btn-icon" title="Toggle Magnet Mode (Snap to OHLC)">🧲</button>
@@ -150,6 +263,7 @@
           <div class="dock-tabs">
             <button class="dock-tab-btn active" data-dock="script-studio">💻 Pine/JS Script Studio</button>
             <button class="dock-tab-btn" data-dock="paper-trading">📈 Paper Trading Terminal</button>
+            <button class="dock-tab-btn" data-dock="strategy-tester">🧪 Strategy Tester</button>
           </div>
           <div class="dock-actions">
             <span class="dock-status" id="dock-status-msg">Ready</span>
@@ -263,6 +377,101 @@
                     </tbody>
                   </table>
                 </div>
+
+                <div class="trades-tables-header" style="margin-top: 1rem;">
+                  <h4>Pending Limit Orders (<span id="pending-trades-count">0</span>)</h4>
+                </div>
+                <div class="table-scroll">
+                  <table class="data-table" id="table-pending-trades">
+                    <thead>
+                      <tr>
+                        <th>#ID</th>
+                        <th>Symbol</th>
+                        <th>Side</th>
+                        <th>Size ($)</th>
+                        <th>Limit Price</th>
+                        <th>SL</th>
+                        <th>TP</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tbody-pending-trades">
+                      <tr><td colspan="8" class="text-center text-muted">No pending limit orders.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="trades-tables-header" style="margin-top: 1rem;">
+                  <h4>Closed Trade History (<span id="closed-trades-count">0</span>)</h4>
+                </div>
+                <div class="table-scroll">
+                  <table class="data-table" id="table-closed-trades">
+                    <thead>
+                      <tr>
+                        <th>#ID</th>
+                        <th>Symbol</th>
+                        <th>Side</th>
+                        <th>Entry</th>
+                        <th>Exit</th>
+                        <th>Realized PnL</th>
+                        <th>Closed At</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tbody-closed-trades">
+                      <tr><td colspan="7" class="text-center text-muted">No trade history yet.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3. Strategy Tester Tab -->
+          <div class="dock-panel" id="panel-strategy-tester">
+            <div class="backtest-layout">
+              <div class="backtest-controls-bar">
+                <div class="field-inline">
+                  <label>Strategy:</label>
+                  <select id="select-backtest-strategy" class="form-select">
+                    <option value="ema_cross">EMA 20/50 Golden Cross</option>
+                    <option value="rsi_reversal">RSI 30/70 Reversal</option>
+                    <option value="supertrend">SuperTrend Trend Following</option>
+                    <option value="current_editor">Script from Studio Editor</option>
+                  </select>
+                </div>
+                <button id="btn-run-backtest" class="btn btn-primary">⚡ Run Backtest</button>
+                <span class="subtext" id="backtest-status-msg">Click 'Run Backtest' to test strategy performance on active candles</span>
+              </div>
+
+              <div class="backtest-metrics-grid">
+                <div class="metric-card">
+                  <span class="metric-label">Net Profit</span>
+                  <span class="metric-value" id="bt-net-profit">--</span>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-label">Win Rate</span>
+                  <span class="metric-value" id="bt-win-rate">--</span>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-label">Profit Factor</span>
+                  <span class="metric-value" id="bt-profit-factor">--</span>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-label">Max Drawdown</span>
+                  <span class="metric-value" id="bt-max-dd">--</span>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-label">Total Trades</span>
+                  <span class="metric-value" id="bt-total-trades">--</span>
+                </div>
+              </div>
+
+              <div class="equity-curve-card">
+                <div class="equity-curve-header">
+                  <span>Equity Growth ($10,000 Initial Capital)</span>
+                  <span class="subtext" id="equity-curve-summary"></span>
+                </div>
+                <canvas id="equity-curve-canvas" class="equity-curve-canvas" height="130"></canvas>
               </div>
             </div>
           </div>
@@ -374,72 +583,417 @@
   <dialog class="native-modal" id="dialog-indicators">
     <div class="modal-box modal-lg">
       <div class="modal-header">
-        <h3>ƒx Indicators & Metrics</h3>
+        <div style="display: flex; align-items: center; gap: 0.5rem;">
+          <span style="font-size: 1.25rem; color: var(--color-accent); font-weight: 800;">ƒx</span>
+          <h3 style="margin: 0; font-size: 1.05rem;">ინდიკატორები და მეტრიკები (Indicators & Metrics)</h3>
+        </div>
         <button class="btn-close-dialog" data-close="dialog-indicators">✕</button>
       </div>
-      <div class="modal-body">
+
+      <div class="indicator-search-header">
+        <div class="indicator-search-input-wrap">
+          <input type="text" id="input-search-indicators" placeholder="ძებნა (Search indicators, e.g. RSI, EMA, SAR, Keltner, Volume...)" autocomplete="off">
+        </div>
+        <div class="indicator-filter-chips">
+          <button class="chip-filter active" data-filter="all">ყველა (All)</button>
+          <button class="chip-filter" data-filter="overlay">გრაფიკის ფენები (Overlays)</button>
+          <button class="chip-filter" data-filter="oscillator">ოსცილატორები (Oscillators)</button>
+        </div>
+      </div>
+
+      <div class="indicators-modal-body modal-body">
         <div class="indicators-modal-grid">
-          <!-- Left: Overlay Indicators List -->
-          <div class="indicator-group-col">
-            <h4>Main Chart Overlays</h4>
-            <label class="ind-item">
-              <input type="checkbox" id="ind-ema-20" checked>
-              <span>EMA 20 <small style="color: #3b82f6;">■</small></span>
+          <!-- Left: Main Chart Overlays -->
+          <div class="indicator-group-col" data-col="overlay">
+            <div class="col-title-bar">
+              <h4>Main Chart Overlays</h4>
+              <span class="col-badge">18 ინდიკატორი</span>
+            </div>
+
+            <!-- EMA 20 -->
+            <label class="ind-card" data-category="overlay" data-name="ema 20 exponential moving average">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-ema-20" checked>
+                <div>
+                  <div class="ind-name">EMA 20 <span class="color-dot" style="background: #3b82f6;"></span></div>
+                  <div class="ind-desc">Exponential Moving Average (Short-term trend)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
             </label>
-            <label class="ind-item">
-              <input type="checkbox" id="ind-ema-50" checked>
-              <span>EMA 50 <small style="color: #f59e0b;">■</small></span>
+
+            <!-- EMA 50 -->
+            <label class="ind-card" data-category="overlay" data-name="ema 50 exponential moving average">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-ema-50" checked>
+                <div>
+                  <div class="ind-name">EMA 50 <span class="color-dot" style="background: #f59e0b;"></span></div>
+                  <div class="ind-desc">Exponential Moving Average (Medium-term trend)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
             </label>
-            <label class="ind-item">
-              <input type="checkbox" id="ind-ema-200" checked>
-              <span>EMA 200 <small style="color: #a855f7;">■</small></span>
+
+            <!-- EMA 200 -->
+            <label class="ind-card" data-category="overlay" data-name="ema 200 exponential moving average long term">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-ema-200" checked>
+                <div>
+                  <div class="ind-name">EMA 200 <span class="color-dot" style="background: #a855f7;"></span></div>
+                  <div class="ind-desc">Major Long-term Trend Filter & Institutional S/R</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
             </label>
-            <label class="ind-item">
-              <input type="checkbox" id="ind-bb-20">
-              <span>Bollinger Bands (20, 2.0)</span>
+
+            <!-- SMA 20 -->
+            <label class="ind-card" data-category="overlay" data-name="sma 20 simple moving average">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-sma-20">
+                <div>
+                  <div class="ind-name">SMA 20 <span class="color-dot" style="background: #06b6d4;"></span></div>
+                  <div class="ind-desc">Simple Moving Average (20 periods)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
             </label>
-            <label class="ind-item">
-              <input type="checkbox" id="ind-vwap">
-              <span>VWAP (Volume Weighted Average Price)</span>
+
+            <!-- SMA 50 -->
+            <label class="ind-card" data-category="overlay" data-name="sma 50 simple moving average">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-sma-50">
+                <div>
+                  <div class="ind-name">SMA 50 <span class="color-dot" style="background: #ec4899;"></span></div>
+                  <div class="ind-desc">Simple Moving Average (50 periods)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
             </label>
-            <label class="ind-item">
-              <input type="checkbox" id="ind-supertrend">
-              <span>SuperTrend (10, 3.0)</span>
+
+            <!-- SMA 200 -->
+            <label class="ind-card" data-category="overlay" data-name="sma 200 simple moving average golden death cross">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-sma-200">
+                <div>
+                  <div class="ind-name">SMA 200 <span class="color-dot" style="background: #eab308;"></span></div>
+                  <div class="ind-desc">Golden Cross / Death Cross Benchmark (200 periods)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
             </label>
-            <label class="ind-item">
-              <input type="checkbox" id="ind-pivots" checked>
-              <span>Auto Pivot Points (Key S/R)</span>
+
+            <!-- WMA 20 -->
+            <label class="ind-card" data-category="overlay" data-name="wma 20 weighted moving average">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-wma-20">
+                <div>
+                  <div class="ind-name">WMA 20 <span class="color-dot" style="background: #14b8a6;"></span></div>
+                  <div class="ind-desc">Weighted Moving Average (Linear weights)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
             </label>
-            <label class="ind-item">
-              <input type="checkbox" id="ind-vpvr" checked>
-              <span>VPVR (Volume Profile Visible Range)</span>
+
+            <!-- HMA 9 -->
+            <label class="ind-card" data-category="overlay" data-name="hma 9 hull moving average">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-hma-9">
+                <div>
+                  <div class="ind-name">HMA 9 <span class="color-dot" style="background: #8b5cf6;"></span></div>
+                  <div class="ind-desc">Hull Moving Average (Lag-free smoothing)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
             </label>
-            <label class="ind-item">
-              <input type="checkbox" id="ind-ob-walls" checked>
-              <span>Orderbook Liquidity Walls Overlay</span>
+
+            <!-- Bollinger Bands -->
+            <label class="ind-card" data-category="overlay" data-name="bollinger bands bb 20 2.0 volatility">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-bb-20">
+                <div>
+                  <div class="ind-name">Bollinger Bands (20, 2.0)</div>
+                  <div class="ind-desc">Volatility envelope with 2 standard deviations</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
+            </label>
+
+            <!-- Keltner Channels -->
+            <label class="ind-card" data-category="overlay" data-name="keltner channels atr envelope 20">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-keltner-20">
+                <div>
+                  <div class="ind-name">Keltner Channels (20, 2.0)</div>
+                  <div class="ind-desc">EMA centerline with ATR-based volatility bands</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
+            </label>
+
+            <!-- Donchian Channels -->
+            <label class="ind-card" data-category="overlay" data-name="donchian channels turtle breakout high low 20">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-donchian-20">
+                <div>
+                  <div class="ind-name">Donchian Channels (20)</div>
+                  <div class="ind-desc">Highest High & Lowest Low breakout channel</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
+            </label>
+
+            <!-- VWAP -->
+            <label class="ind-card" data-category="overlay" data-name="vwap volume weighted average price">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-vwap">
+                <div>
+                  <div class="ind-name">VWAP <span class="color-dot" style="background: #00e5ff;"></span></div>
+                  <div class="ind-desc">Volume Weighted Average Price (Intraday benchmark)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
+            </label>
+
+            <!-- SuperTrend -->
+            <label class="ind-card" data-category="overlay" data-name="supertrend 10 3.0 trend stop atr">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-supertrend">
+                <div>
+                  <div class="ind-name">SuperTrend (10, 3.0)</div>
+                  <div class="ind-desc">ATR-based trailing stop and trend flip line</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
+            </label>
+
+            <!-- Parabolic SAR -->
+            <label class="ind-card" data-category="overlay" data-name="parabolic sar stop and reverse trailing dots">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-sar">
+                <div>
+                  <div class="ind-name">Parabolic SAR (0.02, 0.2)</div>
+                  <div class="ind-desc">Stop and Reverse dots trailing price action</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
+            </label>
+
+            <!-- Ichimoku Cloud -->
+            <label class="ind-card" data-category="overlay" data-name="ichimoku cloud kumo tenkan kijun 9 26 52">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-ichimoku">
+                <div>
+                  <div class="ind-name">Ichimoku Cloud (9, 26, 52)</div>
+                  <div class="ind-desc">Tenkan-sen, Kijun-sen, Senkou Span Cloud</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
+            </label>
+
+            <!-- Auto Pivot Points -->
+            <label class="ind-card" data-category="overlay" data-name="auto pivot points support resistance classic pp r1 s1">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-pivots" checked>
+                <div>
+                  <div class="ind-name">Auto Pivot Points (Key S/R)</div>
+                  <div class="ind-desc">Dynamic horizontal Pivot, R1, R2, S1, S2 levels</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
+            </label>
+
+            <!-- VPVR Volume Profile -->
+            <label class="ind-card" data-category="overlay" data-name="vpvr volume profile visible range poc value area">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-vpvr" checked>
+                <div>
+                  <div class="ind-name">VPVR (Volume Profile Visible Range)</div>
+                  <div class="ind-desc">Visible price-level histogram with POC highlight</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-volume">Volume</span>
+            </label>
+
+            <!-- Orderbook Walls -->
+            <label class="ind-card" data-category="overlay" data-name="orderbook liquidity walls depth bid ask">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-ob-walls" checked>
+                <div>
+                  <div class="ind-name">Orderbook Liquidity Walls</div>
+                  <div class="ind-desc">Real-time Level 2 bid/ask depth support & resistance</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
             </label>
           </div>
 
-          <!-- Right: Oscillator Sub-pane Indicators List -->
-          <div class="indicator-group-col">
-            <h4>Sub-pane Oscillators</h4>
-            <label class="ind-item">
-              <input type="checkbox" id="ind-rsi" checked>
-              <span>RSI (14) - Relative Strength Index</span>
+          <!-- Right: Sub-pane Oscillators -->
+          <div class="indicator-group-col" data-col="oscillator">
+            <div class="col-title-bar">
+              <h4>Sub-pane Oscillators</h4>
+              <span class="col-badge">13 ოსცილატორი</span>
+            </div>
+
+            <!-- RSI 14 -->
+            <label class="ind-card" data-category="oscillator" data-name="rsi 14 relative strength index momentum overbought oversold">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-rsi" checked>
+                <div>
+                  <div class="ind-name">RSI (14) - Relative Strength Index</div>
+                  <div class="ind-desc">Momentum oscillator with 70/30 overbought/oversold levels</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-osc">Oscillator</span>
             </label>
-            <label class="ind-item">
-              <input type="checkbox" id="ind-macd">
-              <span>MACD (12, 26, 9)</span>
+
+            <!-- Stochastic -->
+            <label class="ind-card" data-category="oscillator" data-name="stochastic stoch %k %d 14 3 3 momentum">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-stoch">
+                <div>
+                  <div class="ind-name">Stochastic (14, 3, 3)</div>
+                  <div class="ind-desc">Classic %K and %D line momentum oscillator</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-osc">Oscillator</span>
             </label>
-            <label class="ind-item">
-              <input type="checkbox" id="ind-volume" checked>
-              <span>Volume Bars</span>
+
+            <!-- Stoch RSI -->
+            <label class="ind-card" data-category="oscillator" data-name="stochastic rsi stoch rsi 14 14 3 3">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-stoch-rsi">
+                <div>
+                  <div class="ind-name">Stochastic RSI (14, 14, 3, 3)</div>
+                  <div class="ind-desc">High-frequency momentum oscillator based on RSI</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-osc">Oscillator</span>
+            </label>
+
+            <!-- MACD -->
+            <label class="ind-card" data-category="oscillator" data-name="macd moving average convergence divergence 12 26 9">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-macd">
+                <div>
+                  <div class="ind-name">MACD (12, 26, 9)</div>
+                  <div class="ind-desc">MACD line, signal line and color histogram bars</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-osc">Oscillator</span>
+            </label>
+
+            <!-- CCI -->
+            <label class="ind-card" data-category="oscillator" data-name="cci commodity channel index 20 mean deviation">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-cci">
+                <div>
+                  <div class="ind-name">CCI (20) - Commodity Channel Index</div>
+                  <div class="ind-desc">Cyclical momentum with ±100 extreme threshold bands</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-osc">Oscillator</span>
+            </label>
+
+            <!-- Williams %R -->
+            <label class="ind-card" data-category="oscillator" data-name="williams %r percent range 14 oversold overbought">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-williams-r">
+                <div>
+                  <div class="ind-name">Williams %R (14)</div>
+                  <div class="ind-desc">Negative-scale momentum oscillator (-100 to 0)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-osc">Oscillator</span>
+            </label>
+
+            <!-- ADX / DMI -->
+            <label class="ind-card" data-category="oscillator" data-name="adx dmi average directional index 14 trend strength">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-adx">
+                <div>
+                  <div class="ind-name">ADX / DMI (14)</div>
+                  <div class="ind-desc">Trend strength gauge (ADX line) with +DI & -DI</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-osc">Oscillator</span>
+            </label>
+
+            <!-- ATR -->
+            <label class="ind-card" data-category="oscillator" data-name="atr average true range 14 volatility">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-atr">
+                <div>
+                  <div class="ind-name">ATR (14) - Average True Range</div>
+                  <div class="ind-desc">Measures market volatility in pure currency units</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-osc">Oscillator</span>
+            </label>
+
+            <!-- MFI -->
+            <label class="ind-card" data-category="oscillator" data-name="mfi money flow index 14 volume weighted rsi">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-mfi">
+                <div>
+                  <div class="ind-name">MFI (14) - Money Flow Index</div>
+                  <div class="ind-desc">Volume-weighted RSI for capital inflow/outflow</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-volume">Volume</span>
+            </label>
+
+            <!-- Awesome Oscillator -->
+            <label class="ind-card" data-category="oscillator" data-name="awesome oscillator ao bill williams momentum histogram">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-ao">
+                <div>
+                  <div class="ind-name">Awesome Oscillator (AO)</div>
+                  <div class="ind-desc">Bill Williams 34/5 median price momentum histogram</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-osc">Oscillator</span>
+            </label>
+
+            <!-- Chaikin Money Flow -->
+            <label class="ind-card" data-category="oscillator" data-name="cmf chaikin money flow 20 accumulation distribution">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-cmf">
+                <div>
+                  <div class="ind-name">CMF (20) - Chaikin Money Flow</div>
+                  <div class="ind-desc">Measures institutional accumulation & distribution</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-volume">Volume</span>
+            </label>
+
+            <!-- OBV -->
+            <label class="ind-card" data-category="oscillator" data-name="obv on balance volume cumulative flow">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-obv">
+                <div>
+                  <div class="ind-name">OBV - On-Balance Volume</div>
+                  <div class="ind-desc">Cumulative volume line showing buying vs selling pressure</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-volume">Volume</span>
+            </label>
+
+            <!-- Volume Bars -->
+            <label class="ind-card" data-category="oscillator" data-name="volume bars base trading volume ma">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-volume" checked>
+                <div>
+                  <div class="ind-name">Volume Bars & 20-MA</div>
+                  <div class="ind-desc">Standard volume subpane with bull/bear color coding</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-volume">Volume</span>
             </label>
           </div>
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-primary btn-close-dialog" data-close="dialog-indicators">Done</button>
+        <button class="btn btn-primary btn-close-dialog" data-close="dialog-indicators">დახურვა (Done)</button>
       </div>
     </div>
   </dialog>
@@ -480,6 +1034,48 @@
 
   <!-- Toast Notification Container -->
   <div id="toast-container" class="toast-container"></div>
+
+  <!-- PWA Install Banner -->
+  <div id="pwa-install-banner" class="pwa-install-banner hidden">
+    <div class="pwa-install-left">
+      <img src="icons/icon-192.png" alt="OmniChart App" class="pwa-install-icon">
+      <div class="pwa-install-info">
+        <strong>OmniChart Pro</strong>
+        <span>100% Native Private App</span>
+      </div>
+    </div>
+    <div class="pwa-install-actions">
+      <button id="btn-pwa-install" class="btn btn-primary btn-sm">Install</button>
+      <button id="btn-pwa-dismiss" class="btn btn-icon btn-sm" title="Dismiss">✕</button>
+    </div>
+  </div>
+
+  <!-- Mobile Sheet Backdrop for touch dismissals -->
+  <div id="mobile-sheet-backdrop" class="mobile-sheet-backdrop hidden"></div>
+
+  <!-- Mobile Native Bottom Navigation Bar -->
+  <nav class="mobile-bottom-nav" id="mobile-bottom-nav">
+    <button class="mb-nav-item active" data-nav="chart">
+      <span class="mb-icon">📈</span>
+      <span class="mb-label">Chart</span>
+    </button>
+    <button class="mb-nav-item" data-nav="markets">
+      <span class="mb-icon">📋</span>
+      <span class="mb-label">Markets</span>
+    </button>
+    <button class="mb-nav-item" data-nav="draw">
+      <span class="mb-icon">✏️</span>
+      <span class="mb-label">Draw</span>
+    </button>
+    <button class="mb-nav-item" data-nav="trade">
+      <span class="mb-icon">⚡</span>
+      <span class="mb-label">Trade</span>
+    </button>
+    <button class="mb-nav-item" data-nav="studio">
+      <span class="mb-icon">🧠</span>
+      <span class="mb-label">Studio</span>
+    </button>
+  </nav>
 
   <!-- Pure Vanilla Scripts -->
   <script src="indicators_engine.js"></script>

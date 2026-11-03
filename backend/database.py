@@ -597,28 +597,90 @@ def open_paper_trade(payload: dict, db_path: str = None) -> dict:
     try:
         now = utc_now_iso()
         symbol = (payload.get("symbol") or "BTCUSDT").upper()
-        side = (payload.get("side") or "LONG").upper()
-        order_type = (payload.get("orderType") or "MARKET").upper()
-        entry_price = float(payload.get("entryPrice") or 0.0)
+        raw_side = (payload.get("side") or "LONG").upper()
+        if raw_side in ("BUY", "LONG"):
+            side = "LONG"
+        else:
+            side = "SHORT"
+            
+        order_type = (payload.get("orderType") or payload.get("order_type") or "MARKET").upper()
+        entry_price = float(payload.get("entryPrice") or payload.get("entry_price") or 0.0)
         if entry_price <= 0:
             raise ValueError("entryPrice must be > 0")
-        size_usd = float(payload.get("sizeUsd") or 1000.0)
-        qty = size_usd / entry_price
-        sl_price = float(payload["slPrice"]) if payload.get("slPrice") not in (None, "", 0, "0") else None
-        tp_price = float(payload["tpPrice"]) if payload.get("tpPrice") not in (None, "", 0, "0") else None
+        size_usd = float(payload.get("sizeUsd") or payload.get("size_usd") or 0.0)
+        qty = float(payload.get("qty") or (size_usd / entry_price if size_usd > 0 else 1.0))
+        if size_usd <= 0 and qty > 0:
+            size_usd = qty * entry_price
+        raw_sl = payload.get("slPrice") if "slPrice" in payload else payload.get("sl_price")
+        raw_tp = payload.get("tpPrice") if "tpPrice" in payload else payload.get("tp_price")
+        sl_price = float(raw_sl) if raw_sl not in (None, "", 0, "0") else None
+        tp_price = float(raw_tp) if raw_tp not in (None, "", 0, "0") else None
         notes = payload.get("notes") or ""
+
+        # Limit orders start as PENDING unless status explicitly provided
+        status = payload.get("status") or ("PENDING" if order_type == "LIMIT" else "OPEN")
 
         cur = conn.execute(
             """
             INSERT INTO paper_trades (
                 symbol, side, order_type, status, entry_price, sl_price,
                 tp_price, size_usd, qty, notes, opened_at
-            ) VALUES (?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (symbol, side, order_type, entry_price, sl_price, tp_price, size_usd, qty, notes, now)
+            (symbol, side, order_type, status, entry_price, sl_price, tp_price, size_usd, qty, notes, now)
         )
         conn.commit()
-        return {"id": cur.lastrowid, "symbol": symbol, "side": side, "entry_price": entry_price}
+        return {
+            "id": cur.lastrowid,
+            "symbol": symbol,
+            "side": side,
+            "order_type": order_type,
+            "status": status,
+            "entry_price": entry_price,
+            "size_usd": size_usd,
+            "qty": qty,
+            "sl_price": sl_price,
+            "tp_price": tp_price
+        }
+    finally:
+        conn.close()
+
+
+def activate_pending_trade(trade_id: int, fill_price: float = None, db_path: str = None) -> bool:
+    conn = get_db_connection(db_path)
+    try:
+        row = conn.execute("SELECT * FROM paper_trades WHERE id = ?", (int(trade_id),)).fetchone()
+        if not row:
+            return False
+        now = utc_now_iso()
+        if fill_price and float(fill_price) > 0:
+            new_entry = float(fill_price)
+            new_qty = float(row["size_usd"]) / new_entry
+            cur = conn.execute(
+                """
+                UPDATE paper_trades
+                SET status = 'OPEN', entry_price = ?, qty = ?, opened_at = ?
+                WHERE id = ?
+                """,
+                (new_entry, new_qty, now, int(trade_id))
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE paper_trades SET status = 'OPEN', opened_at = ? WHERE id = ?",
+                (now, int(trade_id))
+            )
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def delete_paper_trade(trade_id: int, db_path: str = None) -> bool:
+    conn = get_db_connection(db_path)
+    try:
+        cur = conn.execute("DELETE FROM paper_trades WHERE id = ?", (int(trade_id),))
+        conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()
 
@@ -658,7 +720,7 @@ def close_paper_trade(trade_id: int, exit_price: float, reason: str = "Manual Cl
         qty = float(row["qty"])
         side = row["side"]
         exit_p = float(exit_price)
-        if side == "LONG":
+        if side in ("LONG", "BUY"):
             pnl = (exit_p - entry) * qty
         else:
             pnl = (entry - exit_p) * qty
@@ -673,7 +735,7 @@ def close_paper_trade(trade_id: int, exit_price: float, reason: str = "Manual Cl
             (exit_p, round(pnl, 2), reason, now, int(trade_id))
         )
         conn.commit()
-        return {"id": int(trade_id), "realized_pnl": round(pnl, 2), "exit_price": exit_p}
+        return {"id": int(trade_id), "realized_pnl": round(pnl, 2), "exit_price": exit_p, "status": "CLOSED"}
     finally:
         conn.close()
 

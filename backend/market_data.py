@@ -15,6 +15,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from backend.database import get_custom_dataset, get_watchlist
 
 USER_AGENT = (
@@ -88,11 +89,14 @@ YAHOO_INTERVAL_MAP = {
 }
 
 
-def fetch_binance_klines(symbol: str, interval: str = "1h", limit: int = 500) -> list:
+def fetch_binance_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: int = None) -> list:
     sym = symbol.upper().strip()
     tf = BINANCE_INTERVALS.get(interval, "1h")
     lim = max(10, min(int(limit), 1000))
     url = f"https://api.binance.com/api/v3/klines?symbol={urllib.parse.quote(sym)}&interval={tf}&limit={lim}"
+    if end_time:
+        millis = int(end_time) * 1000 if int(end_time) < 1e11 else int(end_time)
+        url += f"&endTime={millis}"
     raw = _http_get_json(url, timeout=6.0)
     candles = []
     for k in raw:
@@ -107,11 +111,14 @@ def fetch_binance_klines(symbol: str, interval: str = "1h", limit: int = 500) ->
     return candles
 
 
-def fetch_bybit_klines(symbol: str, interval: str = "1h", limit: int = 500) -> list:
+def fetch_bybit_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: int = None) -> list:
     sym = symbol.upper().strip()
     tf = BYBIT_INTERVALS.get(interval, "60")
     lim = max(10, min(int(limit), 1000))
     url = f"https://api.bybit.com/v5/market/kline?category=spot&symbol={urllib.parse.quote(sym)}&interval={tf}&limit={lim}"
+    if end_time:
+        millis = int(end_time) * 1000 if int(end_time) < 1e11 else int(end_time)
+        url += f"&end={millis}"
     res = _http_get_json(url, timeout=6.0)
     rows = res.get("result", {}).get("list", [])
     candles = []
@@ -216,21 +223,24 @@ def generate_synthetic_klines(symbol: str, interval: str = "1h", limit: int = 30
     return candles
 
 
-def get_klines(symbol: str, interval: str = "1h", limit: int = 500, db_path: str = None) -> dict:
+def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: int = None, db_path: str = None) -> dict:
     sym = symbol.upper().strip()
     tf = interval.strip() if interval else "1h"
 
     # 1. Check custom dataset in SQLite first
     custom = get_custom_dataset(sym, tf, db_path=db_path)
     if custom:
+        candles_slice = custom
+        if end_time:
+            candles_slice = [c for c in custom if c["time"] <= int(end_time)]
         return {
             "symbol": sym,
             "interval": tf,
             "source": "CUSTOM_DB",
-            "candles": custom[-int(limit):]
+            "candles": candles_slice[-int(limit):]
         }
 
-    cache_key = f"klines:{sym}:{tf}:{limit}"
+    cache_key = f"klines:{sym}:{tf}:{limit}:{end_time or ''}"
     cached = _cache_get(cache_key, _CACHE_TTL["klines"])
     if cached:
         return cached
@@ -238,11 +248,11 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, db_path: str
     # 2. Crypto vs Traditional Asset routing
     if is_crypto_symbol(sym):
         try:
-            candles = fetch_binance_klines(sym, tf, limit)
+            candles = fetch_binance_klines(sym, tf, limit, end_time=end_time)
             return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BINANCE", "candles": candles})
         except Exception:
             try:
-                candles = fetch_bybit_klines(sym, tf, limit)
+                candles = fetch_bybit_klines(sym, tf, limit, end_time=end_time)
                 if candles:
                     return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BYBIT", "candles": candles})
             except Exception:
@@ -251,7 +261,9 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, db_path: str
         try:
             candles = fetch_yahoo_klines(sym, tf, limit)
             if candles:
-                return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "YAHOO", "candles": candles})
+                if end_time:
+                    candles = [c for c in candles if c["time"] <= int(end_time)]
+                return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "YAHOO", "candles": candles[-int(limit):]})
         except Exception:
             pass
 
@@ -259,7 +271,9 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, db_path: str
     try:
         candles = fetch_yahoo_klines(sym, tf, limit)
         if candles:
-            return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "YAHOO", "candles": candles})
+            if end_time:
+                candles = [c for c in candles if c["time"] <= int(end_time)]
+            return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "YAHOO", "candles": candles[-int(limit):]})
     except Exception:
         pass
 
@@ -333,6 +347,40 @@ def _analyze_orderbook(symbol: str, bids: list, asks: list, source: str = "BINAN
 
 # --- 3. Watchlist Live Tickers ---
 
+def _fetch_yahoo_single_quote(symbol: str) -> dict:
+    sym = symbol.upper().strip()
+    try:
+        url = (
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}"
+            f"?interval=1d&range=1d&includePrePost=false"
+        )
+        data = _http_get_json(url, timeout=5.0)
+        res_list = data.get("chart", {}).get("result") or []
+        if not res_list:
+            return {"symbol": sym, "price": None, "changePct": None, "high24h": None, "low24h": None, "volume24h": None}
+        meta = res_list[0].get("meta") or {}
+        price = meta.get("regularMarketPrice")
+        prev = meta.get("chartPreviousClose") or meta.get("previousClose")
+        if price is None:
+            quote_obj = ((res_list[0].get("indicators") or {}).get("quote") or [{}])[0]
+            closes = quote_obj.get("close") or []
+            price = closes[-1] if closes else None
+        p = round(float(price), 4) if price is not None else None
+        chg = 0.0
+        if p is not None and prev and float(prev) > 0:
+            chg = round(((p - float(prev)) / float(prev) * 100.0), 2)
+        return {
+            "symbol": sym,
+            "price": p,
+            "changePct": chg,
+            "high24h": meta.get("regularMarketDayHigh"),
+            "low24h": meta.get("regularMarketDayLow"),
+            "volume24h": meta.get("regularMarketVolume")
+        }
+    except Exception:
+        return {"symbol": sym, "price": None, "changePct": None, "high24h": None, "low24h": None, "volume24h": None}
+
+
 def get_watchlist_tickers(db_path: str = None) -> list:
     cached = _cache_get("watchlist_tickers", _CACHE_TTL["tickers"])
     if cached:
@@ -360,11 +408,30 @@ def get_watchlist_tickers(db_path: str = None) -> list:
         except Exception:
             pass
 
+    # For non-crypto or symbols not found on Binance, fetch Yahoo Finance quote
+    yahoo_map = {}
+    other_syms = [item["symbol"] for item in wl if item["symbol"] not in binance_map and not item["source"].startswith("CUSTOM")]
+    if other_syms:
+        try:
+            with ThreadPoolExecutor(max_workers=min(8, len(other_syms))) as executor:
+                y_results = list(executor.map(_fetch_yahoo_single_quote, other_syms))
+            for yr in y_results:
+                if yr and yr.get("price") is not None:
+                    yahoo_map[yr["symbol"]] = yr
+        except Exception:
+            pass
+
     results = []
     for item in wl:
         sym = item["symbol"]
         if sym in binance_map:
             info = binance_map[sym]
+            results.append({
+                **item,
+                **info
+            })
+        elif sym in yahoo_map:
+            info = yahoo_map[sym]
             results.append({
                 **item,
                 **info

@@ -22,7 +22,8 @@ from backend.database import (
     init_db, get_workspaces, save_workspace, activate_workspace,
     get_drawings, save_drawing, delete_drawing,
     get_custom_scripts, save_custom_script, delete_custom_script,
-    get_paper_trades, open_paper_trade, update_paper_trade_levels, close_paper_trade,
+    get_paper_trades, open_paper_trade, activate_pending_trade, delete_paper_trade,
+    update_paper_trade_levels, close_paper_trade,
     get_alerts, add_alert, mark_alert_triggered, delete_alert,
     get_watchlist, add_watchlist_symbol, remove_watchlist_symbol,
     save_custom_dataset, get_custom_dataset
@@ -70,6 +71,18 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return {}
         return json.loads(raw)
 
+    def end_headers(self):
+        # Set proper PWA MIME types and Service Worker scope header
+        if hasattr(self, "path"):
+            p = urlparse(self.path).path
+            if p == "/sw.js" or p.endswith("/sw.js"):
+                self.send_header("Service-Worker-Allowed", "/")
+                self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+                self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            elif p == "/manifest.json" or p.endswith("/manifest.json"):
+                self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+        super().end_headers()
+
     def do_OPTIONS(self):
         self.send_response(HTTPStatus.NO_CONTENT)
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -91,7 +104,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 symbol = qs.get("symbol", ["BTCUSDT"])[0]
                 interval = qs.get("interval", ["1h"])[0]
                 limit = int(qs.get("limit", ["500"])[0])
-                res = get_klines(symbol=symbol, interval=interval, limit=limit)
+                end_time = qs.get("endTime", [None])[0]
+                res = get_klines(symbol=symbol, interval=interval, limit=limit, end_time=end_time)
                 return self._send_json(res)
 
             elif path == "/api/orderbook":
@@ -163,7 +177,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 saved = save_custom_script(body)
                 return self._send_json(saved)
 
-            elif path == "/api/trades/open":
+            elif path in ("/api/trades", "/api/trades/open"):
                 trade = open_paper_trade(body)
                 return self._send_json(trade)
 
@@ -181,6 +195,12 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 reason = body.get("reason", "Manual Close")
                 res = close_paper_trade(trade_id, exit_p, reason)
                 return self._send_json(res)
+
+            elif path == "/api/trades/activate":
+                trade_id = int(body.get("id"))
+                fill_p = body.get("fillPrice")
+                ok = activate_pending_trade(trade_id, fill_price=fill_p)
+                return self._send_json({"success": ok, "id": trade_id})
 
             elif path == "/api/alerts":
                 alert = add_alert(body)
@@ -225,6 +245,11 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 symbol = qs.get("symbol", [None])[0]
                 deleted = delete_drawing(drawing_id=drawing_id, symbol=symbol)
                 return self._send_json({"deleted": deleted})
+
+            elif path == "/api/trades":
+                trade_id = int(qs.get("id", [0])[0])
+                ok = delete_paper_trade(trade_id)
+                return self._send_json({"success": ok, "id": trade_id})
 
             elif path == "/api/scripts":
                 script_id = int(qs.get("id", [0])[0])

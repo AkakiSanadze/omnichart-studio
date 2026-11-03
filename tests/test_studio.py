@@ -188,6 +188,97 @@ class TestOmniChartStudio(unittest.TestCase):
         self.assertEqual(ob["spread"], 100.0)
         self.assertGreater(len(ob["bidWalls"]), 0)
 
+    # 8. Side Normalization (BUY -> LONG, SELL -> SHORT)
+    def test_buy_sell_side_normalization(self):
+        t_buy = open_paper_trade({
+            "symbol": "BTCUSDT",
+            "side": "BUY",
+            "entryPrice": 65000.0,
+            "sizeUsd": 6500.0
+        }, db_path=self.tmp_db)
+        self.assertEqual(t_buy["side"], "LONG")
+
+        t_sell = open_paper_trade({
+            "symbol": "BTCUSDT",
+            "side": "sell",
+            "entryPrice": 65000.0,
+            "sizeUsd": 6500.0
+        }, db_path=self.tmp_db)
+        self.assertEqual(t_sell["side"], "SHORT")
+
+    # 9. Pending Limit Order Activation and Deletion
+    def test_limit_order_pending_and_activate(self):
+        from backend.database import activate_pending_trade, delete_paper_trade
+
+        # Create Limit order at 60,000 (status should be PENDING)
+        t_limit = open_paper_trade({
+            "symbol": "BTCUSDT",
+            "side": "LONG",
+            "orderType": "LIMIT",
+            "entryPrice": 60000.0,
+            "sizeUsd": 12000.0,
+            "tpPrice": 66000.0,
+            "slPrice": 58000.0
+        }, db_path=self.tmp_db)
+        self.assertEqual(t_limit["status"], "PENDING")
+        self.assertEqual(t_limit["order_type"], "LIMIT")
+
+        pending = get_paper_trades("BTCUSDT", status="PENDING", db_path=self.tmp_db)
+        self.assertEqual(len(pending), 1)
+
+        # Activate the pending limit trade at 59,950
+        activated = activate_pending_trade(t_limit["id"], fill_price=59950.0, db_path=self.tmp_db)
+        self.assertTrue(activated)
+
+        open_trades = get_paper_trades("BTCUSDT", status="OPEN", db_path=self.tmp_db)
+        self.assertEqual(len(open_trades), 1)
+        self.assertEqual(open_trades[0]["entry_price"], 59950.0)
+        self.assertEqual(open_trades[0]["status"], "OPEN")
+
+        # Test trade deletion
+        del_count = delete_paper_trade(t_limit["id"], db_path=self.tmp_db)
+        self.assertEqual(del_count, 1)
+        self.assertEqual(len(get_paper_trades("BTCUSDT", status="OPEN", db_path=self.tmp_db)), 0)
+
+    # 10. Yahoo Quotes & Watchlist
+    def test_yahoo_quotes_fetching(self):
+        from backend.market_data import get_watchlist_tickers, _fetch_yahoo_single_quote
+        # Test single quote fetcher
+        res = _fetch_yahoo_single_quote("SPY")
+        self.assertIsInstance(res, dict)
+        self.assertEqual(res["symbol"], "SPY")
+        self.assertIn("price", res)
+
+        # Test watchlist tickers integration
+        tickers = get_watchlist_tickers(db_path=self.tmp_db)
+        self.assertGreater(len(tickers), 0)
+        spy_item = next((t for t in tickers if t["symbol"] == "SPY"), None)
+        if spy_item:
+            self.assertIn("price", spy_item)
+            self.assertIn("changePct", spy_item)
+
+    # 11. PWA Assets & Manifest Validation
+    def test_pwa_assets_and_manifest(self):
+        manifest_path = os.path.join(BASE_DIR, "web", "manifest.json")
+        sw_path = os.path.join(BASE_DIR, "web", "sw.js")
+        icons_dir = os.path.join(BASE_DIR, "web", "icons")
+
+        self.assertTrue(os.path.isfile(manifest_path), "manifest.json must exist")
+        self.assertTrue(os.path.isfile(sw_path), "sw.js must exist")
+        self.assertTrue(os.path.isdir(icons_dir), "icons directory must exist")
+
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+
+        self.assertEqual(manifest.get("display"), "standalone")
+        self.assertEqual(manifest.get("theme_color"), "#0b0e14")
+        self.assertGreaterEqual(len(manifest.get("icons", [])), 2)
+
+        # Verify icons exist on disk
+        for icon in manifest.get("icons", []):
+            icon_file = os.path.join(BASE_DIR, "web", icon["src"].lstrip("/"))
+            self.assertTrue(os.path.isfile(icon_file), f"Icon file {icon['src']} must exist")
+
 
 if __name__ == "__main__":
     unittest.main()

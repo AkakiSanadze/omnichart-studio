@@ -496,21 +496,497 @@ const IndicatorsEngine = (function () {
     }
   }
 
+  function stochRsi(series, rsiPeriod = 14, stochPeriod = 14, kSmooth = 3, dSmooth = 3) {
+    const rsiVals = rsi(series, rsiPeriod);
+    const rawK = new Array(series.length).fill(null);
+    for (let i = stochPeriod - 1; i < series.length; i++) {
+      let minRsi = Infinity;
+      let maxRsi = -Infinity;
+      let valid = true;
+      for (let j = 0; j < stochPeriod; j++) {
+        const v = rsiVals[i - j];
+        if (v === null || isNaN(v)) { valid = false; break; }
+        if (v < minRsi) minRsi = v;
+        if (v > maxRsi) maxRsi = v;
+      }
+      if (valid && maxRsi > minRsi) {
+        rawK[i] = ((rsiVals[i] - minRsi) / (maxRsi - minRsi)) * 100;
+      } else if (valid && maxRsi === minRsi) {
+        rawK[i] = 50;
+      }
+    }
+    const k = sma(rawK, kSmooth);
+    const d = sma(k, dSmooth);
+    return { k, d, rsi: rsiVals };
+  }
+
+  function ichimoku(candles, convLen = 9, baseLen = 26, spanBLen = 52, displacement = 26) {
+    const len = candles.length;
+    const tenkan = new Array(len).fill(null);
+    const kijun = new Array(len).fill(null);
+    const spanA = new Array(len).fill(null);
+    const spanB = new Array(len).fill(null);
+
+    function highestHigh(start, count) {
+      let max = -Infinity;
+      for (let i = 0; i < count; i++) {
+        if (candles[start - i] && candles[start - i].high > max) max = candles[start - i].high;
+      }
+      return max;
+    }
+    function lowestLow(start, count) {
+      let min = Infinity;
+      for (let i = 0; i < count; i++) {
+        if (candles[start - i] && candles[start - i].low < min) min = candles[start - i].low;
+      }
+      return min;
+    }
+
+    for (let i = 0; i < len; i++) {
+      if (i >= convLen - 1) {
+        tenkan[i] = (highestHigh(i, convLen) + lowestLow(i, convLen)) / 2;
+      }
+      if (i >= baseLen - 1) {
+        kijun[i] = (highestHigh(i, baseLen) + lowestLow(i, baseLen)) / 2;
+      }
+      if (tenkan[i] !== null && kijun[i] !== null) {
+        spanA[i] = (tenkan[i] + kijun[i]) / 2;
+      }
+      if (i >= spanBLen - 1) {
+        spanB[i] = (highestHigh(i, spanBLen) + lowestLow(i, spanBLen)) / 2;
+      }
+    }
+
+    return { tenkan, kijun, spanA, spanB, displacement };
+  }
+
+  // --- 4. Additional Professional Indicators ---
+
+  // Hull Moving Average: WMA(2*WMA(n/2) - WMA(n), sqrt(n))
+  function hma(series, period = 9) {
+    const halfLen = Math.max(1, Math.floor(period / 2));
+    const sqrtLen = Math.max(1, Math.floor(Math.sqrt(period)));
+    const wmaHalf = wma(series, halfLen);
+    const wmaFull = wma(series, period);
+    const diff = new Array(series.length).fill(null);
+    for (let i = 0; i < series.length; i++) {
+      if (wmaHalf[i] !== null && wmaFull[i] !== null) {
+        diff[i] = 2 * wmaHalf[i] - wmaFull[i];
+      }
+    }
+    return wma(diff, sqrtLen);
+  }
+
+  // Parabolic SAR (Stop and Reverse)
+  function parabolicSar(candles, step = 0.02, maxStep = 0.20) {
+    const res = new Array(candles.length).fill(null);
+    if (candles.length < 2) return res;
+
+    let isBull = candles[1].close >= candles[0].close;
+    let sar = isBull ? candles[0].low : candles[0].high;
+    let ep = isBull ? candles[1].high : candles[1].low;
+    let af = step;
+
+    res[0] = { sar, isBull };
+    for (let i = 1; i < candles.length; i++) {
+      const prevSar = sar;
+      const prevIsBull = isBull;
+
+      if (prevIsBull) {
+        sar = prevSar + af * (ep - prevSar);
+        if (i >= 2) sar = Math.min(sar, candles[i - 1].low, candles[i - 2].low);
+        else sar = Math.min(sar, candles[i - 1].low);
+
+        if (candles[i].low < sar) {
+          isBull = false;
+          sar = ep;
+          ep = candles[i].low;
+          af = step;
+        } else {
+          if (candles[i].high > ep) {
+            ep = candles[i].high;
+            af = Math.min(af + step, maxStep);
+          }
+        }
+      } else {
+        sar = prevSar + af * (ep - prevSar);
+        if (i >= 2) sar = Math.max(sar, candles[i - 1].high, candles[i - 2].high);
+        else sar = Math.max(sar, candles[i - 1].high);
+
+        if (candles[i].high > sar) {
+          isBull = true;
+          sar = ep;
+          ep = candles[i].high;
+          af = step;
+        } else {
+          if (candles[i].low < ep) {
+            ep = candles[i].low;
+            af = Math.min(af + step, maxStep);
+          }
+        }
+      }
+      res[i] = { sar, isBull };
+    }
+    return res;
+  }
+
+  // Keltner Channels: Middle = EMA(close, 20), Upper/Lower = Middle +/- mult * ATR(10)
+  function keltnerChannels(candles, period = 20, mult = 1.5, atrPeriod = 10) {
+    const closes = getCloses(candles);
+    const middle = ema(closes, period);
+    const atrVals = atr(candles, atrPeriod);
+    const upper = new Array(candles.length).fill(null);
+    const lower = new Array(candles.length).fill(null);
+    for (let i = 0; i < candles.length; i++) {
+      if (middle[i] !== null && atrVals[i] !== null) {
+        upper[i] = middle[i] + atrVals[i] * mult;
+        lower[i] = middle[i] - atrVals[i] * mult;
+      }
+    }
+    return { middle, upper, lower };
+  }
+
+  // Donchian Channels: Upper = Highest High(period), Lower = Lowest Low(period), Middle = (Upper+Lower)/2
+  function donchianChannels(candles, period = 20) {
+    const upper = new Array(candles.length).fill(null);
+    const lower = new Array(candles.length).fill(null);
+    const middle = new Array(candles.length).fill(null);
+    for (let i = period - 1; i < candles.length; i++) {
+      let maxH = -Infinity;
+      let minL = Infinity;
+      for (let j = 0; j < period; j++) {
+        const c = candles[i - j];
+        if (c.high > maxH) maxH = c.high;
+        if (c.low < minL) minL = c.low;
+      }
+      upper[i] = maxH;
+      lower[i] = minL;
+      middle[i] = (maxH + minL) / 2;
+    }
+    return { middle, upper, lower };
+  }
+
+  // Classic Stochastic (%K, %D)
+  function stochastic(candles, period = 14, smoothK = 3, smoothD = 3) {
+    const rawK = new Array(candles.length).fill(null);
+    for (let i = period - 1; i < candles.length; i++) {
+      let maxH = -Infinity;
+      let minL = Infinity;
+      for (let j = 0; j < period; j++) {
+        const c = candles[i - j];
+        if (c.high > maxH) maxH = c.high;
+        if (c.low < minL) minL = c.low;
+      }
+      const range = maxH - minL;
+      rawK[i] = range === 0 ? 50 : ((candles[i].close - minL) / range) * 100;
+    }
+    const k = sma(rawK, smoothK);
+    const d = sma(k, smoothD);
+    return { k, d };
+  }
+
+  // ADX / DMI (Average Directional Index)
+  function adx(candles, period = 14) {
+    const n = candles.length;
+    const plusDI = new Array(n).fill(null);
+    const minusDI = new Array(n).fill(null);
+    const adxVals = new Array(n).fill(null);
+    if (n < period + 1) return { plusDI, minusDI, adx: adxVals };
+
+    const tr = new Array(n).fill(0);
+    const plusDM = new Array(n).fill(0);
+    const minusDM = new Array(n).fill(0);
+
+    for (let i = 1; i < n; i++) {
+      const up = candles[i].high - candles[i - 1].high;
+      const down = candles[i - 1].low - candles[i].low;
+      plusDM[i] = (up > down && up > 0) ? up : 0;
+      minusDM[i] = (down > up && down > 0) ? down : 0;
+      const h_l = candles[i].high - candles[i].low;
+      const h_pc = Math.abs(candles[i].high - candles[i - 1].close);
+      const l_pc = Math.abs(candles[i].low - candles[i - 1].close);
+      tr[i] = Math.max(h_l, h_pc, l_pc);
+    }
+
+    const trSmooth = ema(tr, period);
+    const plusDMSmooth = ema(plusDM, period);
+    const minusDMSmooth = ema(minusDM, period);
+
+    const dx = new Array(n).fill(null);
+    for (let i = period; i < n; i++) {
+      const trVal = trSmooth[i];
+      if (trVal > 0) {
+        const pDI = (plusDMSmooth[i] / trVal) * 100;
+        const mDI = (minusDMSmooth[i] / trVal) * 100;
+        plusDI[i] = pDI;
+        minusDI[i] = mDI;
+        const sum = pDI + mDI;
+        dx[i] = sum === 0 ? 0 : (Math.abs(pDI - mDI) / sum) * 100;
+      }
+    }
+    const adxCalc = ema(dx, period);
+    for (let i = 0; i < n; i++) {
+      adxVals[i] = adxCalc[i];
+    }
+    return { plusDI, minusDI, adx: adxVals };
+  }
+
+  // CCI (Commodity Channel Index)
+  function cci(candles, period = 20) {
+    const res = new Array(candles.length).fill(null);
+    const tp = candles.map(c => (c.high + c.low + c.close) / 3);
+    const tpSma = sma(tp, period);
+
+    for (let i = period - 1; i < candles.length; i++) {
+      const avg = tpSma[i];
+      if (avg === null) continue;
+      let devSum = 0;
+      for (let j = 0; j < period; j++) {
+        devSum += Math.abs(tp[i - j] - avg);
+      }
+      const meanDev = devSum / period;
+      res[i] = meanDev === 0 ? 0 : (tp[i] - avg) / (0.015 * meanDev);
+    }
+    return res;
+  }
+
+  // Williams %R
+  function williamsR(candles, period = 14) {
+    const res = new Array(candles.length).fill(null);
+    for (let i = period - 1; i < candles.length; i++) {
+      let maxH = -Infinity;
+      let minL = Infinity;
+      for (let j = 0; j < period; j++) {
+        const c = candles[i - j];
+        if (c.high > maxH) maxH = c.high;
+        if (c.low < minL) minL = c.low;
+      }
+      const range = maxH - minL;
+      res[i] = range === 0 ? -50 : ((maxH - candles[i].close) / range) * -100;
+    }
+    return res;
+  }
+
+  // MFI (Money Flow Index)
+  function mfi(candles, period = 14) {
+    const res = new Array(candles.length).fill(null);
+    const tp = candles.map(c => (c.high + c.low + c.close) / 3);
+
+    for (let i = period; i < candles.length; i++) {
+      let posFlow = 0;
+      let negFlow = 0;
+      for (let j = 0; j < period; j++) {
+        const idx = i - j;
+        const curTP = tp[idx];
+        const prevTP = tp[idx - 1];
+        const rawMF = curTP * (candles[idx].volume || 1);
+        if (curTP > prevTP) posFlow += rawMF;
+        else if (curTP < prevTP) negFlow += rawMF;
+      }
+      if (negFlow === 0) {
+        res[i] = 100;
+      } else {
+        const mr = posFlow / negFlow;
+        res[i] = 100 - (100 / (1 + mr));
+      }
+    }
+    return res;
+  }
+
+  // Awesome Oscillator (AO): SMA(HL2, 5) - SMA(HL2, 34)
+  function awesomeOscillator(candles) {
+    const hl2 = candles.map(c => (c.high + c.low) / 2);
+    const fast = sma(hl2, 5);
+    const slow = sma(hl2, 34);
+    const res = new Array(candles.length).fill(null);
+    for (let i = 0; i < candles.length; i++) {
+      if (fast[i] !== null && slow[i] !== null) {
+        res[i] = fast[i] - slow[i];
+      }
+    }
+    return res;
+  }
+
+  // Chaikin Money Flow (CMF)
+  function cmf(candles, period = 20) {
+    const res = new Array(candles.length).fill(null);
+    const mfv = new Array(candles.length).fill(0);
+    const vols = new Array(candles.length).fill(0);
+
+    for (let i = 0; i < candles.length; i++) {
+      const c = candles[i];
+      const range = c.high - c.low;
+      const vol = c.volume > 0 ? c.volume : 1;
+      vols[i] = vol;
+      if (range > 0) {
+        const mfm = ((c.close - c.low) - (c.high - c.close)) / range;
+        mfv[i] = mfm * vol;
+      }
+    }
+
+    for (let i = period - 1; i < candles.length; i++) {
+      let sumMfv = 0;
+      let sumVol = 0;
+      for (let j = 0; j < period; j++) {
+        sumMfv += mfv[i - j];
+        sumVol += vols[i - j];
+      }
+      res[i] = sumVol === 0 ? 0 : sumMfv / sumVol;
+    }
+    return res;
+  }
+
+  function runStrategyBacktest(code, candles, options = {}) {
+    const initialCapital = options.initialCapital || 10000;
+    const tradeSizeUsd = options.tradeSizeUsd || 1000;
+    
+    // Run script to evaluate signals
+    const scriptResult = runCustomScript(code, candles, options.params || {});
+    if (!scriptResult.success) {
+      return { success: false, error: scriptResult.error };
+    }
+
+    const buySignals = new Array(candles.length).fill(false);
+    const sellSignals = new Array(candles.length).fill(false);
+
+    for (const shp of scriptResult.shapes) {
+      const isBuy = shp.location === 'belowbar' || (shp.text && shp.text.toUpperCase().includes('BUY'));
+      const isSell = shp.location === 'abovebar' || (shp.text && shp.text.toUpperCase().includes('SELL'));
+      for (let i = 0; i < candles.length; i++) {
+        if (shp.conditions[i]) {
+          if (isBuy) buySignals[i] = true;
+          if (isSell) sellSignals[i] = true;
+        }
+      }
+    }
+
+    let equity = initialCapital;
+    let peakEquity = initialCapital;
+    let maxDrawdown = 0;
+    let maxDrawdownPct = 0;
+    const equityCurve = [];
+    const trades = [];
+    let currentPosition = null;
+
+    for (let i = 0; i < candles.length; i++) {
+      const c = candles[i];
+      const curPrice = c.close;
+
+      // Close open position if opposite signal or end of data
+      if (currentPosition) {
+        const shouldClose = (currentPosition.side === 'LONG' && sellSignals[i]) ||
+                            (currentPosition.side === 'SHORT' && buySignals[i]);
+        if (shouldClose || i === candles.length - 1) {
+          const exitPrice = curPrice;
+          const isLong = currentPosition.side === 'LONG';
+          const pnl = isLong
+            ? (exitPrice - currentPosition.entryPrice) * currentPosition.qty
+            : (currentPosition.entryPrice - exitPrice) * currentPosition.qty;
+          const pnlPct = ((exitPrice - currentPosition.entryPrice) / currentPosition.entryPrice) * (isLong ? 100 : -100);
+
+          equity += pnl;
+          if (equity > peakEquity) peakEquity = equity;
+          const dd = peakEquity - equity;
+          const ddPct = peakEquity > 0 ? (dd / peakEquity) * 100 : 0;
+          if (dd > maxDrawdown) maxDrawdown = dd;
+          if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
+
+          trades.push({
+            id: trades.length + 1,
+            side: currentPosition.side,
+            entryPrice: currentPosition.entryPrice,
+            exitPrice: exitPrice,
+            entryTime: currentPosition.entryTime,
+            exitTime: c.time,
+            pnl: Math.round(pnl * 100) / 100,
+            pnlPct: Math.round(pnlPct * 100) / 100,
+            equityAfter: Math.round(equity * 100) / 100,
+            reason: i === candles.length - 1 ? 'End of Dataset' : 'Signal Exit'
+          });
+          currentPosition = null;
+        }
+      }
+
+      // Open new position
+      if (!currentPosition && i < candles.length - 1) {
+        if (buySignals[i]) {
+          const entryPrice = c.close;
+          const qty = tradeSizeUsd / entryPrice;
+          currentPosition = { side: 'LONG', entryPrice, entryTime: c.time, qty, sizeUsd: tradeSizeUsd };
+        } else if (sellSignals[i]) {
+          const entryPrice = c.close;
+          const qty = tradeSizeUsd / entryPrice;
+          currentPosition = { side: 'SHORT', entryPrice, entryTime: c.time, qty, sizeUsd: tradeSizeUsd };
+        }
+      }
+
+      let floatingPnl = 0;
+      if (currentPosition) {
+        floatingPnl = currentPosition.side === 'LONG'
+          ? (c.close - currentPosition.entryPrice) * currentPosition.qty
+          : (currentPosition.entryPrice - c.close) * currentPosition.qty;
+      }
+      equityCurve.push({ time: c.time, equity: Math.round((equity + floatingPnl) * 100) / 100 });
+    }
+
+    const winningTrades = trades.filter(t => t.pnl > 0);
+    const losingTrades = trades.filter(t => t.pnl < 0);
+    const winRate = trades.length > 0 ? (winningTrades.length / trades.length) * 100 : 0;
+    const grossProfit = winningTrades.reduce((acc, t) => acc + t.pnl, 0);
+    const grossLoss = Math.abs(losingTrades.reduce((acc, t) => acc + t.pnl, 0));
+    const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : (grossProfit > 0 ? 99.9 : 0);
+    const netProfit = equity - initialCapital;
+    const netProfitPct = (netProfit / initialCapital) * 100;
+
+    return {
+      success: true,
+      initialCapital,
+      finalEquity: Math.round(equity * 100) / 100,
+      netProfit: Math.round(netProfit * 100) / 100,
+      netProfitPct: Math.round(netProfitPct * 100) / 100,
+      totalTrades: trades.length,
+      winRate: Math.round(winRate * 10) / 10,
+      profitFactor: Math.round(profitFactor * 100) / 100,
+      maxDrawdown: Math.round(maxDrawdown * 100) / 100,
+      maxDrawdownPct: Math.round(maxDrawdownPct * 10) / 10,
+      winningTradesCount: winningTrades.length,
+      losingTradesCount: losingTrades.length,
+      trades,
+      equityCurve,
+      plots: scriptResult.plots,
+      shapes: scriptResult.shapes
+    };
+  }
+
   return {
     sma,
     ema,
     wma,
+    hma,
     stdev,
     bollingerBands,
+    keltnerChannels,
+    donchianChannels,
     vwap,
     atr,
     supertrend,
+    parabolicSar,
     pivotPoints,
     rsi,
+    stochastic,
+    stochRsi,
     macd,
+    cci,
+    williamsR,
+    adx,
+    mfi,
+    awesomeOscillator,
+    cmf,
     obv,
+    ichimoku,
     computeVPVR,
     runCustomScript,
+    runStrategyBacktest,
     getCloses,
     getHighs,
     getLows

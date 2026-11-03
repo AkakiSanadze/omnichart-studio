@@ -28,7 +28,8 @@
     customScripts: [],
     activeWebSockets: {},
     replayTimer: null,
-    replaySpeed: 1000 // ms per bar
+    replaySpeed: 1000, // ms per bar
+    currentTheme: localStorage.getItem('omnichart_theme') || 'dark'
   };
 
   // --- Sound Effects using Web Audio API ---
@@ -818,12 +819,19 @@
           const symbolParam = u.searchParams.get('symbol');
           let trades = JSON.parse(localStorage.getItem('ocs.trades') || '[]');
           if (statusParam) {
-            trades = trades.filter(t => t.status === statusParam.toUpperCase());
+            trades = trades.filter(t => (t.status || 'OPEN').toUpperCase() === statusParam.toUpperCase());
           }
           if (symbolParam) {
             trades = trades.filter(t => t.symbol === symbolParam.toUpperCase());
           }
           return makeJsonResponse(trades);
+        }
+        if (method === 'DELETE') {
+          const id = parseInt(u.searchParams.get('id') || '0');
+          let trades = JSON.parse(localStorage.getItem('ocs.trades') || '[]');
+          trades = trades.filter(t => t.id !== id);
+          localStorage.setItem('ocs.trades', JSON.stringify(trades));
+          return makeJsonResponse({ success: true, id });
         }
       }
 
@@ -834,12 +842,15 @@
         const sizeUsd = parseFloat(payload.sizeUsd || 1000);
         const qty = entryP > 0 ? parseFloat((sizeUsd / entryP).toFixed(6)) : 0;
         const newId = trades.length > 0 ? Math.max(...trades.map(t => t.id || 0)) + 1 : 1;
+        const oType = (payload.orderType || 'MARKET').toUpperCase();
+        const side = (payload.side || 'LONG').toUpperCase();
+        const normSide = (side === 'BUY' || side === 'LONG') ? 'LONG' : 'SHORT';
         const newTrade = {
           id: newId,
           symbol: (payload.symbol || 'BTCUSDT').toUpperCase(),
-          side: (payload.side || 'LONG').toUpperCase(),
-          order_type: (payload.orderType || 'MARKET').toUpperCase(),
-          status: 'OPEN',
+          side: normSide,
+          order_type: oType,
+          status: oType === 'LIMIT' ? 'PENDING' : 'OPEN',
           entry_price: entryP,
           sl_price: payload.slPrice ? parseFloat(payload.slPrice) : null,
           tp_price: payload.tpPrice ? parseFloat(payload.tpPrice) : null,
@@ -855,6 +866,20 @@
         trades.unshift(newTrade);
         localStorage.setItem('ocs.trades', JSON.stringify(trades));
         return makeJsonResponse(newTrade);
+      }
+
+      if (path === '/api/trades/activate' && method === 'POST') {
+        const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
+        const tradeId = parseInt(payload.id);
+        const fillP = parseFloat(payload.fillPrice || 0);
+        let trades = JSON.parse(localStorage.getItem('ocs.trades') || '[]');
+        const tr = trades.find(t => t.id === tradeId);
+        if (tr) {
+          tr.status = 'OPEN';
+          if (fillP > 0) tr.entry_price = fillP;
+          localStorage.setItem('ocs.trades', JSON.stringify(trades));
+        }
+        return makeJsonResponse(tr || { success: false });
       }
 
       if (path === '/api/trades/update_levels' && method === 'POST') {
@@ -1009,21 +1034,96 @@
     return _nativeFetch(input, init);
   };
 
+  // --- Theme Switcher Management ---
+  const THEME_METAS = {
+    dark: { name: 'Dark Pro', icon: '🌙', themeColor: '#0b0e14' },
+    light: { name: 'Light Pro', icon: '☀️', themeColor: '#ffffff' },
+    oled: { name: 'OLED Black', icon: '🖤', themeColor: '#000000' },
+    cyberpunk: { name: 'Cyberpunk', icon: '⚡', themeColor: '#070b19' },
+    bloomberg: { name: 'Bloomberg', icon: '🏛️', themeColor: '#0a1226' },
+    emerald: { name: 'Emerald', icon: '🌲', themeColor: '#0f1715' }
+  };
+
+  function applyAppTheme(themeKey) {
+    if (!THEME_METAS[themeKey]) themeKey = 'dark';
+    state.currentTheme = themeKey;
+    try {
+      localStorage.setItem('omnichart_theme', themeKey);
+    } catch (e) {}
+    document.body.setAttribute('data-theme', themeKey);
+
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme && THEME_METAS[themeKey]) {
+      metaTheme.setAttribute('content', THEME_METAS[themeKey].themeColor);
+    }
+
+    const lblIcon = document.getElementById('lbl-theme-icon');
+    const lblName = document.getElementById('lbl-theme-name');
+    if (lblIcon) lblIcon.textContent = THEME_METAS[themeKey].icon;
+    if (lblName) lblName.textContent = THEME_METAS[themeKey].name;
+
+    document.querySelectorAll('#menu-theme-switcher .theme-option').forEach(opt => {
+      opt.classList.toggle('active', opt.dataset.theme === themeKey);
+    });
+
+    if (state.panes && state.panes.length > 0) {
+      state.panes.forEach(p => {
+        if (p && typeof p.setTheme === 'function') {
+          p.setTheme(themeKey);
+        }
+      });
+    }
+  }
+
+  function setupThemeSwitcher() {
+    const btnSwitcher = document.getElementById('btn-theme-switcher');
+    const menuSwitcher = document.getElementById('menu-theme-switcher');
+    if (!btnSwitcher || !menuSwitcher) return;
+
+    applyAppTheme(state.currentTheme);
+
+    btnSwitcher.addEventListener('click', (e) => {
+      e.stopPropagation();
+      menuSwitcher.classList.toggle('hidden');
+    });
+
+    window.addEventListener('click', () => {
+      menuSwitcher.classList.add('hidden');
+    });
+
+    menuSwitcher.querySelectorAll('.theme-option').forEach(opt => {
+      opt.addEventListener('click', () => {
+        const themeKey = opt.dataset.theme;
+        if (themeKey) {
+          applyAppTheme(themeKey);
+          showToast(`თემა: ${THEME_METAS[themeKey]?.name || themeKey}`, 'info', 1800);
+        }
+        menuSwitcher.classList.add('hidden');
+      });
+    });
+  }
+
   // --- 1. Initialization ---
   async function init() {
+    applyAppTheme(state.currentTheme);
     await probeBackend();
+
+    registerServiceWorker();
+    setupPwaInstallPrompt();
+    setupMobileNavigation();
 
     setupLayoutGrid();
     setupTopToolbar();
     setupDrawingToolbar();
     setupBottomDock();
+    setupStrategyTester();
     setupSidebar();
     setupModals();
     setupKeyboardShortcuts();
 
     // Load initial data from local SQLite backend or localStorage in Static mode
     await loadWatchlist();
-    await loadOpenTrades();
+    await loadTrades();
     await loadAlerts();
     await loadWorkspaces();
 
@@ -1056,6 +1156,7 @@
         symbol: cfg.symbol,
         interval: cfg.interval,
         chartType: cfg.chartType,
+        theme: (typeof ChartPane !== 'undefined' && ChartPane.THEMES) ? (ChartPane.THEMES[state.currentTheme] || ChartPane.THEMES.dark) : undefined,
         showVolume: true,
         showVpvr: true,
         showOrderbookWalls: true,
@@ -1110,6 +1211,22 @@
         }
       };
 
+      // Real-time drag-to-modify TP/SL level sync
+      pane.onTradeLevelUpdated = async (tradeId, levels) => {
+        try {
+          await apiFetch('/api/trades/update_levels', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: tradeId, tpPrice: levels.tp_price, slPrice: levels.sl_price })
+          });
+          playAudioPing('order');
+          showToast(`Trade #${tradeId} levels updated: TP ${levels.tp_price ? '$' + levels.tp_price : '--'}, SL ${levels.sl_price ? '$' + levels.sl_price : '--'}`, 'success');
+          await loadTrades();
+        } catch (e) {
+          showToast('Failed to save trade level', 'error');
+        }
+      };
+
       // Reset left toolbar tool when drawing completed
       pane.onToolReset = () => {
         document.querySelectorAll('#drawing-toolbar .tool-btn').forEach(b => b.classList.remove('active'));
@@ -1119,8 +1236,12 @@
 
       // Reset replay controls when exitReplay called
       pane.onReplayExit = () => {
-        document.getElementById('btn-replay-step').classList.add('hidden');
-        document.getElementById('btn-replay-play').classList.add('hidden');
+        const stepBtn = document.getElementById('btn-replay-step');
+        const playBtn = document.getElementById('btn-replay-play');
+        const jumpBtn = document.getElementById('btn-replay-jump');
+        if (stepBtn) stepBtn.classList.add('hidden');
+        if (playBtn) playBtn.classList.add('hidden');
+        if (jumpBtn) jumpBtn.classList.add('hidden');
         document.getElementById('btn-replay-toggle').classList.remove('active');
         clearInterval(state.replayTimer);
         state.replayTimer = null;
@@ -1362,6 +1483,9 @@
       });
     });
 
+    // Theme Switcher Menu
+    setupThemeSwitcher();
+
     // Indicators Modal Trigger
     document.getElementById('btn-open-indicators').addEventListener('click', () => {
       document.getElementById('dialog-indicators').showModal();
@@ -1386,6 +1510,7 @@
     const btnReplayToggle = document.getElementById('btn-replay-toggle');
     const btnReplayStep = document.getElementById('btn-replay-step');
     const btnReplayPlay = document.getElementById('btn-replay-play');
+    const btnReplayJump = document.getElementById('btn-replay-jump');
 
     btnReplayToggle.addEventListener('click', () => {
       const activePane = state.panes[state.activeSlotIndex];
@@ -1394,6 +1519,7 @@
         activePane.exitReplay();
         btnReplayStep.classList.add('hidden');
         btnReplayPlay.classList.add('hidden');
+        if (btnReplayJump) btnReplayJump.classList.add('hidden');
         btnReplayToggle.classList.remove('active');
         clearInterval(state.replayTimer);
         state.replayTimer = null;
@@ -1401,9 +1527,19 @@
         activePane.enterReplay();
         btnReplayStep.classList.remove('hidden');
         btnReplayPlay.classList.remove('hidden');
+        if (btnReplayJump) btnReplayJump.classList.remove('hidden');
         btnReplayToggle.classList.add('active');
       }
     });
+
+    if (btnReplayJump) {
+      btnReplayJump.addEventListener('click', () => {
+        const activePane = state.panes[state.activeSlotIndex];
+        if (!activePane) return;
+        activePane.startJumpToBar();
+        showToast('✂️ დააჭირეთ სასურველ სანთელს რეპლეის დასაწყებად', 'info', 2500);
+      });
+    }
 
     btnReplayStep.addEventListener('click', () => {
       const activePane = state.panes[state.activeSlotIndex];
@@ -1781,21 +1917,53 @@
       });
     });
 
-    // Indicators Checkbox Handlers
+    // All 31 Indicators Checkbox Mappings & Synchronizer
     const indMappings = [
+      // Overlays (18)
       { id: 'ind-ema-20', type: 'EMA', overlay: true, params: { length: 20, color: '#3b82f6', width: 1.8 } },
       { id: 'ind-ema-50', type: 'EMA', overlay: true, params: { length: 50, color: '#f59e0b', width: 1.8 } },
       { id: 'ind-ema-200', type: 'EMA', overlay: true, params: { length: 200, color: '#a855f7', width: 2.2 } },
+      { id: 'ind-sma-20', type: 'SMA', overlay: true, params: { length: 20, color: '#06b6d4', width: 1.8 } },
+      { id: 'ind-sma-50', type: 'SMA', overlay: true, params: { length: 50, color: '#ec4899', width: 1.8 } },
+      { id: 'ind-sma-200', type: 'SMA', overlay: true, params: { length: 200, color: '#eab308', width: 2.2 } },
+      { id: 'ind-wma-20', type: 'WMA', overlay: true, params: { length: 20, color: '#14b8a6', width: 1.8 } },
+      { id: 'ind-hma-9', type: 'HMA', overlay: true, params: { length: 9, color: '#8b5cf6', width: 2.0 } },
       { id: 'ind-bb-20', type: 'BB', overlay: true, params: { length: 20, mult: 2.0, color: '#06b6d4' } },
-      { id: 'ind-vwap', type: 'VWAP', overlay: true, params: { color: '#ec4899', width: 1.8 } },
+      { id: 'ind-keltner-20', type: 'KELTNER', overlay: true, params: { length: 20, mult: 2.0, color: '#3b82f6' } },
+      { id: 'ind-donchian-20', type: 'DONCHIAN', overlay: true, params: { length: 20, color: '#f59e0b' } },
+      { id: 'ind-vwap', type: 'VWAP', overlay: true, params: { color: '#00e5ff', width: 1.8 } },
       { id: 'ind-supertrend', type: 'SUPERTREND', overlay: true, params: { atrPeriod: 10, factor: 3.0 } },
+      { id: 'ind-sar', type: 'SAR', overlay: true, params: { step: 0.02, maxStep: 0.2, color: '#eab308' } },
+      { id: 'ind-ichimoku', type: 'ICHIMOKU', overlay: true, params: { convPeriod: 9, basePeriod: 26, spanBPeriod: 52, displacement: 26 } },
       { id: 'ind-pivots', type: 'PIVOTS', overlay: true, params: { leftBars: 8, rightBars: 8 } },
       { id: 'ind-vpvr', special: 'vpvr' },
       { id: 'ind-ob-walls', special: 'obWalls' },
+
+      // Sub-pane Oscillators (13)
       { id: 'ind-rsi', type: 'RSI', overlay: false, params: { length: 14, color: '#f7931a', overbought: 70, oversold: 30 } },
+      { id: 'ind-stoch', type: 'STOCH', overlay: false, params: { kPeriod: 14, dPeriod: 3, smooth: 3 } },
+      { id: 'ind-stoch-rsi', type: 'STOCH_RSI', overlay: false, params: { rsiPeriod: 14, stochPeriod: 14, kSmooth: 3, dSmooth: 3 } },
       { id: 'ind-macd', type: 'MACD', overlay: false, params: { fast: 12, slow: 26, signal: 9 } },
+      { id: 'ind-cci', type: 'CCI', overlay: false, params: { length: 20 } },
+      { id: 'ind-williams-r', type: 'WILLIAMS_R', overlay: false, params: { length: 14 } },
+      { id: 'ind-adx', type: 'ADX', overlay: false, params: { length: 14 } },
+      { id: 'ind-atr', type: 'ATR', overlay: false, params: { length: 14 } },
+      { id: 'ind-mfi', type: 'MFI', overlay: false, params: { length: 14 } },
+      { id: 'ind-ao', type: 'AO', overlay: false },
+      { id: 'ind-cmf', type: 'CMF', overlay: false, params: { length: 20 } },
+      { id: 'ind-obv', type: 'OBV', overlay: false },
       { id: 'ind-volume', special: 'volume' }
     ];
+
+    function matchesIndicator(ind, mapping) {
+      if (!ind || !mapping) return false;
+      if (ind.mappingId && ind.mappingId === mapping.id) return true;
+      if (ind.type !== mapping.type) return false;
+      if (mapping.params && typeof mapping.params.length !== 'undefined') {
+        return ind.params && ind.params.length === mapping.params.length;
+      }
+      return true;
+    }
 
     indMappings.forEach(mapping => {
       const el = document.getElementById(mapping.id);
@@ -1811,17 +1979,17 @@
           } else if (mapping.special === 'volume') {
             activePane.options.showVolume = el.checked;
           } else {
-            // Check or uncheck indicator in activePane's indicators array
-            let existing = activePane.indicators.find(ind => ind.type === mapping.type && (mapping.params ? ind.params?.length === mapping.params.length : true));
+            let existing = activePane.indicators.find(ind => matchesIndicator(ind, mapping));
             if (existing) {
               existing.enabled = el.checked;
             } else if (el.checked) {
               activePane.indicators.push({
                 id: `${mapping.type.toLowerCase()}_${Date.now()}`,
+                mappingId: mapping.id,
                 type: mapping.type,
                 overlay: mapping.overlay,
                 enabled: true,
-                params: mapping.params
+                params: mapping.params ? Object.assign({}, mapping.params) : {}
               });
             }
           }
@@ -1844,15 +2012,66 @@
         } else if (mapping.special === 'volume') {
           el.checked = !!activePane.options.showVolume;
         } else {
-          const found = activePane.indicators.find(ind => ind.type === mapping.type && (mapping.params ? ind.params?.length === mapping.params.length : true));
+          const found = activePane.indicators.find(ind => matchesIndicator(ind, mapping));
           el.checked = !!(found && found.enabled);
         }
       });
     }
 
+    // Indicator Search and Filter Chips Controls
+    const indSearchInput = document.getElementById('input-search-indicators');
+    const indFilterChips = document.querySelectorAll('#dialog-indicators .chip-filter');
+    const indCards = document.querySelectorAll('#dialog-indicators .ind-card');
+    const indCols = document.querySelectorAll('#dialog-indicators .indicator-group-col');
+
+    let currentIndFilter = 'all';
+
+    function applyIndicatorFilter() {
+      const query = (indSearchInput?.value || '').toLowerCase().trim();
+      indCards.forEach(card => {
+        const cat = card.dataset.category || '';
+        const name = (card.dataset.name || card.textContent || '').toLowerCase();
+
+        const matchesCategory = (currentIndFilter === 'all') || (cat === currentIndFilter);
+        const matchesSearch = !query || name.includes(query);
+
+        card.style.display = (matchesCategory && matchesSearch) ? 'flex' : 'none';
+      });
+
+      indCols.forEach(col => {
+        const colCat = col.dataset.col || '';
+        const matchesCategory = (currentIndFilter === 'all') || (colCat === currentIndFilter);
+        const visibleCards = col.querySelectorAll('.ind-card');
+        let hasVisible = false;
+        visibleCards.forEach(c => {
+          if (c.style.display !== 'none') hasVisible = true;
+        });
+        col.style.display = (matchesCategory && hasVisible) ? '' : 'none';
+      });
+    }
+
+    if (indSearchInput) {
+      indSearchInput.addEventListener('input', applyIndicatorFilter);
+    }
+
+    indFilterChips.forEach(chip => {
+      chip.addEventListener('click', () => {
+        indFilterChips.forEach(c => c.classList.remove('active'));
+        chip.classList.add('active');
+        currentIndFilter = chip.dataset.filter || 'all';
+        applyIndicatorFilter();
+      });
+    });
+
     const btnOpenInd = document.getElementById('btn-open-indicators');
     if (btnOpenInd) {
-      btnOpenInd.addEventListener('click', syncIndicatorModalWithActivePane);
+      btnOpenInd.addEventListener('click', () => {
+        syncIndicatorModalWithActivePane();
+        if (indSearchInput) {
+          indSearchInput.value = '';
+          applyIndicatorFilter();
+        }
+      });
     }
 
     // Alert Modal Submit
@@ -2083,6 +2302,12 @@
     });
   }
 
+  async function loadTrades() {
+    await loadOpenTrades();
+    await loadPendingTrades();
+    await loadClosedTrades();
+  }
+
   async function loadOpenTrades() {
     try {
       const resp = await apiFetch('/api/trades?status=OPEN');
@@ -2090,7 +2315,27 @@
       renderTradesTable();
       state.panes.forEach(p => p && p.setOpenTrades(state.openTrades));
     } catch (err) {
-      console.error('Failed to load trades:', err);
+      console.error('Failed to load open trades:', err);
+    }
+  }
+
+  async function loadPendingTrades() {
+    try {
+      const resp = await apiFetch('/api/trades?status=PENDING');
+      state.pendingTrades = await resp.json();
+      renderPendingTradesTable();
+    } catch (e) {
+      console.error('Failed to load pending trades:', e);
+    }
+  }
+
+  async function loadClosedTrades() {
+    try {
+      const resp = await apiFetch('/api/trades?status=CLOSED');
+      state.closedTrades = await resp.json();
+      renderClosedTradesTable();
+    } catch (e) {
+      console.error('Failed to load closed trades:', e);
     }
   }
 
@@ -2098,6 +2343,7 @@
     const tbody = document.getElementById('tbody-open-trades');
     const countEl = document.getElementById('open-trades-count');
     const totalPnlEl = document.getElementById('total-paper-pnl');
+    if (!tbody || !countEl || !totalPnlEl) return;
 
     countEl.textContent = state.openTrades.length;
     if (state.openTrades.length === 0) {
@@ -2122,8 +2368,9 @@
       }
       if (!curPrice) curPrice = t.entry_price;
 
-      const isLong = t.side === 'LONG' || t.side === 'BUY';
-      const pnl = isLong ? (curPrice - t.entry_price) * t.qty : (t.entry_price - curPrice) * t.qty;
+      const isLong = (t.side || 'LONG').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
+      const qty = t.qty || (t.entry_price > 0 ? (t.size_usd || 1000) / t.entry_price : 1);
+      const pnl = isLong ? (curPrice - t.entry_price) * qty : (t.entry_price - curPrice) * qty;
       const pnlPct = t.size_usd ? ((pnl / t.size_usd) * 100).toFixed(2) : '0.00';
       totalPnl += pnl;
 
@@ -2134,8 +2381,8 @@
         <td>#${t.id}</td>
         <td><b>${t.symbol}</b></td>
         <td><span style="color: ${isLong ? '#10b981' : '#ef4444'}; font-weight: 700;">${t.side}</span></td>
-        <td>$${t.size_usd.toFixed(0)}</td>
-        <td>$${t.entry_price.toFixed(2)}</td>
+        <td>$${(t.size_usd || 0).toFixed(0)}</td>
+        <td>$${(t.entry_price || 0).toFixed(2)}</td>
         <td>${t.sl_price ? '$' + t.sl_price.toFixed(2) : '--'}</td>
         <td>${t.tp_price ? '$' + t.tp_price.toFixed(2) : '--'}</td>
         <td class="${pnlCls}"><b>${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${pnlPct}%)</b></td>
@@ -2153,7 +2400,7 @@
           });
           playAudioPing('order');
           showToast(`Trade #${t.id} closed at $${curPrice.toFixed(2)} (PnL: $${pnl.toFixed(2)})`, 'success');
-          await loadOpenTrades();
+          await loadTrades();
         } catch (e) {
           showToast('Failed to close trade', 'error');
         }
@@ -2164,6 +2411,80 @@
 
     totalPnlEl.textContent = `${totalPnl >= 0 ? '+' : ''}$${totalPnl.toFixed(2)}`;
     totalPnlEl.style.color = totalPnl >= 0 ? '#10b981' : '#ef4444';
+  }
+
+  function renderPendingTradesTable() {
+    const tbody = document.getElementById('tbody-pending-trades');
+    const countEl = document.getElementById('pending-trades-count');
+    if (!tbody || !countEl) return;
+
+    const list = state.pendingTrades || [];
+    countEl.textContent = list.length;
+
+    if (list.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted" style="padding: 0.75rem;">No pending limit orders.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = '';
+    list.forEach(t => {
+      const isLong = (t.side || 'LONG').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>#${t.id}</td>
+        <td><b>${t.symbol}</b></td>
+        <td><span style="color: ${isLong ? '#10b981' : '#ef4444'}; font-weight: 700;">LIMIT ${t.side}</span></td>
+        <td>$${(t.size_usd || 0).toFixed(0)}</td>
+        <td>$${(t.entry_price || 0).toFixed(2)}</td>
+        <td>${t.sl_price ? '$' + t.sl_price.toFixed(2) : '--'}</td>
+        <td>${t.tp_price ? '$' + t.tp_price.toFixed(2) : '--'}</td>
+        <td>
+          <button class="btn btn-outline btn-danger-soft" style="padding: 2px 6px; font-size: 0.7rem;" data-cancel-order="${t.id}">Cancel</button>
+        </td>
+      `;
+      tr.querySelector('[data-cancel-order]').addEventListener('click', async () => {
+        try {
+          await apiFetch(`/api/trades?id=${t.id}`, { method: 'DELETE' });
+          showToast(`Limit order #${t.id} canceled`, 'info');
+          await loadTrades();
+        } catch (e) {
+          showToast('Failed to cancel order', 'error');
+        }
+      });
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderClosedTradesTable() {
+    const tbody = document.getElementById('tbody-closed-trades');
+    const countEl = document.getElementById('closed-trades-count');
+    if (!tbody || !countEl) return;
+
+    const list = state.closedTrades || [];
+    countEl.textContent = list.length;
+
+    if (list.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted" style="padding: 0.75rem;">No trade history yet.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = '';
+    list.slice().reverse().slice(0, 50).forEach(t => {
+      const isLong = (t.side || 'LONG').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
+      const pnl = t.realized_pnl || 0;
+      const tr = document.createElement('tr');
+      const closeTime = t.closed_at ? new Date(t.closed_at).toLocaleTimeString() : '--';
+      tr.innerHTML = `
+        <td>#${t.id}</td>
+        <td><b>${t.symbol}</b></td>
+        <td><span style="color: ${isLong ? '#10b981' : '#ef4444'};">${t.side}</span></td>
+        <td>$${(t.entry_price || 0).toFixed(2)}</td>
+        <td>$${(t.exit_price || 0).toFixed(2)}</td>
+        <td style="color: ${pnl >= 0 ? '#10b981' : '#ef4444'}; font-weight: 700;">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</td>
+        <td style="color: #64748b; font-size: 0.75rem;">${closeTime} (${t.exit_reason || 'Manual'})</td>
+      `;
+      tbody.appendChild(tr);
+    });
   }
 
   async function loadAlerts() {
@@ -2207,7 +2528,7 @@
     });
   }
 
-  // Check live price triggers for alerts and paper trade TP/SL
+  // Check live price triggers for alerts, paper trade TP/SL, and pending limit orders
   function checkLivePriceTriggers(symbol, curPrice) {
     // 1. Alerts
     state.alerts.forEach(async (a) => {
@@ -2233,7 +2554,7 @@
     state.openTrades.forEach(async (t) => {
       if (t.symbol === symbol) {
         let closeReason = null;
-        const isLong = t.side === 'LONG' || t.side === 'BUY';
+        const isLong = (t.side || 'LONG').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
         if (isLong) {
           if (t.tp_price && curPrice >= t.tp_price) closeReason = 'Take Profit Hit';
           if (t.sl_price && curPrice <= t.sl_price) closeReason = 'Stop Loss Hit';
@@ -2250,10 +2571,32 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ id: t.id, exitPrice: curPrice, reason: closeReason })
           });
-          await loadOpenTrades();
+          await loadTrades();
         }
       }
     });
+
+    // 3. Pending Limit Orders activation
+    if (state.pendingTrades && state.pendingTrades.length > 0) {
+      state.pendingTrades.forEach(async (pt) => {
+        if (pt.symbol === symbol) {
+          const isLong = (pt.side || 'LONG').toUpperCase() === 'LONG' || (pt.side || '').toUpperCase() === 'BUY';
+          let triggered = false;
+          if (isLong && curPrice <= pt.entry_price) triggered = true;
+          if (!isLong && curPrice >= pt.entry_price) triggered = true;
+          if (triggered) {
+            playAudioPing('order');
+            showToast(`Pending Limit Order #${pt.id} FILLED at $${pt.entry_price.toFixed(2)}!`, 'success');
+            await apiFetch('/api/trades/activate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: pt.id, fillPrice: pt.entry_price })
+            });
+            await loadTrades();
+          }
+        }
+      });
+    }
   }
 
   async function loadWorkspaces() {
@@ -2275,8 +2618,8 @@
       const activeEl = document.activeElement;
       const isInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
 
-      // Alt+S: Quick Symbol Search Modal
-      if (e.altKey && (e.key === 's' || e.key === 'S')) {
+      // Alt+S or Ctrl+K: Quick Symbol Search Modal
+      if ((e.altKey && (e.key === 's' || e.key === 'S')) || ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K'))) {
         e.preventDefault();
         const searchModal = document.getElementById('dialog-symbol-search');
         if (searchModal) {
@@ -2303,6 +2646,26 @@
         return;
       }
 
+      // Space: Step 1 bar forward in Bar Replay
+      if (e.code === 'Space' && activePane && activePane.replayMode) {
+        e.preventDefault();
+        activePane.stepReplayForward();
+        return;
+      }
+
+      // Ctrl+Z: Undo last drawing
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && activePane) {
+        e.preventDefault();
+        if (activePane.drawings.length > 0) {
+          const removed = activePane.drawings.pop();
+          activePane.selectedDrawing = null;
+          apiFetch(`/api/drawings?id=${encodeURIComponent(removed.id)}`, { method: 'DELETE' }).catch(() => {});
+          activePane.render();
+          showToast(`Undid drawing: ${removed.toolType}`, 'info', 1200);
+        }
+        return;
+      }
+
       // Delete or Backspace: delete selected drawing
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (activePane && activePane.selectedDrawing) {
@@ -2310,7 +2673,7 @@
           const delId = activePane.selectedDrawing.id;
           activePane.deleteSelectedDrawing();
           apiFetch(`/api/drawings?id=${encodeURIComponent(delId)}`, { method: 'DELETE' }).catch(() => {});
-          showToast('ნახაზი წაიშალა', 'info');
+          showToast('Drawing removed', 'info');
         }
         return;
       }
@@ -2335,17 +2698,291 @@
         document.querySelectorAll('#drawing-toolbar .tool-btn').forEach(b => {
           b.classList.toggle('active', b.dataset.tool === toolName);
         });
-        showToast(`ინსტრუმენტი: ${toolName.toUpperCase()}`, 'info', 1200);
+        showToast(`TOOL: ${toolName.toUpperCase()}`, 'info', 1200);
       }
     });
   }
 
-  // --- 11. Background Polling Loops ---
+  // --- 11. PWA & Native Mobile Features ---
+  function registerServiceWorker() {
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js')
+          .then(reg => {
+            console.log('OmniChart PWA Service Worker registered:', reg.scope);
+          })
+          .catch(err => {
+            console.warn('PWA Service Worker registration failed:', err);
+          });
+      });
+    }
+  }
+
+  let deferredInstallPrompt = null;
+  function setupPwaInstallPrompt() {
+    const banner = document.getElementById('pwa-install-banner');
+    const btnInstall = document.getElementById('btn-pwa-install');
+    const btnDismiss = document.getElementById('btn-pwa-dismiss');
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      if (banner && !sessionStorage.getItem('pwa_prompt_dismissed')) {
+        banner.classList.remove('hidden');
+      }
+    });
+
+    if (btnInstall) {
+      btnInstall.addEventListener('click', async () => {
+        if (!deferredInstallPrompt) return;
+        banner.classList.add('hidden');
+        deferredInstallPrompt.prompt();
+        const { outcome } = await deferredInstallPrompt.userChoice;
+        if (outcome === 'accepted') {
+          showToast('OmniChart Pro installed successfully!', 'success');
+        }
+        deferredInstallPrompt = null;
+      });
+    }
+
+    if (btnDismiss) {
+      btnDismiss.addEventListener('click', () => {
+        if (banner) banner.classList.add('hidden');
+        sessionStorage.setItem('pwa_prompt_dismissed', '1');
+      });
+    }
+
+    window.addEventListener('appinstalled', () => {
+      if (banner) banner.classList.add('hidden');
+      deferredInstallPrompt = null;
+      showToast('OmniChart Pro installed on your device', 'success');
+    });
+  }
+
+  function setupMobileNavigation() {
+    const bottomNav = document.getElementById('mobile-bottom-nav');
+    const backdrop = document.getElementById('mobile-sheet-backdrop');
+    const sidebar = document.getElementById('studio-sidebar');
+    const drawingToolbar = document.getElementById('drawing-toolbar');
+    const bottomDock = document.getElementById('bottom-dock');
+
+    function closeAllMobileSheets() {
+      if (sidebar) sidebar.classList.remove('mobile-open');
+      if (drawingToolbar) drawingToolbar.classList.remove('mobile-open');
+      if (bottomDock) {
+        bottomDock.classList.remove('mobile-open');
+        bottomDock.classList.add('collapsed');
+      }
+      if (backdrop) backdrop.classList.remove('active');
+      document.querySelectorAll('.mb-nav-item').forEach(item => {
+        item.classList.toggle('active', item.dataset.nav === 'chart');
+      });
+      setTimeout(() => state.panes.forEach(p => p && p.resize()), 280);
+    }
+
+    if (backdrop) {
+      backdrop.addEventListener('click', closeAllMobileSheets);
+    }
+
+    if (bottomNav) {
+      bottomNav.querySelectorAll('.mb-nav-item').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const nav = btn.dataset.nav;
+
+          if (nav === 'chart') {
+            closeAllMobileSheets();
+            return;
+          }
+
+          document.querySelectorAll('.mb-nav-item').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+
+          if (nav === 'markets') {
+            if (drawingToolbar) drawingToolbar.classList.remove('mobile-open');
+            if (bottomDock) { bottomDock.classList.remove('mobile-open'); bottomDock.classList.add('collapsed'); }
+            if (sidebar) sidebar.classList.toggle('mobile-open');
+            if (backdrop) backdrop.classList.add('active');
+          } else if (nav === 'draw') {
+            if (sidebar) sidebar.classList.remove('mobile-open');
+            if (bottomDock) { bottomDock.classList.remove('mobile-open'); bottomDock.classList.add('collapsed'); }
+            if (drawingToolbar) drawingToolbar.classList.toggle('mobile-open');
+            if (backdrop) backdrop.classList.add('active');
+          } else if (nav === 'trade') {
+            if (sidebar) sidebar.classList.remove('mobile-open');
+            if (drawingToolbar) drawingToolbar.classList.remove('mobile-open');
+            if (bottomDock) {
+              bottomDock.classList.remove('collapsed');
+              bottomDock.classList.add('mobile-open');
+              document.querySelectorAll('.dock-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.dock === 'paper-trading'));
+              document.querySelectorAll('.dock-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-paper-trading'));
+            }
+            if (backdrop) backdrop.classList.add('active');
+          } else if (nav === 'studio') {
+            if (sidebar) sidebar.classList.remove('mobile-open');
+            if (drawingToolbar) drawingToolbar.classList.remove('mobile-open');
+            if (bottomDock) {
+              bottomDock.classList.remove('collapsed');
+              bottomDock.classList.add('mobile-open');
+              document.querySelectorAll('.dock-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.dock === 'strategy-tester'));
+              document.querySelectorAll('.dock-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-strategy-tester'));
+            }
+            if (backdrop) backdrop.classList.add('active');
+          }
+          setTimeout(() => state.panes.forEach(p => p && p.resize()), 280);
+        });
+      });
+    }
+  }
+
+  // --- 12. Strategy Tester Controller ---
+  function setupStrategyTester() {
+    const btnRun = document.getElementById('btn-run-backtest');
+    const selectStrategy = document.getElementById('select-backtest-strategy');
+    const statusMsg = document.getElementById('backtest-status-msg');
+    const netProfitEl = document.getElementById('bt-net-profit');
+    const winRateEl = document.getElementById('bt-win-rate');
+    const profitFactorEl = document.getElementById('bt-profit-factor');
+    const maxDdEl = document.getElementById('bt-max-dd');
+    const totalTradesEl = document.getElementById('bt-total-trades');
+    const canvas = document.getElementById('equity-curve-canvas');
+
+    if (!btnRun) return;
+
+    btnRun.addEventListener('click', () => {
+      const activePane = state.panes[state.activeSlotIndex];
+      if (!activePane || !activePane.candles || activePane.candles.length < 30) {
+        showToast('Not enough candle data for backtesting (minimum 30 bars)', 'warn');
+        return;
+      }
+
+      const candles = activePane.getActiveCandles();
+      const stratType = selectStrategy.value;
+      let code = '';
+
+      if (stratType === 'ema_cross') {
+        code = `
+          const fast = ema(close, 20);
+          const slow = ema(close, 50);
+          if (crossover(fast, slow)[barIndex]) buy();
+          if (crossunder(fast, slow)[barIndex]) sell();
+        `;
+      } else if (stratType === 'rsi_reversal') {
+        code = `
+          const r = rsi(close, 14);
+          if (r[barIndex] < 30 && r[barIndex - 1] >= 30) buy();
+          if (r[barIndex] > 70 && r[barIndex - 1] <= 70) sell();
+        `;
+      } else if (stratType === 'supertrend') {
+        code = `
+          const st = supertrend(10, 3.0);
+          if (st.trend[barIndex] === 1 && st.trend[barIndex - 1] === -1) buy();
+          if (st.trend[barIndex] === -1 && st.trend[barIndex - 1] === 1) sell();
+        `;
+      } else {
+        const editorCode = document.getElementById('script-editor')?.value || '';
+        code = editorCode;
+      }
+
+      const res = IndicatorsEngine.runStrategyBacktest(code, candles, { initialCapital: 10000, feeRate: 0.0006 });
+      if (!res.success) {
+        statusMsg.textContent = `Error: ${res.error}`;
+        statusMsg.style.color = '#ef4444';
+        showToast(`Backtest failed: ${res.error}`, 'error');
+        return;
+      }
+
+      statusMsg.textContent = `Completed on ${candles.length} bars of ${activePane.options.symbol} (${activePane.options.interval})`;
+      statusMsg.style.color = '#10b981';
+
+      // Update metric cards
+      const npSign = res.netProfit >= 0 ? '+' : '';
+      netProfitEl.textContent = `${npSign}$${res.netProfit.toFixed(2)} (${npSign}${res.netProfitPct.toFixed(2)}%)`;
+      netProfitEl.className = `metric-value ${res.netProfit >= 0 ? 'positive' : 'negative'}`;
+
+      winRateEl.textContent = `${res.winRate.toFixed(1)}%`;
+      profitFactorEl.textContent = res.profitFactor >= 99 ? '∞' : res.profitFactor.toFixed(2);
+      maxDdEl.textContent = `-${res.maxDrawdown.toFixed(2)}%`;
+      maxDdEl.className = 'metric-value negative';
+      totalTradesEl.textContent = `${res.totalTrades} (${res.winningTrades}W / ${res.losingTrades}L)`;
+
+      const summaryEl = document.getElementById('equity-curve-summary');
+      if (summaryEl) summaryEl.textContent = `Final Capital: $${res.finalEquity.toFixed(2)}`;
+
+      // Render Equity Curve on canvas
+      renderEquityCurveCanvas(canvas, res.equityCurve);
+      playAudioPing('alert');
+      showToast(`Backtest: Net Profit ${npSign}$${res.netProfit.toFixed(2)} (${res.totalTrades} trades)`, 'success');
+    });
+  }
+
+  function renderEquityCurveCanvas(canvas, equityCurve) {
+    if (!canvas || !equityCurve || equityCurve.length < 2) return;
+    const ctx = canvas.getContext('2d');
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = Math.max(300, Math.floor(rect.width));
+    canvas.height = Math.max(100, Math.floor(rect.height || 130));
+
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    let minEq = Infinity, maxEq = -Infinity;
+    for (const eq of equityCurve) {
+      if (eq < minEq) minEq = eq;
+      if (eq > maxEq) maxEq = eq;
+    }
+    const range = Math.max(10, maxEq - minEq);
+
+    // Baseline ($10,000)
+    const baseEq = 10000;
+    const yBase = h - ((baseEq - minEq) / range) * (h - 24) - 12;
+    ctx.strokeStyle = '#232936';
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(0, yBase);
+    ctx.lineTo(w, yBase);
+    ctx.stroke();
+
+    // Equity Line with Gradient Fill
+    const isProfitable = equityCurve[equityCurve.length - 1] >= baseEq;
+    const strokeColor = isProfitable ? '#10b981' : '#ef4444';
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, isProfitable ? 'rgba(16, 185, 129, 0.25)' : 'rgba(239, 68, 68, 0.25)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+    ctx.fillStyle = grad;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+
+    for (let i = 0; i < equityCurve.length; i++) {
+      const x = (i / (equityCurve.length - 1)) * w;
+      const y = h - ((equityCurve[i] - minEq) / range) * (h - 24) - 12;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(w, h);
+    ctx.closePath();
+    ctx.fill();
+
+    // Stroke line
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < equityCurve.length; i++) {
+      const x = (i / (equityCurve.length - 1)) * w;
+      const y = h - ((equityCurve[i] - minEq) / range) * (h - 24) - 12;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  // --- 13. Background Polling Loops ---
   function startPollingLoops() {
-    // Poll watchlist tickers every 10 seconds
+    // Poll watchlist tickers and trades every 10 seconds
     setInterval(async () => {
       await loadWatchlist();
-      renderTradesTable();
+      await loadTrades();
     }, 10000);
 
     // Refresh orderbook depth every 4 seconds for active symbol
