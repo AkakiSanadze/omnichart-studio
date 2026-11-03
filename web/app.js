@@ -393,6 +393,10 @@
     if (!STATIC_MODE) {
       return _nativeFetch(url, options);
     }
+    // Yahoo serverless proxy must always hit the real backend, even in static mode
+    if (typeof url === 'string' && url.startsWith('/api/yahoo')) {
+      return _nativeFetch(url, options);
+    }
 
     const u = new URL(url, window.location.origin);
     const path = u.pathname;
