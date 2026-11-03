@@ -1007,8 +1007,8 @@
       STATIC_MODE = true;
       if (badge) {
         badge.className = 'static-mode-badge cloud-mode';
-        badge.innerHTML = '<span class="status-dot"></span> Cloud Live';
-        badge.title = 'Vercel Cloud რეჟიმი: ბაზრის ფასები და სანთლები პირდაპირ ეთერშია (Live), მონაცემები ინახება თქვენს ბრაუზერში (100% Private)';
+        badge.innerHTML = '<span class="status-dot"></span> Live';
+        badge.title = 'პირდაპირი ეთერი (Live): ბაზრის მონაცემები მოედინება რეალურ დროში, პარამეტრები დაცულია ბრაუზერში';
       }
       seedStaticStorage();
       return;
@@ -1025,20 +1025,36 @@
     }
 
     if (badge) {
-      if (STATIC_MODE) {
-        badge.className = 'static-mode-badge offline-mode';
-        badge.innerHTML = '⚠️ Offline (Local)';
-        badge.title = 'ლოკალური სერვერი არ არის გაშვებული. გაუშვით ./start_server.sh სრული SQLite ფუნქციონალისთვის';
-      } else {
-        badge.className = 'static-mode-badge local-mode hidden';
-        badge.title = 'ლოკალური სერვერი აქტიურია (SQLite DB)';
-      }
+      badge.className = 'static-mode-badge cloud-mode';
+      badge.innerHTML = '<span class="status-dot"></span> Live';
+      badge.title = STATIC_MODE
+        ? 'Live რეჟიმი: ბაზრის ფასები პირდაპირ ეთერშია, მონაცემები ინახება ბრაუზერში'
+        : 'Live რეჟიმი: ლოკალური სერვერი დაკავშირებულია';
     }
 
     if (STATIC_MODE) {
       seedStaticStorage();
     }
   }
+
+  // Network connection listeners
+  window.addEventListener('offline', () => {
+    const badge = document.getElementById('static-mode-badge');
+    if (badge) {
+      badge.className = 'static-mode-badge offline-mode';
+      badge.innerHTML = '🔴 Offline';
+      badge.title = 'ინტერნეტთან კავშირი შეწყვეტილია';
+    }
+  });
+
+  window.addEventListener('online', () => {
+    const badge = document.getElementById('static-mode-badge');
+    if (badge) {
+      badge.className = 'static-mode-badge cloud-mode';
+      badge.innerHTML = '<span class="status-dot"></span> Live';
+      badge.title = 'პირდაპირი ეთერი (Live) აქტიურია';
+    }
+  });
 
   // Hook global fetch to ensure any /api/ requests use apiFetch
   window.apiFetch = apiFetch;
