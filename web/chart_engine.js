@@ -230,6 +230,8 @@ class ChartPane {
     this._lastMainAreaH = 0;
     this._lastSubpanes = [];
     this._touchLoupe = { active: false, x: 0, y: 0 };
+    this._lastLegendHtml = '';
+    this._lastSubpaneHeadersHtml = '';
 
     // Synchronisation callbacks
     this.onCrosshairSync = null;
@@ -405,9 +407,13 @@ class ChartPane {
       if (totalBars < 35) {
         this.barSpacing = Math.max(14, Math.min(38, Math.floor((chartArea.w * 0.65) / totalBars)));
       } else {
-        this.barSpacing = 9;
+        // Target ~95 bars visible on mobile (< 600px) and ~115 bars on desktop
+        // so that both views display the exact same historical context and indicator look
+        const targetBars = chartArea.w < 600 ? 95 : 115;
+        const calculatedSpacing = chartArea.w / targetBars;
+        this.barSpacing = Math.max(3.2, Math.min(10, Math.round(calculatedSpacing * 10) / 10));
       }
-      this.barWidth = Math.max(2, Math.floor(this.barSpacing * 0.7));
+      this.barWidth = Math.max(1.5, Math.floor(this.barSpacing * 0.7));
     }
 
     if (this.scaleControls) {
@@ -597,7 +603,9 @@ class ChartPane {
   // --- Coordinate Mapping Helpers ---
 
   getChartArea() {
-    const scaleW = this.width < 250 ? Math.max(48, Math.floor(this.priceScaleWidth * 0.75)) : this.priceScaleWidth;
+    const isMobile = this.width < 600;
+    const defaultScaleW = isMobile ? 58 : this.priceScaleWidth;
+    const scaleW = this.width < 250 ? Math.max(48, Math.floor(defaultScaleW * 0.75)) : defaultScaleW;
     const scaleH = this.height < 150 ? Math.max(18, Math.floor(this.timeScaleHeight * 0.75)) : this.timeScaleHeight;
     return {
       x: 0,
@@ -665,6 +673,82 @@ class ChartPane {
       if (!c) continue;
       if (c.low < min) min = c.low;
       if (c.high > max) max = c.high;
+    }
+
+    // Include active overlay indicators (Gaussian Channel, Bollinger Bands, Keltner, Donchian)
+    // within visible range so channels are never clipped at screen edges
+    if (this.indicators && this.indicators.length > 0 && min !== Infinity && max !== -Infinity) {
+      const cache = this._ensureIndicatorCache(candles);
+      for (const ind of this.indicators) {
+        if (!ind.enabled || ind.overlay === false || ind.hidden) continue;
+        const params = ind.params || {};
+        const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}`;
+
+        if (ind.type === 'GAUSSIAN') {
+          let gc = cache.overlays.get(indKey);
+          if (!gc) {
+            gc = IndicatorsEngine.gaussianChannel(
+              candles,
+              params.period || 144,
+              params.poles || 4,
+              params.mult || 1.414,
+              params.lagMode || false,
+              params.fastResponse || false
+            );
+            cache.overlays.set(indKey, gc);
+          }
+          if (gc && gc.upper && gc.lower) {
+            for (let i = visRange.start; i <= visRange.end; i++) {
+              const u = gc.upper[i];
+              const l = gc.lower[i];
+              if (u !== null && !isNaN(u) && u > max && u <= max * 1.5) max = u;
+              if (l !== null && !isNaN(l) && l < min && l >= min * 0.5) min = l;
+            }
+          }
+        } else if (ind.type === 'BB') {
+          let bb = cache.overlays.get(indKey);
+          if (!bb) {
+            bb = IndicatorsEngine.bollingerBands(cache.closes, params.length || 20, params.mult || 2.0);
+            cache.overlays.set(indKey, bb);
+          }
+          if (bb && bb.upper && bb.lower) {
+            for (let i = visRange.start; i <= visRange.end; i++) {
+              const u = bb.upper[i];
+              const l = bb.lower[i];
+              if (u !== null && !isNaN(u) && u > max && u <= max * 1.5) max = u;
+              if (l !== null && !isNaN(l) && l < min && l >= min * 0.5) min = l;
+            }
+          }
+        } else if (ind.type === 'KELTNER') {
+          let kc = cache.overlays.get(indKey);
+          if (!kc) {
+            kc = IndicatorsEngine.keltnerChannels(candles, params.length || 20, params.mult || 1.5, params.atrPeriod || 10);
+            cache.overlays.set(indKey, kc);
+          }
+          if (kc && kc.upper && kc.lower) {
+            for (let i = visRange.start; i <= visRange.end; i++) {
+              const u = kc.upper[i];
+              const l = kc.lower[i];
+              if (u !== null && !isNaN(u) && u > max && u <= max * 1.5) max = u;
+              if (l !== null && !isNaN(l) && l < min && l >= min * 0.5) min = l;
+            }
+          }
+        } else if (ind.type === 'DONCHIAN') {
+          let dc = cache.overlays.get(indKey);
+          if (!dc) {
+            dc = IndicatorsEngine.donchianChannels(candles, params.length || 20);
+            cache.overlays.set(indKey, dc);
+          }
+          if (dc && dc.upper && dc.lower) {
+            for (let i = visRange.start; i <= visRange.end; i++) {
+              const u = dc.upper[i];
+              const l = dc.lower[i];
+              if (u !== null && !isNaN(u) && u > max && u <= max * 1.5) max = u;
+              if (l !== null && !isNaN(l) && l < min && l >= min * 0.5) min = l;
+            }
+          }
+        }
+      }
     }
 
     // Include open trade SL/TP if present on visible symbol ONLY within reasonable bounds
@@ -884,13 +968,17 @@ class ChartPane {
       }
 
       if (!this.maximizedSubpaneId) {
-        const minMainH = Math.max(50, Math.floor(chartArea.h * 0.25));
+        const isMobileScreen = this.width < 600;
+        const minMainH = isMobileScreen
+          ? Math.max(60, Math.floor(chartArea.h * 0.58))
+          : Math.max(50, Math.floor(chartArea.h * 0.25));
         const maxSubTotal = Math.max(40, chartArea.h - minMainH);
+        const defaultSubH = isMobileScreen ? 72 : (this.subpaneH || 110);
 
         // Collect configured heights
         let requestedTotal = 0;
         const heights = subpanes.map(ind => {
-          const h = (typeof ind.paneHeight === 'number' && ind.paneHeight >= 35) ? ind.paneHeight : (this.subpaneH || 110);
+          const h = (typeof ind.paneHeight === 'number' && ind.paneHeight >= 35) ? ind.paneHeight : defaultSubH;
           requestedTotal += h;
           return h;
         });
@@ -2405,7 +2493,8 @@ class ChartPane {
   _renderSubpanes(candles, visRange, chartW) {
     if (!this._lastSubpaneLayouts || this._lastSubpaneLayouts.length === 0) return;
     const ctx = this.ctx;
-    const closes = IndicatorsEngine.getCloses(candles);
+    const cache = this._ensureIndicatorCache(candles);
+    const closes = cache.closes;
     const theme = this.options.theme || {};
 
     for (let s = 0; s < this._lastSubpaneLayouts.length; s++) {
@@ -2414,11 +2503,16 @@ class ChartPane {
       const topY = layout.topY;
       const botY = layout.botY;
       const h = layout.h;
+      const indKey = `${ind.id || ind.type}_${JSON.stringify(ind.params || {})}`;
 
       ctx.save();
 
       if (ind.type === 'RSI') {
-        const rsiVals = IndicatorsEngine.rsi(closes, ind.params?.length || 14);
+        let rsiVals = cache.subpanes.get(indKey);
+        if (!rsiVals) {
+          rsiVals = IndicatorsEngine.rsi(closes, ind.params?.length || 14);
+          cache.subpanes.set(indKey, rsiVals);
+        }
         const ob = ind.params?.overbought || 70;
         const os = ind.params?.oversold || 30;
 
@@ -2458,7 +2552,11 @@ class ChartPane {
         ctx.stroke();
         ctx.restore();
       } else if (ind.type === 'MACD') {
-        const res = IndicatorsEngine.macd(closes, ind.params?.fast || 12, ind.params?.slow || 26, ind.params?.signal || 9);
+        let res = cache.subpanes.get(indKey);
+        if (!res) {
+          res = IndicatorsEngine.macd(closes, ind.params?.fast || 12, ind.params?.slow || 26, ind.params?.signal || 9);
+          cache.subpanes.set(indKey, res);
+        }
         let maxVal = 0.0001;
         for (let i = visRange.start; i <= visRange.end; i++) {
           if (res.macd[i]) maxVal = Math.max(maxVal, Math.abs(res.macd[i]));
@@ -2521,7 +2619,11 @@ class ChartPane {
         ctx.stroke();
         ctx.restore();
       } else if (ind.type === 'STOCH_RSI') {
-        const srsi = IndicatorsEngine.stochRsi(closes, ind.params?.rsiPeriod || 14, ind.params?.stochPeriod || 14, ind.params?.kSmooth || 3, ind.params?.dSmooth || 3);
+        let srsi = cache.subpanes.get(indKey);
+        if (!srsi) {
+          srsi = IndicatorsEngine.stochRsi(closes, ind.params?.rsiPeriod || 14, ind.params?.stochPeriod || 14, ind.params?.kSmooth || 3, ind.params?.dSmooth || 3);
+          cache.subpanes.set(indKey, srsi);
+        }
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, topY, chartW, h);
@@ -3309,28 +3411,55 @@ class ChartPane {
     }
     if (!bar) return;
 
+    const isMobile = this.width < 600;
     const isBull = bar.close >= bar.open;
     const diff = bar.close - bar.open;
     const diffPct = bar.open ? ((diff / bar.open) * 100).toFixed(2) : '0.00';
     const colorCls = isBull ? 'bull' : 'bear';
 
-    let html = `
-      <div class="legend-main-row">
-        <button class="legend-collapse-btn" title="Toggle Legend">${this.legendCollapsed ? '▸' : '▾'}</button>
-        <span class="legend-symbol">${this._escapeHtml(this.options.symbol)}</span>
-        <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
-        <span class="legend-ohlc">O: <b>${this.formatPrice(bar.open)}</b></span>
-        <span class="legend-ohlc">H: <b>${this.formatPrice(bar.high)}</b></span>
-        <span class="legend-ohlc">L: <b>${this.formatPrice(bar.low)}</b></span>
-        <span class="legend-ohlc">C: <b class="${colorCls}">${this.formatPrice(bar.close)}</b></span>
-        <span class="legend-diff ${colorCls}">${diff >= 0 ? '+' : ''}${this.formatPrice(diff)} (${diffPct}%)</span>
-      </div>
-    `;
+    let html = '';
+    if (isMobile) {
+      if (this.crosshair.active) {
+        html = `
+          <div class="legend-main-row">
+            <button class="legend-collapse-btn" title="Toggle Legend">${this.legendCollapsed ? '▸' : '▾'}</button>
+            <span class="legend-symbol">${this._escapeHtml(this.options.symbol)}</span>
+            <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
+            <span class="legend-ohlc">C: <b class="${colorCls}">${this.formatPrice(bar.close)}</b></span>
+            <span class="legend-diff ${colorCls}">${diff >= 0 ? '+' : ''}${this.formatPrice(diff)} (${diffPct}%)</span>
+          </div>
+        `;
+      } else {
+        html = `
+          <div class="legend-main-row">
+            <button class="legend-collapse-btn" title="Toggle Legend">${this.legendCollapsed ? '▸' : '▾'}</button>
+            <span class="legend-symbol">${this._escapeHtml(this.options.symbol)}</span>
+            <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
+            <span class="legend-ohlc"><b class="${colorCls}">${this.formatPrice(bar.close)}</b></span>
+            <span class="legend-diff ${colorCls}">${diff >= 0 ? '+' : ''}${diffPct}%</span>
+          </div>
+        `;
+      }
+    } else {
+      html = `
+        <div class="legend-main-row">
+          <button class="legend-collapse-btn" title="Toggle Legend">${this.legendCollapsed ? '▸' : '▾'}</button>
+          <span class="legend-symbol">${this._escapeHtml(this.options.symbol)}</span>
+          <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
+          <span class="legend-ohlc">O: <b>${this.formatPrice(bar.open)}</b></span>
+          <span class="legend-ohlc">H: <b>${this.formatPrice(bar.high)}</b></span>
+          <span class="legend-ohlc">L: <b>${this.formatPrice(bar.low)}</b></span>
+          <span class="legend-ohlc">C: <b class="${colorCls}">${this.formatPrice(bar.close)}</b></span>
+          <span class="legend-diff ${colorCls}">${diff >= 0 ? '+' : ''}${this.formatPrice(diff)} (${diffPct}%)</span>
+        </div>
+      `;
+    }
 
-    if (!this.legendCollapsed && this.indicators && this.indicators.length > 0) {
+    // Only show OVERLAY indicators in main chart legend (subpanes have their own on-pane headers!)
+    const overlayInds = (this.indicators || []).filter(ind => ind && ind.enabled && ind.overlay !== false);
+    if (!this.legendCollapsed && overlayInds.length > 0) {
       html += `<div class="legend-indicators-list">`;
-      for (const ind of this.indicators) {
-        if (!ind || !ind.enabled) continue;
+      for (const ind of overlayInds) {
         const isHidden = !!ind.hidden;
         const params = ind.params || {};
         const color = ind.color || params.color || '#3b82f6';
@@ -3352,7 +3481,10 @@ class ChartPane {
       html += `</div>`;
     }
 
-    this.legendEl.innerHTML = html;
+    if (this._lastLegendHtml !== html) {
+      this.legendEl.innerHTML = html;
+      this._lastLegendHtml = html;
+    }
   }
 
   _getSeparatorAt(x, y) {
@@ -3448,9 +3580,16 @@ class ChartPane {
   _updateSubpaneHeaders(candles) {
     if (!this.subpaneHeadersContainer) return;
     if (!this._lastSubpaneLayouts || this._lastSubpaneLayouts.length === 0) {
-      this.subpaneHeadersContainer.innerHTML = '';
+      if (this._lastSubpaneHeadersHtml !== '') {
+        this.subpaneHeadersContainer.innerHTML = '';
+        this._lastSubpaneHeadersHtml = '';
+      }
       return;
     }
+
+    const isMobile = this.width < 600;
+    const cache = this._ensureIndicatorCache(candles);
+    const closes = cache.closes;
 
     let html = '';
     for (let s = 0; s < this._lastSubpaneLayouts.length; s++) {
@@ -3468,81 +3607,132 @@ class ChartPane {
 
       let valText = '';
       if (candles && candles.length > 0) {
-        const closes = IndicatorsEngine.getCloses(candles);
+        const indKey = `${ind.id || ind.type}_${JSON.stringify(ind.params || {})}`;
         if (ind.type === 'RSI') {
-          const rsiVals = IndicatorsEngine.rsi(closes, ind.params?.length || 14);
+          let rsiVals = cache.subpanes.get(indKey);
+          if (!rsiVals) {
+            rsiVals = IndicatorsEngine.rsi(closes, ind.params?.length || 14);
+            cache.subpanes.set(indKey, rsiVals);
+          }
           const v = rsiVals[rsiVals.length - 1];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(1)}` : '';
         } else if (ind.type === 'MACD') {
-          const res = IndicatorsEngine.macd(closes, ind.params?.fast || 12, ind.params?.slow || 26, ind.params?.signal || 9);
+          let res = cache.subpanes.get(indKey);
+          if (!res) {
+            res = IndicatorsEngine.macd(closes, ind.params?.fast || 12, ind.params?.slow || 26, ind.params?.signal || 9);
+            cache.subpanes.set(indKey, res);
+          }
           const m = res.macd[res.macd.length - 1];
           const sig = res.signal[res.signal.length - 1];
           const h = res.hist[res.hist.length - 1];
-          valText = m !== null && !isNaN(m) ? `: ${m.toFixed(2)} / ${sig ? sig.toFixed(2) : '--'} / ${h ? h.toFixed(2) : '--'}` : '';
+          valText = m !== null && !isNaN(m) ? (isMobile ? `: ${m.toFixed(1)} / ${sig ? sig.toFixed(1) : '--'}` : `: ${m.toFixed(2)} / ${sig ? sig.toFixed(2) : '--'} / ${h ? h.toFixed(2) : '--'}`) : '';
         } else if (ind.type === 'STOCH_RSI') {
-          const srsi = IndicatorsEngine.stochRsi(closes, ind.params?.rsiPeriod || 14, ind.params?.stochPeriod || 14, ind.params?.kSmooth || 3, ind.params?.dSmooth || 3);
+          let srsi = cache.subpanes.get(indKey);
+          if (!srsi) {
+            srsi = IndicatorsEngine.stochRsi(closes, ind.params?.rsiPeriod || 14, ind.params?.stochPeriod || 14, ind.params?.kSmooth || 3, ind.params?.dSmooth || 3);
+            cache.subpanes.set(indKey, srsi);
+          }
           const k = srsi.k[srsi.k.length - 1];
           const d = srsi.d[srsi.d.length - 1];
-          valText = k !== null && !isNaN(k) ? `: K ${k.toFixed(1)} | D ${d ? d.toFixed(1) : '--'}` : '';
+          valText = k !== null && !isNaN(k) ? (isMobile ? `: K ${k.toFixed(0)} | D ${d ? d.toFixed(0) : '--'}` : `: K ${k.toFixed(1)} | D ${d ? d.toFixed(1) : '--'}`) : '';
         } else if (ind.type === 'ATR') {
-          const atrVals = IndicatorsEngine.atr(candles, ind.params?.length || 14);
+          let atrVals = cache.subpanes.get(indKey);
+          if (!atrVals) {
+            atrVals = IndicatorsEngine.atr(candles, ind.params?.length || 14);
+            cache.subpanes.set(indKey, atrVals);
+          }
           const v = atrVals[atrVals.length - 1];
           valText = v !== null && !isNaN(v) ? `: ${this.formatPrice(v)}` : '';
         } else if (ind.type === 'OBV') {
-          const obvVals = IndicatorsEngine.obv(candles);
+          let obvVals = cache.subpanes.get(indKey);
+          if (!obvVals) {
+            obvVals = IndicatorsEngine.obv(candles);
+            cache.subpanes.set(indKey, obvVals);
+          }
           const v = obvVals[obvVals.length - 1];
           valText = v !== null && !isNaN(v) ? `: ${Math.round(v).toLocaleString()}` : '';
         } else if (ind.type === 'STOCH') {
-          const stoch = IndicatorsEngine.stochastic(candles, ind.params?.period || 14, ind.params?.smoothK || 3, ind.params?.smoothD || 3);
+          let stoch = cache.subpanes.get(indKey);
+          if (!stoch) {
+            stoch = IndicatorsEngine.stochastic(candles, ind.params?.period || 14, ind.params?.smoothK || 3, ind.params?.smoothD || 3);
+            cache.subpanes.set(indKey, stoch);
+          }
           const k = stoch.k[stoch.k.length - 1];
           const d = stoch.d[stoch.d.length - 1];
           valText = k !== null && !isNaN(k) ? `: %K ${k.toFixed(1)} | %D ${d ? d.toFixed(1) : '--'}` : '';
         } else if (ind.type === 'CCI') {
-          const cciVals = IndicatorsEngine.cci(candles, ind.params?.period || 20);
+          let cciVals = cache.subpanes.get(indKey);
+          if (!cciVals) {
+            cciVals = IndicatorsEngine.cci(candles, ind.params?.period || 20);
+            cache.subpanes.set(indKey, cciVals);
+          }
           const v = cciVals[cciVals.length - 1];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(1)}` : '';
         } else if (ind.type === 'WILLIAMS_R') {
-          const wrVals = IndicatorsEngine.williamsR(candles, ind.params?.period || 14);
+          let wrVals = cache.subpanes.get(indKey);
+          if (!wrVals) {
+            wrVals = IndicatorsEngine.williamsR(candles, ind.params?.period || 14);
+            cache.subpanes.set(indKey, wrVals);
+          }
           const v = wrVals[wrVals.length - 1];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(1)}` : '';
         } else if (ind.type === 'ADX') {
-          const res = IndicatorsEngine.adx(candles, ind.params?.period || 14);
+          let res = cache.subpanes.get(indKey);
+          if (!res) {
+            res = IndicatorsEngine.adx(candles, ind.params?.period || 14);
+            cache.subpanes.set(indKey, res);
+          }
           const v = res.adx[res.adx.length - 1];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(1)}` : '';
         } else if (ind.type === 'MFI') {
-          const mfiVals = IndicatorsEngine.mfi(candles, ind.params?.period || 14);
+          let mfiVals = cache.subpanes.get(indKey);
+          if (!mfiVals) {
+            mfiVals = IndicatorsEngine.mfi(candles, ind.params?.period || 14);
+            cache.subpanes.set(indKey, mfiVals);
+          }
           const v = mfiVals[mfiVals.length - 1];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(1)}` : '';
         } else if (ind.type === 'AO') {
-          const aoVals = IndicatorsEngine.awesomeOscillator(candles);
+          let aoVals = cache.subpanes.get(indKey);
+          if (!aoVals) {
+            aoVals = IndicatorsEngine.awesomeOscillator(candles);
+            cache.subpanes.set(indKey, aoVals);
+          }
           const v = aoVals[aoVals.length - 1];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(2)}` : '';
         } else if (ind.type === 'CMF') {
-          const cmfVals = IndicatorsEngine.cmf(candles, ind.params?.period || 20);
+          let cmfVals = cache.subpanes.get(indKey);
+          if (!cmfVals) {
+            cmfVals = IndicatorsEngine.cmf(candles, ind.params?.period || 20);
+            cache.subpanes.set(indKey, cmfVals);
+          }
           const v = cmfVals[cmfVals.length - 1];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(2)}` : '';
         }
       }
 
       html += `
-        <div class="subpane-header" style="top: ${layout.topY + 4}px; left: 8px;">
+        <div class="subpane-header" style="top: ${layout.topY + 3}px; left: 6px;">
           <div class="subpane-title-badge">
             <span class="subpane-dot" style="background:${color}"></span>
             <span class="subpane-label">${this._escapeHtml(label)}${this._escapeHtml(valText)}</span>
           </div>
           <div class="subpane-tools">
-            ${s > 0 ? `<button class="btn-sub-tool" data-sub-action="move-up" data-ind-id="${this._escapeHtml(indId)}" title="Move Up">▲</button>` : ''}
-            ${s < this._lastSubpaneLayouts.length - 1 ? `<button class="btn-sub-tool" data-sub-action="move-down" data-ind-id="${this._escapeHtml(indId)}" title="Move Down">▼</button>` : ''}
-            <button class="btn-sub-tool" data-sub-action="maximize" data-ind-id="${this._escapeHtml(indId)}" title="${isMaximized ? 'Restore Pane' : 'Maximize Pane'}">${isMaximized ? '❐' : '⛶'}</button>
+            ${(!isMobile && s > 0) ? `<button class="btn-sub-tool" data-sub-action="move-up" data-ind-id="${this._escapeHtml(indId)}" title="Move Up">▲</button>` : ''}
+            ${(!isMobile && s < this._lastSubpaneLayouts.length - 1) ? `<button class="btn-sub-tool" data-sub-action="move-down" data-ind-id="${this._escapeHtml(indId)}" title="Move Down">▼</button>` : ''}
+            ${!isMobile ? `<button class="btn-sub-tool" data-sub-action="maximize" data-ind-id="${this._escapeHtml(indId)}" title="${isMaximized ? 'Restore Pane' : 'Maximize Pane'}">${isMaximized ? '❐' : '⛶'}</button>` : ''}
             ${isCustomScaled ? `<button class="btn-sub-tool sub-tool-active" data-sub-action="reset-scale" data-ind-id="${this._escapeHtml(indId)}" title="Reset Scale (Double-click to reset)">⟲</button>` : ''}
             <button class="btn-sub-tool" data-sub-action="settings" data-ind-id="${this._escapeHtml(indId)}" title="Settings">⚙</button>
-            <button class="btn-sub-tool" data-sub-action="toggle-visibility" data-ind-id="${this._escapeHtml(indId)}" title="${isHidden ? 'Show' : 'Hide'}">${isHidden ? '👁️‍🗨️' : '👁️'}</button>
+            ${!isMobile ? `<button class="btn-sub-tool" data-sub-action="toggle-visibility" data-ind-id="${this._escapeHtml(indId)}" title="${isHidden ? 'Show' : 'Hide'}">${isHidden ? '👁️‍🗨️' : '👁️'}</button>` : ''}
             <button class="btn-sub-tool danger" data-sub-action="remove" data-ind-id="${this._escapeHtml(indId)}" title="Close Pane">✕</button>
           </div>
         </div>
       `;
     }
-    this.subpaneHeadersContainer.innerHTML = html;
+    if (this._lastSubpaneHeadersHtml !== html) {
+      this.subpaneHeadersContainer.innerHTML = html;
+      this._lastSubpaneHeadersHtml = html;
+    }
   }
 
   _initFloatingDrawingToolbar() {

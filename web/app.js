@@ -1952,6 +1952,12 @@
 
   // --- Modern Web Interest-Triggered Educational Tooltips (WCAG 2.1 SC 1.4.13) ---
   function setupRichTooltips() {
+    // Only enable rich tooltips on devices with fine pointer (mouse/trackpad) and hover support
+    // On touch devices (smartphones/tablets), emulated hover creates sticky tooltips that block the UI
+    if (!window.matchMedia || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+      return;
+    }
+
     const tooltip = document.getElementById('ocs-rich-tooltip');
     const titleEl = document.getElementById('ocs-tooltip-title');
     const bodyEl = document.getElementById('ocs-tooltip-body');
@@ -2096,9 +2102,9 @@
         interval: cfg.interval,
         chartType: cfg.chartType,
         theme: (typeof ChartPane !== 'undefined' && ChartPane.THEMES) ? (ChartPane.THEMES[state.currentTheme] || ChartPane.THEMES.dark) : undefined,
-        showVolume: true,
-        showVpvr: true,
-        showOrderbookWalls: true,
+        showVolume: cfg.showVolume !== undefined ? !!cfg.showVolume : true,
+        showVpvr: !!cfg.showVpvr,
+        showOrderbookWalls: !!cfg.showOrderbookWalls,
         showTradeLines: true,
         indicators: cfg.indicators ? JSON.parse(JSON.stringify(cfg.indicators)) : []
       });
@@ -5122,9 +5128,9 @@
       }
 
       // One-time migration: ensure BTC 1W with Gaussian + MACD + Stoch RSI is set as default
-      const hasMigrated = localStorage.getItem('ocs.default_btc_1w_v2');
+      const hasMigrated = localStorage.getItem('ocs.default_btc_1w_v3');
       if (!hasMigrated) {
-        const defaultWs = list.find(w => w.name === 'Default Pro Workspace' || w.name === 'ნაგულისხმევი სამუშაო სივრცე');
+        const defaultWs = list.find(w => w.name === 'Default Pro Workspace' || w.name === 'ნაგულისხმევი სამუშაო სივრცე') || list[0];
         if (defaultWs && defaultWs.panes && defaultWs.panes[0]) {
           defaultWs.panes[0].symbol = 'BTCUSDT';
           defaultWs.panes[0].interval = '1W';
@@ -5141,7 +5147,8 @@
           state.pinnedTfs.push('1W');
           localStorage.setItem('ocs.pinned_tfs', JSON.stringify(state.pinnedTfs));
         }
-        localStorage.setItem('ocs.default_btc_1w_v2', '1');
+        localStorage.setItem('ocs.workspaces', JSON.stringify(list));
+        localStorage.setItem('ocs.default_btc_1w_v3', '1');
       }
 
       state.workspacesList = list;
@@ -5318,7 +5325,6 @@
       document.querySelectorAll('.mb-nav-item').forEach(item => {
         item.classList.toggle('active', item.dataset.nav === 'chart');
       });
-      setTimeout(() => state.panes.forEach(p => p && p.resize()), 280);
     }
 
     if (backdrop) {
@@ -5328,10 +5334,24 @@
     if (bottomNav) {
       bottomNav.querySelectorAll('.mb-nav-item').forEach(btn => {
         btn.addEventListener('click', () => {
+          if (navigator.vibrate) {
+            try { navigator.vibrate(6); } catch (_) {}
+          }
+
           const nav = btn.dataset.nav;
 
           if (nav === 'chart') {
             closeAllMobileSheets();
+            return;
+          }
+
+          if (nav === 'indicators') {
+            closeAllMobileSheets();
+            const indModal = document.getElementById('dialog-indicators');
+            if (indModal) {
+              if (typeof populateIndicatorsList === 'function') populateIndicatorsList();
+              indModal.showModal();
+            }
             return;
           }
 
@@ -5369,7 +5389,6 @@
             }
             if (backdrop) backdrop.classList.add('active');
           }
-          setTimeout(() => state.panes.forEach(p => p && p.resize()), 280);
         });
       });
     }
