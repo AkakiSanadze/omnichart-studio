@@ -1,0 +1,63 @@
+# OmniChart Studio — Phase E: Web Push Alerts Change Summary
+
+### 1. Python Dependencies — [requirements.txt](file:///home/akaki/Desktop/Tradingview%20Copy/requirements.txt)
+- Created [`requirements.txt`](file:///home/akaki/Desktop/Tradingview%20Copy/requirements.txt) containing `pywebpush==2.0.1` for Vercel Python serverless deployment.
+
+### 2. VAPID Public Key Endpoint — [api/push-vapid.py](file:///home/akaki/Desktop/Tradingview%20Copy/api/push-vapid.py)
+- **GET-only endpoint**: Uses Python stdlib only.
+- Returns `{"publicKey": os.environ["VAPID_PUBLIC_KEY"]}` with `Cache-Control: no-store`, `Access-Control-Allow-Origin: *`, and `Content-Type: application/json`.
+- Responds with HTTP 500 `{"error": "VAPID not configured"}` if the environment variable is not present.
+- Dual interface: Defines both `class handler(BaseHTTPRequestHandler)` and WSGI `app(environ, start_response)`.
+
+### 3. Push Send Endpoint — [api/push-send.py](file:///home/akaki/Desktop/Tradingview%20Copy/api/push-send.py)
+- **POST-only JSON endpoint**:
+  - Validates GitHub PAT against `GET https://api.github.com/user` with `Authorization: token <token>` and `User-Agent: OmniChart-Studio`. Responds with HTTP 401 `{"ok": false, "error": "არასწორი ტოკენი"}` if invalid.
+  - Loops over `subscriptions` and dispatches each via `pywebpush.webpush(...)` with `VAPID_PRIVATE_KEY` and `VAPID_CONTACT` claims.
+  - Handles per-endpoint delivery failures: HTTP 410 / 404 marks the subscription expired without aborting the loop.
+  - Returns `{"ok": true, "sent": N, "expired": ["<endpoint>", ...]}`.
+  - Graceful fallback: Responds with HTTP 500 `{"ok": false, "error": "pywebpush missing"}` if `pywebpush` is missing.
+  - Dual interface: Defines both `class handler` and WSGI `app`.
+
+### 4. Vercel Routing — [vercel.json](file:///home/akaki/Desktop/Tradingview%20Copy/vercel.json#L30-L37)
+- Added route configurations for `/api/push-vapid(.*)` and `/api/push-send(.*)` before the catch-all static routes.
+
+### 5. Service Worker Push Handlers & Cache Bump — [web/sw.js](file:///home/akaki/Desktop/Tradingview%20Copy/web/sw.js#L5)
+- Bumped [`CACHE_NAME`](file:///home/akaki/Desktop/Tradingview%20Copy/web/sw.js#L5) from `'omnichart-pwa-v22'` to `'omnichart-pwa-v23'`.
+- Added `push` event listener parsing payload and displaying notification tagged `omnichart-alert` with `/icons/icon-192.png`.
+- Added `notificationclick` listener closing the notification, navigating to target URL, and focusing/opening client window.
+
+### 6. Modal UI Integration — [web/index.html](file:///home/akaki/Desktop/Tradingview%20Copy/web/index.html#L1807-L1812)
+- Added Push notification section in [`#dialog-sync`](file:///home/akaki/Desktop/Tradingview%20Copy/web/index.html#L1807-L1812) containing:
+  - Header: `შეტყობინებები (Push)`
+  - Button `#btn-push-enable`: `შეტყობინებების ჩართვა`
+  - Status indicator: `#push-status`
+  - Muted note: `iOS: 16.4+ და დაინსტალირებული PWA აუცილებელია`
+
+### 7. Client Push Logic & Fan-Out — [web/app.js](file:///home/akaki/Desktop/Tradingview%20Copy/web/app.js)
+- Extended [`apiFetch`](file:///home/akaki/Desktop/Tradingview%20Copy/web/app.js#L1054-L1057) to pass `/api/push-*` through to the real backend.
+- Added base64 URL decoding helper [`urlB64ToUint8Array`](file:///home/akaki/Desktop/Tradingview%20Copy/web/app.js#L2815-L2826).
+- Implemented [`enablePushNotifications`](file:///home/akaki/Desktop/Tradingview%20Copy/web/app.js#L3127-L3256):
+  - Requests notification permission; sets status to `უარყოფილია` if not granted.
+  - Subscribes via `registration.pushManager.subscribe` with VAPID key.
+  - Stores PushSubscriptionJSON in `ocs.push_subs` deduped by endpoint.
+  - Merges into Gist (`ocs.push_subs_all`) via `/api/sync`; if token is not present, shows toast `ჯერ შეავსე სინქრონის ტოკენი`.
+  - Sets status to `ჩართულია ✅` and shows toast `შეტყობინებები ჩაირთო`.
+  - Shows status `ჩართულია ✅` on dialog open if a local subscription exists.
+  - Merges `ocs.push_subs` into `ocs.push_subs_all` before every push sync (including the 5-minute auto-sync).
+- Implemented [`firePushAlerts`](file:///home/akaki/Desktop/Tradingview%20Copy/web/app.js#L3274-L3386):
+  - Fire-and-forget async dispatcher (never throws or blocks alert flow).
+  - Fetches `ocs.push_subs_all` from Gist (cached in memory 60s), dedupes against local `ocs.push_subs`, and excludes the active device's own endpoints.
+  - POSTs to `/api/push-send` with token, subscriptions, title, and body.
+  - Automatically prunes `expired` endpoints from both `ocs.push_subs` and `ocs.push_subs_all` (persisted on next sync).
+- Hooked into [`checkAlerts`](file:///home/akaki/Desktop/Tradingview%20Copy/web/app.js#L7358-L7369) right where toasts and desktop notifications fire, dispatching push notifications with title `🔔 ${a.name || 'ალერტი'}` and body `<symbol> — <detail>`.
+
+---
+
+### Verification
+1. `node --check web/app.js web/sw.js`: **Passed (0 errors)**.
+2. `python3 -m py_compile api/push-vapid.py api/push-send.py`: **Passed (0 errors)**.
+3. `grep -rn "pywebpush"`: Only present in [api/push-send.py](file:///home/akaki/Desktop/Tradingview%20Copy/api/push-send.py), [requirements.txt](file:///home/akaki/Desktop/Tradingview%20Copy/requirements.txt), and spec docs.
+4. Routes: `/api/push-vapid(.*)` and `/api/push-send(.*)` present before catch-all in [vercel.json](file:///home/akaki/Desktop/Tradingview%20Copy/vercel.json#L30-L37).
+5. [web/sw.js](file:///home/akaki/Desktop/Tradingview%20Copy/web/sw.js#L5): `CACHE_NAME = 'omnichart-pwa-v23'` with both `push` and `notificationclick` handlers active.
+6. Phases A–D intact: `MTF_EMA`, `panel-portfolio`, `ღრუბლოვანი სინქრონი`, and `setupMobileTapReliability` verified.
+7. Test suites: `node tests/test_indicators_engine.js`, `python3 tests/test_new_features.py`, and `python3 tests/test_studio.py` all **Passed (100% OK)**.

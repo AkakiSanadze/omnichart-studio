@@ -1,0 +1,56 @@
+root agent idle; waiting for 1 background task(s) to finish
+I have launched the upstream fetch in the background to safely clear Cloudflare's rate limit window and will inspect the data as soon as it completes.
+I am waiting for the background fetch task to complete.
+The background task is currently waiting for the upstream rate-limit cooldown to expire; I will inspect the response as soon as the system notifies me of its completion.
+# Change Summary: OmniChart Studio — Phase C: Economic Calendar
+
+### 1. New Serverless Function — [api/calendar.py](file:///home/akaki/Desktop/Tradingview%20Copy/api/calendar.py)
+- Zero external dependencies (Python standard library only: `urllib.request`, `http.server`, `json`, `time`).
+- Proxies `https://nfs.faireconomy.media/ff_calendar_thisweek.json` server-side, with in-memory caching (`Cache-Control: public, max-age=600`, 10-minute TTL).
+- Returns CORS header `Access-Control-Allow-Origin: *` and content type `application/json; charset=utf-8`.
+- On upstream failure, returns HTTP 502 with JSON `{"error":"calendar upstream failed"}`.
+- Implements both `class handler(BaseHTTPRequestHandler)` and WSGI `app(environ, start_response)`.
+
+### 2. Routing Configuration — [vercel.json](file:///home/akaki/Desktop/Tradingview%20Copy/vercel.json)
+- Added route `{"src": "/api/calendar(.*)", "dest": "/api/calendar.py$1"}` immediately after `/api/yahoo(.*)` and before the static catch-all routes.
+- Confirmed `/api/yahoo` route remains first in relative order and untouched.
+
+### 3. Service Worker Cache Bump — [web/sw.js](file:///home/akaki/Desktop/Tradingview%20Copy/web/sw.js#L5)
+- Bumped `CACHE_NAME` from `'omnichart-pwa-v20'` to `'omnichart-pwa-v21'` without touching any other logic.
+
+### 4. HTML Structure — [web/index.html](file:///home/akaki/Desktop/Tradingview%20Copy/web/index.html#L334)
+- Inserted dock tab button `📅 კალენდარი` with `data-dock="calendar"` between `📊 Screener` and `📓 Journal`.
+- Added dock panel `.dock-panel` `id="panel-calendar"` containing:
+  - Header with title `ეკონომიკური კალენდარი` and refresh button `განახლება`.
+  - Calendar content container `id="calendar-content"`.
+
+### 5. Styles & Responsiveness — [web/styles.css](file:///home/akaki/Desktop/Tradingview%20Copy/web/styles.css)
+- Event rows styled with `.calendar-event-row` (mobile min-height 44px, text ellipsis for event titles).
+- Past events styled with `opacity: 0.5` (`.calendar-event-past`).
+- Imminent events (starting within the next 60 minutes) styled with amber left border (`border-left: 3px solid #f59e0b`) and `მალე` badge.
+- Impact badges with colored dots:
+  - High: red dot + `მაღალი`
+  - Medium: orange dot + `საშუალო`
+  - Low: gray dot + `დაბალი`
+  - Holiday: gray dot + `უქმე`
+- Day headers styled with `.calendar-day-header` and highlighted for today's group (`.calendar-today`).
+- Empty/error state container `.calendar-empty-state`.
+
+### 6. Client Logic — [web/app.js](file:///home/akaki/Desktop/Tradingview%20Copy/web/app.js)
+- Allowed `/api/calendar` to pass through `apiFetch` directly to the serverless function.
+- Wired tab switching in `setupBottomDock` to invoke `loadAndRenderCalendar()` when `data-dock="calendar"` is clicked.
+- Implemented `loadAndRenderCalendar()`:
+  - Fetches `/api/calendar` via `apiFetch`.
+  - Filters events strictly to the current week.
+  - Groups events by local day.
+  - Sorts days in ascending order, and events within each day ascending by time.
+  - Formats day headers as `დღე, DD თვე` using `['კვი','ორშ','სამ','ოთხ','ხუთ','პარ','შაბ']` and `['იან','თებ','მარ','აპრ','მაი','ივნ','ივლ','აგვ','სექ','ოქტ','ნოე','დეკ']`, with today's group labeled `დღეს`.
+  - Renders local device time (`HH:MM`), country badge, title with truncation, impact badge, and forecast/previous text (`პროგნოზი: X | წინა: Y` when present).
+  - Flags events starting within 60 minutes with suffix `მალე` and amber border.
+  - Renders empty/error state `კალენდარი დროებით მიუწვდომელია`.
+  - Configured manual refresh via the `განახლება` button and auto-refresh every 10 minutes while the calendar panel is active.
+
+### 7. Verification Results
+- `python3 -m py_compile api/calendar.py` passed with 0 errors.
+- `node --check web/app.js` passed with 0 errors.
+- Prior features verified intact (`MTF_EMA`, `panel-portfolio`, `ოპტიმიზაციის გაშვება`, `setupMobileTapReliability`, `portalDropdownMenusToBody`).

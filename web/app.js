@@ -1051,8 +1051,8 @@
     if (!STATIC_MODE) {
       return _nativeFetch(url, options);
     }
-    // Yahoo, Status, Calendar & Sync serverless proxies must always hit the real backend, even in static mode
-    if (typeof url === 'string' && (url.startsWith('/api/yahoo') || url.startsWith('/api/status') || url.startsWith('/api/calendar') || url.startsWith('/api/sync'))) {
+    // Yahoo, Status, Calendar, Sync & Push serverless proxies must always hit the real backend, even in static mode
+    if (typeof url === 'string' && (url.startsWith('/api/yahoo') || url.startsWith('/api/status') || url.startsWith('/api/calendar') || url.startsWith('/api/sync') || url.startsWith('/api/push-'))) {
       return _nativeFetch(url, options);
     }
 
@@ -2811,6 +2811,20 @@
     });
   }
 
+  // --- VAPID Helper (Phase E) ---
+  function urlB64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding)
+      .replace(/-/g, '+')
+      .replace(/_/g, '/');
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) {
+      outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+  }
+
   // --- Cloud Sync via GitHub Gist (Phase D) ---
   function setupCloudSync() {
     const dialog = document.getElementById('dialog-sync');
@@ -2820,6 +2834,8 @@
     const btnPush = document.getElementById('btn-sync-push');
     const btnPull = document.getElementById('btn-sync-pull');
     const btnOpenSync = document.getElementById('btn-open-sync');
+    const btnPushEnable = document.getElementById('btn-push-enable');
+    const pushStatusEl = document.getElementById('push-status');
 
     function formatTime(date = new Date()) {
       const hh = String(date.getHours()).padStart(2, '0');
@@ -2841,6 +2857,19 @@
           statusEl.style.color = 'var(--text-muted, #94a3b8)';
         } else {
           statusEl.textContent = '';
+        }
+      }
+      if (pushStatusEl) {
+        let hasLocalSub = false;
+        try {
+          const subs = JSON.parse(localStorage.getItem('ocs.push_subs') || '[]');
+          hasLocalSub = Array.isArray(subs) && subs.length > 0;
+        } catch (e) {}
+        if (hasLocalSub) {
+          pushStatusEl.textContent = 'ჩართულია ✅';
+          pushStatusEl.style.color = '#10b981';
+        } else {
+          pushStatusEl.textContent = '';
         }
       }
     }
@@ -2901,6 +2930,23 @@
         return false;
       }
       localStorage.setItem('ocs.sync_token', token);
+
+      // Merge local push_subs into ocs.push_subs_all before push
+      try {
+        const local = JSON.parse(localStorage.getItem('ocs.push_subs') || '[]');
+        if (Array.isArray(local) && local.length > 0) {
+          let all = [];
+          try {
+            all = JSON.parse(localStorage.getItem('ocs.push_subs_all') || '[]');
+          } catch (e) { all = []; }
+          const map = new Map();
+          if (Array.isArray(all)) {
+            all.forEach(s => s && s.endpoint && map.set(s.endpoint, s));
+          }
+          local.forEach(s => s && s.endpoint && map.set(s.endpoint, s));
+          localStorage.setItem('ocs.push_subs_all', JSON.stringify(Array.from(map.values())));
+        }
+      } catch (e) {}
 
       const payload = getPayload();
       let gistId = (localStorage.getItem('ocs.sync_gist_id') || '').trim();
@@ -3077,6 +3123,138 @@
       });
     }
 
+    // --- Web Push Alerts Registration (Phase E) ---
+    async function enablePushNotifications() {
+      if (pushStatusEl) pushStatusEl.textContent = '';
+
+      if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+        if (pushStatusEl) {
+          pushStatusEl.textContent = 'Push მხარდაჭერილი არ არის';
+          pushStatusEl.style.color = '#ef4444';
+        }
+        showToast('Push მხარდაჭერილი არ არის ამ ბრაუზერში', 'warn');
+        return;
+      }
+
+      let perm = Notification.permission;
+      if (perm !== 'granted') {
+        try {
+          perm = await Notification.requestPermission();
+        } catch (e) {
+          perm = 'denied';
+        }
+      }
+
+      if (perm !== 'granted') {
+        if (pushStatusEl) {
+          pushStatusEl.textContent = 'უარყოფილია';
+          pushStatusEl.style.color = '#ef4444';
+        }
+        return;
+      }
+
+      if (btnPushEnable) btnPushEnable.disabled = true;
+
+      try {
+        const vapidResp = await apiFetch('/api/push-vapid');
+        if (!vapidResp.ok) throw new Error('VAPID not configured');
+        const vapidData = await vapidResp.json();
+        if (!vapidData || !vapidData.publicKey) throw new Error('VAPID not configured');
+
+        const reg = await navigator.serviceWorker.ready;
+        const applicationServerKey = urlB64ToUint8Array(vapidData.publicKey);
+        let sub = null;
+        try {
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: applicationServerKey
+          });
+        } catch (subErr) {
+          sub = await reg.pushManager.getSubscription();
+          if (!sub) throw subErr;
+        }
+        const subJson = sub.toJSON();
+
+        // Store JSON in ocs.push_subs (array, dedupe by endpoint)
+        let localSubs = [];
+        try {
+          localSubs = JSON.parse(localStorage.getItem('ocs.push_subs') || '[]');
+        } catch (e) { localSubs = []; }
+        if (!Array.isArray(localSubs)) localSubs = [];
+        localSubs = localSubs.filter(s => s && s.endpoint !== subJson.endpoint);
+        localSubs.push(subJson);
+        localStorage.setItem('ocs.push_subs', JSON.stringify(localSubs));
+
+        // Token check
+        const token = (tokenInput?.value || localStorage.getItem('ocs.sync_token') || '').trim();
+        if (!token) {
+          showToast('ჯერ შეავსე სინქრონის ტოკენი', 'warn');
+          if (pushStatusEl) {
+            pushStatusEl.textContent = 'ჩართულია ✅';
+            pushStatusEl.style.color = '#10b981';
+          }
+          return;
+        }
+
+        // Merge into the gist: pull via EXISTING /api/sync flow, union of gist key ocs.push_subs_all and local ocs.push_subs, push back
+        let gistId = (localStorage.getItem('ocs.sync_gist_id') || '').trim();
+        let gistSubsAll = [];
+        if (gistId) {
+          try {
+            const pullResp = await apiFetch('/api/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json; charset=utf-8' },
+              body: JSON.stringify({ action: 'pull', token, gistId })
+            });
+            if (pullResp.ok) {
+              const pullData = await pullResp.json();
+              if (pullData && pullData.payload) {
+                let rawAll = pullData.payload['ocs.push_subs_all'];
+                if (typeof rawAll === 'string') {
+                  try { rawAll = JSON.parse(rawAll); } catch (e) {}
+                }
+                if (Array.isArray(rawAll)) gistSubsAll = rawAll;
+              }
+            }
+          } catch (pullErr) {
+            console.warn('Gist pull during push enable error:', pullErr);
+          }
+        }
+
+        // Union of gist key ocs.push_subs_all and local ocs.push_subs
+        const mergedMap = new Map();
+        gistSubsAll.forEach(s => s && s.endpoint && mergedMap.set(s.endpoint, s));
+        localSubs.forEach(s => s && s.endpoint && mergedMap.set(s.endpoint, s));
+        const mergedSubs = Array.from(mergedMap.values());
+        localStorage.setItem('ocs.push_subs_all', JSON.stringify(mergedSubs));
+
+        // Push back
+        await pushSync(true);
+
+        if (pushStatusEl) {
+          pushStatusEl.textContent = 'ჩართულია ✅';
+          pushStatusEl.style.color = '#10b981';
+        }
+        showToast('შეტყობინებები ჩაირთო', 'success');
+      } catch (err) {
+        console.error('enablePushNotifications error:', err);
+        if (pushStatusEl) {
+          pushStatusEl.textContent = `შეცდომა: ${err.message || err}`;
+          pushStatusEl.style.color = '#ef4444';
+        }
+        showToast(`შეტყობინებების ჩართვა ვერ მოხდა: ${err.message || err}`, 'error');
+      } finally {
+        if (btnPushEnable) btnPushEnable.disabled = false;
+      }
+    }
+
+    if (btnPushEnable) {
+      btnPushEnable.addEventListener('click', enablePushNotifications);
+    }
+
+    // Initial check of dialog fields
+    updateDialogFields();
+
     // Auto-sync: every 5 minutes push silently if sync_auto is enabled and token + gistId exist
     setInterval(async () => {
       const isAuto = localStorage.getItem('ocs.sync_auto') === 'true';
@@ -3091,6 +3269,117 @@
       }
     }, 5 * 60 * 1000);
   }
+
+  // --- Web Push Alerts Engine (Phase E) ---
+  let _pushGistSubsCache = null;
+  let _pushGistSubsCacheTime = 0;
+
+  async function firePushAlerts(title, body) {
+    try {
+      const token = (localStorage.getItem('ocs.sync_token') || '').trim();
+      const gistId = (localStorage.getItem('ocs.sync_gist_id') || '').trim();
+
+      // Read device's own subscriptions from ocs.push_subs
+      let localSubs = [];
+      try {
+        localSubs = JSON.parse(localStorage.getItem('ocs.push_subs') || '[]');
+      } catch (e) { localSubs = []; }
+      if (!Array.isArray(localSubs)) localSubs = [];
+
+      const ownEndpoints = new Set(localSubs.map(s => s && s.endpoint).filter(Boolean));
+
+      // Fetch gist ocs.push_subs_all (cached in-memory 60s)
+      const now = Date.now();
+      let gistSubsAll = _pushGistSubsCache;
+      if (!gistSubsAll || (now - _pushGistSubsCacheTime) > 60000) {
+        if (token && gistId) {
+          try {
+            const pullResp = await apiFetch('/api/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json; charset=utf-8' },
+              body: JSON.stringify({ action: 'pull', token, gistId })
+            });
+            if (pullResp.ok) {
+              const pullData = await pullResp.json();
+              if (pullData && pullData.payload) {
+                let rawAll = pullData.payload['ocs.push_subs_all'];
+                if (typeof rawAll === 'string') {
+                  try { rawAll = JSON.parse(rawAll); } catch (e) {}
+                }
+                if (Array.isArray(rawAll)) {
+                  gistSubsAll = rawAll;
+                  _pushGistSubsCache = rawAll;
+                  _pushGistSubsCacheTime = now;
+                }
+              }
+            }
+          } catch (pullErr) {
+            console.warn('firePushAlerts: Gist pull cache refresh failed:', pullErr);
+          }
+        }
+      }
+
+      // If gistSubsAll is still null, fallback to local ocs.push_subs_all
+      if (!gistSubsAll) {
+        try {
+          const storedAll = JSON.parse(localStorage.getItem('ocs.push_subs_all') || '[]');
+          if (Array.isArray(storedAll)) gistSubsAll = storedAll;
+        } catch (e) {}
+      }
+      if (!Array.isArray(gistSubsAll)) gistSubsAll = [];
+
+      // Build recipient list: local ocs.push_subs + gist ocs.push_subs_all,
+      // dedupe by endpoint, EXCLUDE the device's own endpoint (match by comparing endpoint strings with ocs.push_subs)
+      const recipientMap = new Map();
+      [...localSubs, ...gistSubsAll].forEach(sub => {
+        if (sub && sub.endpoint && !ownEndpoints.has(sub.endpoint)) {
+          recipientMap.set(sub.endpoint, sub);
+        }
+      });
+
+      const subscriptions = Array.from(recipientMap.values());
+      if (subscriptions.length === 0 || !token) {
+        return;
+      }
+
+      const sendResp = await apiFetch('/api/push-send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          token,
+          subscriptions,
+          title: title || 'OmniChart Studio',
+          body: body || '',
+          url: '/'
+        })
+      });
+
+      if (sendResp.ok) {
+        let sendData = null;
+        try {
+          sendData = await sendResp.json();
+        } catch (e) {}
+
+        if (sendData && Array.isArray(sendData.expired) && sendData.expired.length > 0) {
+          const expiredSet = new Set(sendData.expired);
+
+          // Prune expired endpoints from local ocs.push_subs
+          localSubs = localSubs.filter(s => s && !expiredSet.has(s.endpoint));
+          localStorage.setItem('ocs.push_subs', JSON.stringify(localSubs));
+
+          // Prune from ocs.push_subs_all (in localStorage & memory cache)
+          const updatedAll = gistSubsAll.filter(s => s && !expiredSet.has(s.endpoint));
+          _pushGistSubsCache = updatedAll;
+          localStorage.setItem('ocs.push_subs_all', JSON.stringify(updatedAll));
+        }
+      }
+    } catch (err) {
+      // Fire-and-forget, never throws into the alert engine
+      console.warn('firePushAlerts failed (fire-and-forget):', err);
+    }
+  }
+
+  window.firePushAlerts = firePushAlerts;
 
   function setLayout(layout) {
     state.layout = layout;
@@ -7064,6 +7353,18 @@
         // Pro Features Alert History Logger
         if (window.OmniProFeatures && typeof window.OmniProFeatures.logTriggeredAlert === 'function') {
           window.OmniProFeatures.logTriggeredAlert(a, alertMsg);
+        }
+
+        // Web Push fan-out (Phase E)
+        try {
+          const pushTitle = `🔔 ${a.name || 'ალერტი'}`;
+          const pushDetail = a.message || triggerDesc || alertMsg;
+          const pushBody = pushDetail.startsWith(a.symbol)
+            ? pushDetail.replace(new RegExp(`^${a.symbol}\\s*(?:—\\s*)?`), `${a.symbol} — `)
+            : `${a.symbol} — ${pushDetail}`;
+          firePushAlerts(pushTitle, pushBody);
+        } catch (e) {
+          console.warn('firePushAlerts trigger error:', e);
         }
 
         try {

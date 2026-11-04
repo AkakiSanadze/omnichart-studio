@@ -2,7 +2,7 @@
  * OmniChart Studio - Service Worker for PWA (Offline & Fast App Shell Loading)
  */
 
-const CACHE_NAME = 'omnichart-pwa-v22';
+const CACHE_NAME = 'omnichart-pwa-v23';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -106,3 +106,21 @@ self.addEventListener('fetch', (event) => {
   // Default network pass-through
   event.respondWith(fetch(req).catch(() => caches.match(req)));
 });
+
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data.json(); } catch (e) { data = { title: 'OmniChart Studio', body: event.data ? event.data.text() : '' }; }
+  event.waitUntil(self.registration.showNotification(data.title || 'OmniChart Studio', {
+    body: data.body || '', icon: '/icons/icon-192.png', badge: '/icons/icon-192.png', tag: 'omnichart-alert', renotify: true, data: { url: data.url || '/' }
+  }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || '/';
+  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+    for (const c of cs) { if ('focus' in c) { c.navigate(url); return c.focus(); } }
+    return self.clients.openWindow(url);
+  }));
+});
+

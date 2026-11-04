@@ -1,0 +1,26 @@
+The requested fixes have been implemented and verified.
+
+### Summary of Changes
+
+1. **[web/sw.js](file:///home/akaki/Desktop/Tradingview Copy/web/sw.js)**
+   - Bumped [`CACHE_NAME`](file:///home/akaki/Desktop/Tradingview Copy/web/sw.js#L5) from `'omnichart-pwa-v17'` to `'omnichart-pwa-v18'`.
+   - Converted the static assets branch (`.css`, `.js`, `.json`, `.png`, `.svg`, `/icons/`) from stale-while-revalidate (cache-first) to **network-first with cache fallback** (`fetch(req)` with `cache.put` clone on success, `caches.match(req)` on network error).
+   - Preserved navigation (network-first), `/api/` (network-first), `skipWaiting()`, and `clients.claim()`.
+
+2. **[web/app.js](file:///home/akaki/Desktop/Tradingview Copy/web/app.js)**
+   - Added [`setupMobileDropdownTaps()`](file:///home/akaki/Desktop/Tradingview Copy/web/app.js#L3140-L3183) immediately after [`portalDropdownMenusToBody()`](file:///home/akaki/Desktop/Tradingview Copy/web/app.js#L3118-L3138).
+   - Listens to `touchstart`/`touchend` on the dropdown buttons (`btn-tf-dropdown`, `btn-chart-type`, `btn-workspaces`, `btn-theme-switcher`). For clean taps (`dist < 12px`, `dt < 500ms`), if the browser suppressed the synthetic click and the dropdown is still hidden, it triggers `btn.click()` after 120ms.
+   - Listens to scroll events on `.header-controls` to dismiss dropdowns via existing [`closeAllDropdowns()`](file:///home/akaki/Desktop/Tradingview Copy/web/app.js#L3112-L3116) if horizontal scrolling exceeds 4px.
+   - Called `setupMobileDropdownTaps()` inside [`setupTopToolbar()`](file:///home/akaki/Desktop/Tradingview Copy/web/app.js#L3197-L3200) right after `portalDropdownMenusToBody()`.
+
+3. **[web/styles.css](file:///home/akaki/Desktop/Tradingview Copy/web/styles.css)**
+   - Added `touch-action: manipulation;` to [`.btn`](file:///home/akaki/Desktop/Tradingview Copy/web/styles.css#L371-L387) and [`.header-controls`](file:///home/akaki/Desktop/Tradingview Copy/web/styles.css#L325-L338) to eliminate the 300ms double-tap delay and improve gesture response.
+   - Preserved `-webkit-overflow-scrolling: touch;` inside the mobile [`.header-controls`](file:///home/akaki/Desktop/Tradingview Copy/web/styles.css#L2343-L2348) media query block.
+
+4. **[web/index.html](file:///home/akaki/Desktop/Tradingview Copy/web/index.html)**
+   - Left untouched as no structural changes were needed.
+
+### Verification
+- `node --check web/sw.js`: **PASSED**
+- `node --check web/app.js`: **PASSED**
+- Verified existence and integrity of all modified files.

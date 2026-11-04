@@ -28,6 +28,14 @@
       "dest": "/api/sync.py$1"
     },
     {
+      "src": "/api/push-vapid(.*)",
+      "dest": "/api/push-vapid.py$1"
+    },
+    {
+      "src": "/api/push-send(.*)",
+      "dest": "/api/push-send.py$1"
+    },
+    {
       "src": "/",
       "dest": "/web/index.html"
     },

@@ -1,0 +1,65 @@
+### Build Summary: OmniChart Studio — Phase B
+
+All requested features, mobile adaptations, and verification criteria have been implemented and verified.
+
+---
+
+### Key Changes by Feature
+
+#### 1. Strategy Tester Parameter Sweep (Optimization)
+- **UI additions in `#panel-strategy-tester`**:
+  - Added an active strategy settings bar in `backtest-controls-bar` displaying the active strategy's numeric inputs (e.g., Fast EMA, Slow EMA for EMA Cross; RSI Period, Oversold, Overbought for RSI; Period, Factor for SuperTrend).
+  - Added the `ოპტიმიზაცია` section ([`index.html`](file:///home/akaki/Desktop/Tradingview Copy/web/index.html#L571-L614)): parameter selector dropdown, range start, end, and step numeric inputs.
+  - Button with label `ოპტიმიზაციის გაშვება` and cancel button `გაუქმება`.
+  - Progress indicator displaying `ოპტიმიზაცია: X / Y`.
+- **Logic in `setupStrategyTester` ([`app.js`](file:///home/akaki/Desktop/Tradingview Copy/web/app.js#L6913-L7466))**:
+  - Reuses the identical `IndicatorsEngine.runStrategyBacktest` execution engine used by the single backtest without duplicating trading logic.
+  - Automatically bounds combinations to 500 runs max; shows toast `მეტისმეტად ბევრი კომბინაციაა — შეამცირე დიაპაზონი` if exceeded.
+  - Runs asynchronously in chunks (20 combinations per tick via `setTimeout`) to prevent UI freezes.
+  - Supports live cancellation with the `გაუქმება` button.
+  - Renders a sorted results table (descending by profit %) with headers `პარამეტრები`, `მომგებლიანობა %`, `Win-rate %`, `მაქს. დრაუდაუნი %`, and `ტრეიდები`.
+  - Top row highlighted with `.top-row-highlight`.
+  - Clicking any row updates the strategy settings inputs and immediately runs the backtest so the trades and equity curve appear on the chart.
+
+#### 2. Chart Snapshot Share
+- **Native Share Sheet integration on `#btn-screenshot` ([`app.js`](file:///home/akaki/Desktop/Tradingview Copy/web/app.js#L3494-L3548))**:
+  - Converts canvas PNG to a `File` object synchronously from the user gesture.
+  - Checks `navigator.canShare && navigator.canShare({ files: [file] })`.
+  - Invokes `navigator.share({ files: [file], text: 'OmniChart Studio — <SYMBOL> <INTERVAL>' })` with filename `omnichart-<SYMBOL>-<INTERVAL>.png`.
+  - Gracefully falls back to direct download if unsupported or rejected.
+
+#### 3. CSV Export of Indicator Values
+- **Indicators Modal Footer ([`index.html`](file:///home/akaki/Desktop/Tradingview Copy/web/index.html#L1611))**:
+  - Added button `ექსპორტი (CSV)` next to the Done button.
+- **Export Logic ([`app.js`](file:///home/akaki/Desktop/Tradingview Copy/web/app.js#L4457-L4668))**:
+  - Extracts active pane candle data plus every visible (enabled and non-hidden) indicator's computed series.
+  - Uses legend formatting for header names (e.g., `MTF EMA(50, 1W)`, `EMA(20)`, `RSI(14)`, etc.).
+  - Header: `time,open,high,low,close,volume,<indicator label 1>,...` with ISO timestamp per bar.
+  - Generates download `omnichart-<SYMBOL>-<INTERVAL>-indicators.csv` via Blob and triggers toast `CSV ჩამოიტვირთა`.
+
+#### 4. Multi-Chart Layouts on Mobile
+- **Header controls ([`styles.css`](file:///home/akaki/Desktop/Tradingview Copy/web/styles.css#L2743-L2760))**:
+  - Unhid `.layout-group` in `@media (max-width: 600px)` with `display: flex !important; flex-shrink: 0 !important;` so it scrolls horizontally within `.header-controls`.
+- **Grid Layout adaptation ([`styles.css`](file:///home/akaki/Desktop/Tradingview Copy/web/styles.css#L2762-L2811))**:
+  - Updated mobile layout grid templates for `1x1`, `1x2`, `2x1`, and `2x2` using `minmax(0, 1fr)` columns and rows so panes stack cleanly without overflowing viewport width.
+  - Container and slots have `min-width: 0; min-height: 0; overflow: hidden;`, keeping the bottom dock and bottom nav completely visible and operable.
+- **Active Pane Tap Selection ([`chart_engine.js`](file:///home/akaki/Desktop/Tradingview Copy/web/chart_engine.js#L3999-L4008), [`app.js`](file:///home/akaki/Desktop/Tradingview Copy/web/app.js#L2488-L2498))**:
+  - Legend click and slot pointer events invoke `pane.onActivate` and `setActiveSlot(i)`.
+
+#### 5. Cache Bump & Preserved Rules
+- Bumped `CACHE_NAME` in [`sw.js`](file:///home/akaki/Desktop/Tradingview Copy/web/sw.js#L5) from `'omnichart-pwa-v19'` to `'omnichart-pwa-v20'`.
+- Preserved `setupMobileTapReliability`, `portalDropdownMenusToBody`, drawing drawer CSS, `.order-row` CSS, MTF indicators, and Portfolio tab untouched.
+
+---
+
+### Verification Results
+
+- `node --check` passed with 0 errors across `sw.js`, `chart_engine.js`, `app.js`, `indicators_engine.js`, and `pro_features.js`.
+- Grep checks confirmed the required strings:
+  - `ოპტიმიზაციის გაშვება`
+  - `ექსპორტი (CSV)`
+  - `navigator.canShare`
+  - `მეტისმეტად ბევრი კომბინაციაა — შეამცირე დიაპაზონი`
+  - `CSV ჩამოიტვირთა`
+- `git diff` confirms `CACHE_NAME = 'omnichart-pwa-v20'` is the only change in `sw.js`.
+- Unit test suites (`tests/test_indicators_engine.js`, `tests/test_new_features.py`, `tests/test_studio.py`) all passed with 100% success.
