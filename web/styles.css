@@ -3936,4 +3936,18 @@ html, body {
   }
 }
 
+/* Cloud Sync Dialog (Phase D) */
+#dialog-sync .modal-box {
+  width: 360px;
+  max-width: 90vw;
+}
+
+#sync-status {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  min-height: 1.2em;
+  word-break: break-word;
+}
+
+
 

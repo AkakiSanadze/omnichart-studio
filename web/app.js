@@ -1051,8 +1051,8 @@
     if (!STATIC_MODE) {
       return _nativeFetch(url, options);
     }
-    // Yahoo, Status & Calendar serverless proxies must always hit the real backend, even in static mode
-    if (typeof url === 'string' && (url.startsWith('/api/yahoo') || url.startsWith('/api/status') || url.startsWith('/api/calendar'))) {
+    // Yahoo, Status, Calendar & Sync serverless proxies must always hit the real backend, even in static mode
+    if (typeof url === 'string' && (url.startsWith('/api/yahoo') || url.startsWith('/api/status') || url.startsWith('/api/calendar') || url.startsWith('/api/sync'))) {
       return _nativeFetch(url, options);
     }
 
@@ -2293,6 +2293,7 @@
     setupKeyboardShortcuts();
     setupTypeOnChart();
     setupMobileSwipeToDismiss();
+    setupCloudSync();
     ensureBinanceTickersLoaded();
 
     // Load initial data from local SQLite backend or localStorage in Static mode
@@ -2808,6 +2809,287 @@
 
       listEl.appendChild(item);
     });
+  }
+
+  // --- Cloud Sync via GitHub Gist (Phase D) ---
+  function setupCloudSync() {
+    const dialog = document.getElementById('dialog-sync');
+    const tokenInput = document.getElementById('sync-token-input');
+    const autoCheckbox = document.getElementById('sync-auto');
+    const statusEl = document.getElementById('sync-status');
+    const btnPush = document.getElementById('btn-sync-push');
+    const btnPull = document.getElementById('btn-sync-pull');
+    const btnOpenSync = document.getElementById('btn-open-sync');
+
+    function formatTime(date = new Date()) {
+      const hh = String(date.getHours()).padStart(2, '0');
+      const mm = String(date.getMinutes()).padStart(2, '0');
+      return `${hh}:${mm}`;
+    }
+
+    function updateDialogFields() {
+      if (tokenInput) {
+        tokenInput.value = localStorage.getItem('ocs.sync_token') || '';
+      }
+      if (autoCheckbox) {
+        autoCheckbox.checked = localStorage.getItem('ocs.sync_auto') === 'true';
+      }
+      if (statusEl) {
+        const last = localStorage.getItem('ocs.sync_last');
+        if (last) {
+          statusEl.textContent = last.startsWith('ბოლო სინქრონი:') ? last : `ბოლო სინქრონი: ${last}`;
+          statusEl.style.color = 'var(--text-muted, #94a3b8)';
+        } else {
+          statusEl.textContent = '';
+        }
+      }
+    }
+
+    if (tokenInput) {
+      tokenInput.addEventListener('input', () => {
+        localStorage.setItem('ocs.sync_token', tokenInput.value.trim());
+      });
+    }
+
+    if (autoCheckbox) {
+      autoCheckbox.addEventListener('change', () => {
+        localStorage.setItem('ocs.sync_auto', autoCheckbox.checked ? 'true' : 'false');
+      });
+    }
+
+    if (btnOpenSync) {
+      btnOpenSync.addEventListener('click', (e) => {
+        e.stopPropagation();
+        document.getElementById('menu-workspaces')?.classList.add('hidden');
+        updateDialogFields();
+        if (dialog) {
+          if (typeof dialog.showModal === 'function') {
+            dialog.showModal();
+          } else {
+            dialog.setAttribute('open', '');
+          }
+        }
+      });
+    }
+
+    function getPayload() {
+      const payload = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key) continue;
+        if (key === 'ocs.sync_token') continue;
+        if (key.startsWith('ocs.') || key === 'omnichart_theme') {
+          payload[key] = localStorage.getItem(key);
+        }
+      }
+      const theme = localStorage.getItem('omnichart_theme');
+      if (theme !== null && payload['omnichart_theme'] === undefined) {
+        payload['omnichart_theme'] = theme;
+      }
+      return payload;
+    }
+
+    async function pushSync(silent = false) {
+      const token = (tokenInput?.value || localStorage.getItem('ocs.sync_token') || '').trim();
+      if (!token) {
+        const err = 'არასწორი ტოკენი';
+        if (statusEl) {
+          statusEl.textContent = `სინქრონი ვერ მოხდა: ${err}`;
+          statusEl.style.color = '#ef4444';
+        }
+        if (!silent) showToast(`სინქრონი ვერ მოხდა: ${err}`, 'error');
+        return false;
+      }
+      localStorage.setItem('ocs.sync_token', token);
+
+      const payload = getPayload();
+      let gistId = (localStorage.getItem('ocs.sync_gist_id') || '').trim();
+
+      let resp = await apiFetch('/api/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          action: 'push',
+          token,
+          gistId,
+          payload
+        })
+      });
+
+      // If the gist 404s on push with stored gistId, clear ocs.sync_gist_id and create a new gist
+      if (resp.status === 404 && gistId) {
+        localStorage.removeItem('ocs.sync_gist_id');
+        gistId = '';
+        resp = await apiFetch('/api/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({
+            action: 'push',
+            token,
+            gistId: '',
+            payload
+          })
+        });
+      }
+
+      let data = null;
+      try {
+        data = await resp.json();
+      } catch (e) {
+        throw new Error(`Server returned status ${resp.status}`);
+      }
+
+      if (!resp.ok || !data || !data.ok) {
+        const errMsg = (data && data.error) ? data.error : `HTTP ${resp.status}`;
+        throw new Error(errMsg);
+      }
+
+      if (data.gistId) {
+        localStorage.setItem('ocs.sync_gist_id', data.gistId);
+      }
+
+      const timeStr = formatTime();
+      localStorage.setItem('ocs.sync_last', timeStr);
+      if (statusEl) {
+        statusEl.textContent = `ბოლო სინქრონი: ${timeStr}`;
+        statusEl.style.color = 'var(--text-muted, #94a3b8)';
+      }
+      if (!silent) {
+        showToast('სინქრონირებულია', 'success');
+      }
+      return true;
+    }
+
+    async function pullSync() {
+      const token = (tokenInput?.value || localStorage.getItem('ocs.sync_token') || '').trim();
+      if (!token) {
+        const err = 'არასწორი ტოკენი';
+        if (statusEl) {
+          statusEl.textContent = `სინქრონი ვერ მოხდა: ${err}`;
+          statusEl.style.color = '#ef4444';
+        }
+        showToast(`სინქრონი ვერ მოხდა: ${err}`, 'error');
+        return;
+      }
+      localStorage.setItem('ocs.sync_token', token);
+
+      let gistId = (localStorage.getItem('ocs.sync_gist_id') || '').trim();
+      if (!gistId) {
+        const entered = prompt('შეიყვანეთ GitHub Gist ID:');
+        if (entered && entered.trim()) {
+          gistId = entered.trim();
+          localStorage.setItem('ocs.sync_gist_id', gistId);
+        } else {
+          const err = 'Gist ID არ არის მითითებული';
+          if (statusEl) {
+            statusEl.textContent = `სინქრონი ვერ მოხდა: ${err}`;
+            statusEl.style.color = '#ef4444';
+          }
+          showToast(`სინქრონი ვერ მოხდა: ${err}`, 'error');
+          return;
+        }
+      }
+
+      const resp = await apiFetch('/api/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          action: 'pull',
+          token,
+          gistId
+        })
+      });
+
+      let data = null;
+      try {
+        data = await resp.json();
+      } catch (e) {
+        throw new Error(`Server returned status ${resp.status}`);
+      }
+
+      if (!resp.ok || !data || !data.ok) {
+        const errMsg = (data && data.error) ? data.error : `HTTP ${resp.status}`;
+        throw new Error(errMsg);
+      }
+
+      if (data.payload && typeof data.payload === 'object') {
+        for (const [key, val] of Object.entries(data.payload)) {
+          if (key === 'ocs.sync_token') continue;
+          const strVal = typeof val === 'string' ? val : JSON.stringify(val);
+          localStorage.setItem(key, strVal);
+        }
+      }
+
+      const timeStr = formatTime();
+      localStorage.setItem('ocs.sync_last', timeStr);
+      if (statusEl) {
+        statusEl.textContent = `ბოლო სინქრონი: ${timeStr}`;
+        statusEl.style.color = 'var(--text-muted, #94a3b8)';
+      }
+      showToast('სინქრონირებულია', 'success');
+
+      setTimeout(() => {
+        location.reload();
+      }, 400);
+    }
+
+    if (btnPush) {
+      btnPush.addEventListener('click', async () => {
+        btnPush.disabled = true;
+        if (btnPull) btnPull.disabled = true;
+        btnPush.textContent = 'ატვირთვა ღრუბელში…';
+        try {
+          await pushSync(false);
+        } catch (err) {
+          const msg = err.message || 'შეცდომა';
+          if (statusEl) {
+            statusEl.textContent = `სინქრონი ვერ მოხდა: ${msg}`;
+            statusEl.style.color = '#ef4444';
+          }
+          showToast(`სინქრონი ვერ მოხდა: ${msg}`, 'error');
+        } finally {
+          btnPush.disabled = false;
+          if (btnPull) btnPull.disabled = false;
+          btnPush.textContent = 'ატვირთვა ღრუბელში';
+        }
+      });
+    }
+
+    if (btnPull) {
+      btnPull.addEventListener('click', async () => {
+        btnPull.disabled = true;
+        if (btnPush) btnPush.disabled = true;
+        btnPull.textContent = 'ჩამოტვირთვა ღრუბლიდან…';
+        try {
+          await pullSync();
+        } catch (err) {
+          const msg = err.message || 'შეცდომა';
+          if (statusEl) {
+            statusEl.textContent = `სინქრონი ვერ მოხდა: ${msg}`;
+            statusEl.style.color = '#ef4444';
+          }
+          showToast(`სინქრონი ვერ მოხდა: ${msg}`, 'error');
+        } finally {
+          btnPull.disabled = false;
+          if (btnPush) btnPush.disabled = false;
+          btnPull.textContent = 'ჩამოტვირთვა ღრუბლიდან';
+        }
+      });
+    }
+
+    // Auto-sync: every 5 minutes push silently if sync_auto is enabled and token + gistId exist
+    setInterval(async () => {
+      const isAuto = localStorage.getItem('ocs.sync_auto') === 'true';
+      const token = (localStorage.getItem('ocs.sync_token') || '').trim();
+      const gistId = (localStorage.getItem('ocs.sync_gist_id') || '').trim();
+      if (!isAuto || !token || !gistId) return;
+
+      try {
+        await pushSync(true);
+      } catch (e) {
+        console.warn('Auto-sync silent push error:', e);
+      }
+    }, 5 * 60 * 1000);
   }
 
   function setLayout(layout) {
