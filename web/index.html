@@ -521,6 +521,7 @@
                     <option value="current_editor">Script from Studio Editor</option>
                   </select>
                 </div>
+                <div id="strategy-settings-bar" class="field-inline strategy-settings-bar"></div>
                 <button id="btn-run-backtest" class="btn btn-primary">⚡ Run Backtest</button>
                 <button id="btn-toggle-backtest-trades" class="btn btn-toolbar btn-sm" title="Show/Hide Trades on Chart">📍 Trades</button>
                 <button id="btn-export-backtest-csv" class="btn btn-toolbar btn-sm" title="Export Backtest Trades CSV">📥 CSV</button>
@@ -567,9 +568,49 @@
                 <canvas id="equity-curve-canvas" class="equity-curve-canvas" height="130"></canvas>
               </div>
 
-              <div id="optimizer-results-container" class="hidden" style="margin-top: 8px; padding: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid #334155; border-radius: 6px; font-size: 0.75rem;">
-                <div style="font-weight: 600; color: #38bdf8; margin-bottom: 4px;">⚙ Optimizer Top Parameter Combinations:</div>
-                <div id="optimizer-results-list" style="display: flex; flex-direction: column; gap: 4px;"></div>
+              <!-- ოპტიმიზაცია (Strategy Sweep & Optimization Section) -->
+              <div class="strategy-optimizer-section" id="strategy-optimizer-section">
+                <div class="optimizer-header-bar">
+                  <div class="optimizer-title-row">
+                    <span class="optimizer-title">⚙️ ოპტიმიზაცია</span>
+                    <span id="opt-progress-line" class="opt-progress-line" style="display: none;">ოპტიმიზაცია: 0 / 0</span>
+                  </div>
+                  <div class="optimizer-inputs-row">
+                    <div class="field-inline">
+                      <label for="select-optimizer-param">პარამეტრი:</label>
+                      <select id="select-optimizer-param" class="form-select"></select>
+                    </div>
+                    <div class="field-inline">
+                      <label for="input-opt-range-start">დაწყება:</label>
+                      <input type="number" id="input-opt-range-start" class="form-input" style="width: 70px;" value="5" step="any">
+                    </div>
+                    <div class="field-inline">
+                      <label for="input-opt-range-end">დასასრული:</label>
+                      <input type="number" id="input-opt-range-end" class="form-input" style="width: 70px;" value="35" step="any">
+                    </div>
+                    <div class="field-inline">
+                      <label for="input-opt-range-step">ბიჯი:</label>
+                      <input type="number" id="input-opt-range-step" class="form-input" style="width: 60px;" value="2" min="0.1" step="any">
+                    </div>
+                    <button id="btn-start-optimization" class="btn btn-accent btn-sm">ოპტიმიზაციის გაშვება</button>
+                    <button id="btn-cancel-optimization" class="btn btn-danger-soft btn-sm hidden">გაუქმება</button>
+                  </div>
+                </div>
+
+                <div id="optimizer-table-container" class="optimizer-table-container" style="display: none; margin-top: 8px;">
+                  <table class="optimizer-results-table" id="optimizer-results-table">
+                    <thead>
+                      <tr>
+                        <th>პარამეტრები</th>
+                        <th>მომგებლიანობა %</th>
+                        <th>Win-rate %</th>
+                        <th>მაქს. დრაუდაუნი %</th>
+                        <th>ტრეიდები</th>
+                      </tr>
+                    </thead>
+                    <tbody id="optimizer-results-tbody"></tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </div>
@@ -1567,6 +1608,7 @@
         <div class="modal-footer-left">
           <span id="indicators-active-count" class="ind-active-count">0 აქტიური ინდიკატორი</span>
         </div>
+        <button type="button" class="btn btn-toolbar" id="btn-export-indicators-csv" title="ინდიკატორების მონაცემების CSV ექსპორტი">ექსპორტი (CSV)</button>
         <button type="button" class="btn btn-primary" data-close="dialog-indicators">დახურვა (Done)</button>
       </div>
     </div>

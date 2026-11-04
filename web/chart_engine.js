@@ -4000,6 +4000,10 @@ class ChartPane {
     this.legendEl.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
     this.legendEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.legendEl.addEventListener('click', (e) => {
+      if (typeof this.onActivate === 'function') {
+        this.onActivate();
+      }
+
       const collapseBtn = e.target.closest('.legend-collapse-btn');
       if (collapseBtn) {
         e.stopPropagation();

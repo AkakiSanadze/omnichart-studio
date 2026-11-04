@@ -2485,9 +2485,18 @@
         state.replayTimer = null;
       };
 
+      pane.onActivate = () => {
+        setActiveSlot(i);
+      };
+
       // Slot Click Handler to set active pane
       slotElements[i].addEventListener('click', () => {
         setActiveSlot(i);
+      });
+      slotElements[i].addEventListener('pointerdown', () => {
+        if (state.activeSlotIndex !== i) {
+          setActiveSlot(i);
+        }
       });
 
       state.panes.push(pane);
@@ -3490,15 +3499,57 @@
       }
     });
 
-    // Screenshot export
-    document.getElementById('btn-screenshot').addEventListener('click', () => {
+    // Screenshot export & native share sheet
+    document.getElementById('btn-screenshot').addEventListener('click', async () => {
       const activePane = state.panes[state.activeSlotIndex];
-      if (activePane && activePane.canvas) {
+      if (!activePane || !activePane.canvas) return;
+
+      const sym = activePane.options.symbol || 'BTCUSDT';
+      const interval = activePane.options.interval || '1D';
+      const filename = `omnichart-${sym}-${interval}.png`;
+      const shareText = `OmniChart Studio — ${sym} ${interval}`;
+
+      const fallbackDownload = (dataUrl) => {
         const link = document.createElement('a');
-        link.download = `${activePane.options.symbol}_${activePane.options.interval}_chart.png`;
-        link.href = activePane.canvas.toDataURL('image/png');
+        link.download = filename;
+        link.href = dataUrl;
+        document.body.appendChild(link);
         link.click();
+        document.body.removeChild(link);
         showToast('Chart image exported!', 'success');
+      };
+
+      try {
+        const dataUrl = activePane.canvas.toDataURL('image/png');
+        // Synchronously convert DataURL to Blob to preserve user activation gesture
+        const arr = dataUrl.split(',');
+        const mime = (arr[0].match(/:(.*?);/) || [])[1] || 'image/png';
+        const bstr = atob(arr[1]);
+        let n = bstr.length;
+        const u8arr = new Uint8Array(n);
+        while (n--) {
+          u8arr[n] = bstr.charCodeAt(n);
+        }
+        const blob = new Blob([u8arr], { type: mime });
+        const file = new File([blob], filename, { type: 'image/png' });
+
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          try {
+            await navigator.share({
+              files: [file],
+              text: shareText
+            });
+          } catch (shareErr) {
+            if (shareErr && shareErr.name !== 'AbortError') {
+              fallbackDownload(dataUrl);
+            }
+          }
+        } else {
+          fallbackDownload(dataUrl);
+        }
+      } catch (err) {
+        console.error('Snapshot share/export error:', err);
+        showToast('Snapshot export failed', 'error');
       }
     });
 
@@ -4411,6 +4462,208 @@
     // Initial sync of indicator checkboxes & active count
     syncIndicatorModalWithActivePane();
     updateIndicatorsActiveCount();
+
+    // Feature 3: Export Indicator values as CSV
+    const btnExportIndCsv = document.getElementById('btn-export-indicators-csv');
+    if (btnExportIndCsv) {
+      btnExportIndCsv.addEventListener('click', () => {
+        const activePane = state.panes[state.activeSlotIndex];
+        if (!activePane || !activePane.candles || activePane.candles.length === 0) {
+          showToast('მონაცემები არ არის ხელმისაწვდომი', 'warn');
+          return;
+        }
+
+        const candles = activePane.getActiveCandles ? activePane.getActiveCandles() : activePane.candles;
+        if (!candles || candles.length === 0) {
+          showToast('მონაცემები არ არის ხელმისაწვდომი', 'warn');
+          return;
+        }
+
+        const closes = IndicatorsEngine.getCloses(candles);
+        const visibleInds = (activePane.indicators || []).filter(ind => ind && ind.enabled !== false && !ind.hidden);
+
+        const indColumns = [];
+
+        for (const ind of visibleInds) {
+          const type = String(ind.type || ind.id || '').toUpperCase();
+          const params = ind.params || {};
+
+          if (type === 'MTF_EMA') {
+            const higherTF = params.higherTF || '1h';
+            const period = params.period || params.length || 50;
+            const htfCandles = activePane._getMtfCandles ? activePane._getMtfCandles(activePane.options.symbol, higherTF) : [];
+            const series = (htfCandles && htfCandles.length > 0)
+              ? IndicatorsEngine.calculateMtfEma(candles, htfCandles, period, higherTF)
+              : new Array(candles.length).fill(null);
+            indColumns.push({ label: `MTF EMA(${period}, ${higherTF})`, values: series });
+          } else if (type === 'MTF_RSI') {
+            const higherTF = params.higherTF || '1h';
+            const period = params.period || params.length || 14;
+            const htfCandles = activePane._getMtfCandles ? activePane._getMtfCandles(activePane.options.symbol, higherTF) : [];
+            const series = (htfCandles && htfCandles.length > 0)
+              ? IndicatorsEngine.calculateMtfRsi(candles, htfCandles, period, higherTF)
+              : new Array(candles.length).fill(null);
+            indColumns.push({ label: `MTF RSI(${period}, ${higherTF})`, values: series });
+          } else if (type === 'EMA') {
+            const p = params.length || 20;
+            indColumns.push({ label: `EMA(${p})`, values: IndicatorsEngine.ema(closes, p) });
+          } else if (type === 'SMA') {
+            const p = params.length || 20;
+            indColumns.push({ label: `SMA(${p})`, values: IndicatorsEngine.sma(closes, p) });
+          } else if (type === 'WMA') {
+            const p = params.length || 20;
+            indColumns.push({ label: `WMA(${p})`, values: IndicatorsEngine.wma(closes, p) });
+          } else if (type === 'HMA') {
+            const p = params.length || 9;
+            indColumns.push({ label: `HMA(${p})`, values: IndicatorsEngine.hma(closes, p) });
+          } else if (type === 'VWAP') {
+            indColumns.push({ label: 'VWAP', values: IndicatorsEngine.vwap(candles) });
+          } else if (type === 'RSI') {
+            const p = params.length || 14;
+            indColumns.push({ label: `RSI(${p})`, values: IndicatorsEngine.rsi(closes, p) });
+          } else if (type === 'MACD') {
+            const fast = params.fast || 12;
+            const slow = params.slow || 26;
+            const sig = params.signal || 9;
+            const res = IndicatorsEngine.macd(closes, fast, slow, sig);
+            indColumns.push({ label: `MACD(${fast}, ${slow}, ${sig})`, values: res.macd });
+            indColumns.push({ label: `MACD Signal(${fast}, ${slow}, ${sig})`, values: res.signal });
+            indColumns.push({ label: `MACD Hist(${fast}, ${slow}, ${sig})`, values: res.hist });
+          } else if (type === 'BB') {
+            const len = params.length || 20;
+            const mult = params.mult || 2.0;
+            const res = IndicatorsEngine.bollingerBands(closes, len, mult);
+            indColumns.push({ label: `BB Middle(${len}, ${mult})`, values: res.middle });
+            indColumns.push({ label: `BB Upper(${len}, ${mult})`, values: res.upper });
+            indColumns.push({ label: `BB Lower(${len}, ${mult})`, values: res.lower });
+          } else if (type === 'STOCH') {
+            const p = params.period || 14;
+            const kSm = params.smoothK || 3;
+            const dSm = params.smoothD || 3;
+            const res = IndicatorsEngine.stochastic(candles, p, kSm, dSm);
+            indColumns.push({ label: `Stoch %K(${p})`, values: res.k });
+            indColumns.push({ label: `Stoch %D(${p})`, values: res.d });
+          } else if (type === 'STOCH_RSI') {
+            const rP = params.rsiPeriod || 14;
+            const sP = params.stochPeriod || 14;
+            const k = params.kSmooth || 3;
+            const d = params.dSmooth || 3;
+            const res = IndicatorsEngine.stochRsi(closes, rP, sP, k, d);
+            indColumns.push({ label: `Stoch RSI %K(${rP})`, values: res.k });
+            indColumns.push({ label: `Stoch RSI %D(${rP})`, values: res.d });
+          } else if (type === 'ATR') {
+            const p = params.length || 14;
+            indColumns.push({ label: `ATR(${p})`, values: IndicatorsEngine.atr(candles, p) });
+          } else if (type === 'OBV') {
+            indColumns.push({ label: 'OBV', values: IndicatorsEngine.obv(candles) });
+          } else if (type === 'CCI') {
+            const p = params.period || 20;
+            indColumns.push({ label: `CCI(${p})`, values: IndicatorsEngine.cci(candles, p) });
+          } else if (type === 'WILLIAMS' || type === 'WILLIAMS_R') {
+            const p = params.length || 14;
+            indColumns.push({ label: `Williams %R(${p})`, values: IndicatorsEngine.williamsR(candles, p) });
+          } else if (type === 'ADX') {
+            const p = params.length || 14;
+            const res = IndicatorsEngine.adx(candles, p);
+            indColumns.push({ label: `ADX(${p})`, values: res.adx });
+            indColumns.push({ label: `ADX +DI(${p})`, values: res.plusDI });
+            indColumns.push({ label: `ADX -DI(${p})`, values: res.minusDI });
+          } else if (type === 'MFI') {
+            const p = params.length || 14;
+            indColumns.push({ label: `MFI(${p})`, values: IndicatorsEngine.mfi(candles, p) });
+          } else if (type === 'AO') {
+            indColumns.push({ label: 'Awesome Oscillator', values: IndicatorsEngine.awesomeOscillator(candles) });
+          } else if (type === 'CMF') {
+            const p = params.length || 20;
+            indColumns.push({ label: `CMF(${p})`, values: IndicatorsEngine.cmf(candles, p) });
+          } else if (type === 'SUPERTREND') {
+            const p = params.atrPeriod || params.period || 10;
+            const f = params.factor || 3.0;
+            const st = IndicatorsEngine.supertrend(candles, p, f);
+            indColumns.push({ label: `SuperTrend(${p}, ${f})`, values: st.supertrend });
+          } else if (type === 'SAR') {
+            const sarData = IndicatorsEngine.parabolicSar(candles, params.step || 0.02, params.maxStep || 0.20);
+            indColumns.push({ label: 'Parabolic SAR', values: sarData.map(s => s ? s.sar : null) });
+          } else if (type === 'KELTNER') {
+            const len = params.length || 20;
+            const mult = params.mult || 1.5;
+            const res = IndicatorsEngine.keltnerChannels(candles, len, mult, params.atrPeriod || 10);
+            indColumns.push({ label: `Keltner Middle(${len})`, values: res.middle });
+            indColumns.push({ label: `Keltner Upper(${len})`, values: res.upper });
+            indColumns.push({ label: `Keltner Lower(${len})`, values: res.lower });
+          } else if (type === 'DONCHIAN') {
+            const len = params.length || 20;
+            const res = IndicatorsEngine.donchianChannels(candles, len);
+            indColumns.push({ label: `Donchian Middle(${len})`, values: res.middle });
+            indColumns.push({ label: `Donchian Upper(${len})`, values: res.upper });
+            indColumns.push({ label: `Donchian Lower(${len})`, values: res.lower });
+          } else if (type === 'HALVING_PROFIT') {
+            const res = IndicatorsEngine.calculateHalvingProfit(candles, params);
+            if (res && res.plots) {
+              res.plots.forEach(pl => {
+                indColumns.push({ label: `Halving ${pl.name || 'Cycle'}`, values: pl.series });
+              });
+            }
+          } else {
+            const indName = String(ind.name || ind.title || ind.type || 'Indicator');
+            const pLen = params.length || params.period || params.fast || '';
+            const label = pLen ? `${indName}(${pLen})` : indName;
+            if (typeof ind.compute === 'function') {
+              indColumns.push({ label, values: ind.compute(candles) });
+            } else if (ind.code) {
+              const res = IndicatorsEngine.runCustomScript(ind.code, candles, params);
+              if (res && res.plots && res.plots.length > 0) {
+                res.plots.forEach(pl => {
+                  indColumns.push({ label: pl.name ? `${label} ${pl.name}` : label, values: pl.series });
+                });
+              }
+            }
+          }
+        }
+
+        const headers = ['time', 'open', 'high', 'low', 'close', 'volume', ...indColumns.map(col => `"${col.label.replace(/"/g, '""')}"`)];
+        const rows = [];
+
+        for (let i = 0; i < candles.length; i++) {
+          const c = candles[i];
+          const timeMs = c.time > 1e11 ? c.time : c.time * 1000;
+          const timeIso = new Date(timeMs).toISOString();
+          const row = [
+            timeIso,
+            c.open !== undefined ? c.open : '',
+            c.high !== undefined ? c.high : '',
+            c.low !== undefined ? c.low : '',
+            c.close !== undefined ? c.close : '',
+            c.volume !== undefined ? c.volume : 0
+          ];
+
+          for (const col of indColumns) {
+            const val = col.values ? col.values[i] : null;
+            if (val !== null && val !== undefined && !isNaN(val) && isFinite(val)) {
+              row.push(typeof val === 'number' ? Number(val.toFixed(6)) : `"${String(val).replace(/"/g, '""')}"`);
+            } else {
+              row.push('');
+            }
+          }
+          rows.push(row.join(','));
+        }
+
+        const csvContent = [headers.join(','), ...rows].join('\n');
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const filename = `omnichart-${activePane.options.symbol}-${activePane.options.interval}-indicators.csv`;
+
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+
+        showToast('CSV ჩამოიტვირთა', 'success');
+      });
+    }
 
     // Alert Modal Submit
     document.getElementById('btn-open-alert-modal').addEventListener('click', () => {
@@ -6672,14 +6925,161 @@
     const btnToggleTrades = document.getElementById('btn-toggle-backtest-trades');
     const btnExportCsv = document.getElementById('btn-export-backtest-csv');
     const btnOptimize = document.getElementById('btn-optimize-strategy');
-    const optBox = document.getElementById('strategy-optimizer-box');
+
+    // Strategy Settings and Optimizer Section Elements
+    const settingsBar = document.getElementById('strategy-settings-bar');
+    const optimizerSection = document.getElementById('strategy-optimizer-section');
+    const optParamSelect = document.getElementById('select-optimizer-param');
+    const optRangeStart = document.getElementById('input-opt-range-start');
+    const optRangeEnd = document.getElementById('input-opt-range-end');
+    const optRangeStep = document.getElementById('input-opt-range-step');
+    const btnRunOpt = document.getElementById('btn-start-optimization');
+    const btnCancelOpt = document.getElementById('btn-cancel-optimization');
+    const optProgressLine = document.getElementById('opt-progress-line');
     const optTableContainer = document.getElementById('optimizer-table-container');
-    const btnCloseOpt = document.getElementById('btn-close-optimizer');
+    const optTbody = document.getElementById('optimizer-results-tbody');
 
     if (!btnRun) return;
 
     let lastBacktestResult = null;
     let showingTradesOnChart = false;
+    let isOptimizing = false;
+    let optCancelRequested = false;
+
+    const STRATEGY_PARAM_DEFS = {
+      ema_cross: {
+        settings: [
+          { id: 'fast', label: 'Fast EMA', def: 9, min: 1, max: 200, step: 1 },
+          { id: 'slow', label: 'Slow EMA', def: 21, min: 1, max: 500, step: 1 }
+        ],
+        sweepOptions: [
+          { id: 'fast', label: 'EMA Fast პერიოდი', start: 5, end: 35, step: 2 },
+          { id: 'slow', label: 'EMA Slow პერიოდი', start: 20, end: 100, step: 5 },
+          { id: 'fast_slow', label: 'EMA Fast & Slow კომბინაცია', start: 5, end: 40, step: 5 }
+        ]
+      },
+      rsi_reversal: {
+        settings: [
+          { id: 'length', label: 'RSI Period', def: 14, min: 2, max: 100, step: 1 },
+          { id: 'oversold', label: 'Oversold', def: 30, min: 5, max: 50, step: 1 },
+          { id: 'overbought', label: 'Overbought', def: 70, min: 50, max: 95, step: 1 }
+        ],
+        sweepOptions: [
+          { id: 'length', label: 'RSI პერიოდი', start: 6, end: 30, step: 2 },
+          { id: 'oversold', label: 'RSI Oversold ზღვარი', start: 20, end: 40, step: 2 },
+          { id: 'overbought', label: 'RSI Overbought ზღვარი', start: 60, end: 80, step: 2 }
+        ]
+      },
+      supertrend: {
+        settings: [
+          { id: 'period', label: 'Period', def: 10, min: 1, max: 100, step: 1 },
+          { id: 'factor', label: 'Factor', def: 3.0, min: 0.5, max: 10, step: 0.5 }
+        ],
+        sweepOptions: [
+          { id: 'period', label: 'SuperTrend პერიოდი', start: 7, end: 25, step: 1 },
+          { id: 'factor', label: 'SuperTrend Factor', start: 1.5, end: 5.0, step: 0.5 }
+        ]
+      },
+      current_editor: {
+        settings: [],
+        sweepOptions: [
+          { id: 'fast', label: 'Fast Period', start: 5, end: 35, step: 2 },
+          { id: 'slow', label: 'Slow Period', start: 20, end: 100, step: 5 }
+        ]
+      }
+    };
+
+    function renderStrategySettingsBar(stratType) {
+      if (!settingsBar) return;
+      settingsBar.innerHTML = '';
+      const def = STRATEGY_PARAM_DEFS[stratType];
+      if (!def || !def.settings || def.settings.length === 0) return;
+
+      def.settings.forEach(s => {
+        const wrap = document.createElement('div');
+        wrap.className = 'field-inline';
+        wrap.style.fontSize = '0.75rem';
+        wrap.innerHTML = `
+          <label style="color: #94a3b8;">${s.label}:</label>
+          <input type="number" id="strat-setting-${s.id}" class="form-input" style="width: 58px; padding: 2px 4px; font-size: 0.75rem;" value="${s.def}" min="${s.min || 1}" max="${s.max || 999}" step="${s.step || 1}">
+        `;
+        settingsBar.appendChild(wrap);
+      });
+    }
+
+    function renderOptimizerParamSelector(stratType) {
+      if (!optParamSelect) return;
+      optParamSelect.innerHTML = '';
+      const def = STRATEGY_PARAM_DEFS[stratType] || STRATEGY_PARAM_DEFS.ema_cross;
+      const sweeps = def.sweepOptions || [];
+
+      sweeps.forEach((opt, idx) => {
+        const el = document.createElement('option');
+        el.value = opt.id;
+        el.textContent = opt.label;
+        optParamSelect.appendChild(el);
+      });
+
+      if (sweeps.length > 0) {
+        optParamSelect.value = sweeps[0].id;
+        applySweepDefaults(sweeps[0]);
+      }
+    }
+
+    function applySweepDefaults(sweepOpt) {
+      if (!sweepOpt) return;
+      if (optRangeStart && sweepOpt.start !== undefined) optRangeStart.value = sweepOpt.start;
+      if (optRangeEnd && sweepOpt.end !== undefined) optRangeEnd.value = sweepOpt.end;
+      if (optRangeStep && sweepOpt.step !== undefined) optRangeStep.value = sweepOpt.step;
+    }
+
+    if (optParamSelect) {
+      optParamSelect.addEventListener('change', () => {
+        const stratType = selectStrategy ? selectStrategy.value : 'ema_cross';
+        const def = STRATEGY_PARAM_DEFS[stratType] || STRATEGY_PARAM_DEFS.ema_cross;
+        const matched = (def.sweepOptions || []).find(s => s.id === optParamSelect.value);
+        if (matched) applySweepDefaults(matched);
+      });
+    }
+
+    if (selectStrategy) {
+      selectStrategy.addEventListener('change', () => {
+        const stratType = selectStrategy.value;
+        renderStrategySettingsBar(stratType);
+        renderOptimizerParamSelector(stratType);
+        if (optTableContainer) optTableContainer.style.display = 'none';
+        if (optProgressLine) optProgressLine.style.display = 'none';
+      });
+    }
+
+    function getStrategySettingsParams(stratType) {
+      const params = {};
+      const def = STRATEGY_PARAM_DEFS[stratType];
+      if (def && Array.isArray(def.settings)) {
+        def.settings.forEach(s => {
+          const input = document.getElementById(`strat-setting-${s.id}`);
+          if (input && !isNaN(parseFloat(input.value))) {
+            params[s.id] = parseFloat(input.value);
+          } else {
+            params[s.id] = s.def;
+          }
+        });
+      }
+      return params;
+    }
+
+    function setStrategySettingsParams(stratType, newParams) {
+      if (!newParams) return;
+      const def = STRATEGY_PARAM_DEFS[stratType];
+      if (def && Array.isArray(def.settings)) {
+        def.settings.forEach(s => {
+          if (newParams[s.id] !== undefined) {
+            const input = document.getElementById(`strat-setting-${s.id}`);
+            if (input) input.value = newParams[s.id];
+          }
+        });
+      }
+    }
 
     function getStrategyCode(stratType) {
       if (stratType === 'ema_cross') {
@@ -6722,42 +7122,59 @@
       }
     }
 
-    btnRun.addEventListener('click', () => {
+    // Single run backtest execution (reused for regular runs, param clicks, and sweep)
+    function runSingleBacktest(paramsOverride = null, showNotification = true) {
       const activePane = state.panes[state.activeSlotIndex];
       if (!activePane || !activePane.candles || activePane.candles.length < 30) {
         showToast('Not enough candle data for backtesting (minimum 30 bars)', 'warn');
-        return;
+        return null;
       }
 
       const candles = activePane.getActiveCandles();
       const stratType = selectStrategy.value;
       const code = getStrategyCode(stratType);
+      const params = paramsOverride || getStrategySettingsParams(stratType);
 
-      const res = IndicatorsEngine.runStrategyBacktest(code, candles, { initialCapital: 10000, feeRate: 0.0006 });
+      const res = IndicatorsEngine.runStrategyBacktest(code, candles, {
+        initialCapital: 10000,
+        feeRate: 0.0006,
+        params
+      });
+
       if (!res.success) {
-        statusMsg.textContent = `Error: ${res.error}`;
-        statusMsg.style.color = '#ef4444';
+        if (statusMsg) {
+          statusMsg.textContent = `Error: ${res.error}`;
+          statusMsg.style.color = '#ef4444';
+        }
         showToast(`Backtest failed: ${res.error}`, 'error');
-        return;
+        return null;
       }
 
       lastBacktestResult = res;
 
-      statusMsg.textContent = `Completed on ${candles.length} bars of ${activePane.options.symbol} (${activePane.options.interval})`;
-      statusMsg.style.color = '#10b981';
+      if (statusMsg) {
+        statusMsg.textContent = `Completed on ${candles.length} bars of ${activePane.options.symbol} (${activePane.options.interval})`;
+        statusMsg.style.color = '#10b981';
+      }
 
       // Update metric cards
       const npSign = res.netProfit >= 0 ? '+' : '';
-      netProfitEl.textContent = `${npSign}$${res.netProfit.toFixed(2)} (${npSign}${res.netProfitPct.toFixed(2)}%)`;
-      netProfitEl.className = `metric-value ${res.netProfit >= 0 ? 'positive' : 'negative'}`;
-
-      winRateEl.textContent = `${res.winRate.toFixed(1)}%`;
-      profitFactorEl.textContent = (!isFinite(res.profitFactor) || res.profitFactor >= 99) ? '∞' : res.profitFactor.toFixed(2);
-      maxDdEl.textContent = `-${res.maxDrawdown.toFixed(2)}%`;
-      maxDdEl.className = 'metric-value negative';
+      if (netProfitEl) {
+        netProfitEl.textContent = `${npSign}$${res.netProfit.toFixed(2)} (${npSign}${res.netProfitPct.toFixed(2)}%)`;
+        netProfitEl.className = `metric-value ${res.netProfit >= 0 ? 'positive' : 'negative'}`;
+      }
+      if (winRateEl) winRateEl.textContent = `${res.winRate.toFixed(1)}%`;
+      if (profitFactorEl) profitFactorEl.textContent = (!isFinite(res.profitFactor) || res.profitFactor >= 99) ? '∞' : res.profitFactor.toFixed(2);
+      if (maxDdEl) {
+        const ddPct = res.maxDrawdownPct !== undefined ? res.maxDrawdownPct : res.maxDrawdown;
+        maxDdEl.textContent = `-${Math.abs(ddPct).toFixed(2)}%`;
+        maxDdEl.className = 'metric-value negative';
+      }
       if (sharpeEl) sharpeEl.textContent = `${res.sharpeRatio !== undefined ? res.sharpeRatio.toFixed(2) : '--'}`;
       if (sortinoEl) sortinoEl.textContent = `${res.sortinoRatio !== undefined ? res.sortinoRatio.toFixed(2) : '--'}`;
-      totalTradesEl.textContent = `${res.totalTrades} (${res.winningTradesCount || res.winningTrades || 0}W / ${res.losingTradesCount || res.losingTrades || 0}L)`;
+      if (totalTradesEl) {
+        totalTradesEl.textContent = `${res.totalTrades} (${res.winningTradesCount || res.winningTrades || 0}W / ${res.losingTradesCount || res.losingTrades || 0}L)`;
+      }
 
       const summaryEl = document.getElementById('equity-curve-summary');
       if (summaryEl) summaryEl.textContent = `Final Capital: $${res.finalEquity.toFixed(2)}`;
@@ -6770,8 +7187,16 @@
         activePane.setBacktestTrades(res.trades);
       }
 
-      playAudioPing('alert');
-      showToast(`Backtest: Net Profit ${npSign}$${res.netProfit.toFixed(2)} (${res.totalTrades} trades)`, 'success');
+      if (showNotification) {
+        playAudioPing('alert');
+        showToast(`Backtest: Net Profit ${npSign}$${res.netProfit.toFixed(2)} (${res.totalTrades} trades)`, 'success');
+      }
+
+      return res;
+    }
+
+    btnRun.addEventListener('click', () => {
+      runSingleBacktest();
     });
 
     // Toggle Backtest Trades Markers on Active Chart Pane
@@ -6837,97 +7262,193 @@
       });
     }
 
-    // Grid Search Optimizer
-    if (btnOptimize && optBox && optTableContainer) {
-      if (btnCloseOpt) {
-        btnCloseOpt.addEventListener('click', () => {
-          optBox.classList.add('hidden');
-        });
+    // Cancel Button Listener for Optimizer
+    if (btnCancelOpt) {
+      btnCancelOpt.addEventListener('click', () => {
+        if (isOptimizing) {
+          optCancelRequested = true;
+          if (optProgressLine) {
+            optProgressLine.textContent += ' (გაუქმება...)';
+          }
+        }
+      });
+    }
+
+    // Run Strategy Optimization Parameter Sweep
+    function startParameterOptimization() {
+      const activePane = state.panes[state.activeSlotIndex];
+      if (!activePane || !activePane.candles || activePane.candles.length < 30) {
+        showToast('Not enough candle data for optimization', 'warn');
+        return;
       }
 
-      btnOptimize.addEventListener('click', () => {
-        const activePane = state.panes[state.activeSlotIndex];
-        if (!activePane || !activePane.candles || activePane.candles.length < 30) {
-          showToast('Not enough candle data for optimization', 'warn');
+      if (isOptimizing) return;
+
+      const stratType = selectStrategy ? selectStrategy.value : 'ema_cross';
+      const code = getStrategyCode(stratType);
+      const candles = activePane.getActiveCandles();
+      const baseParams = getStrategySettingsParams(stratType);
+
+      const start = parseFloat(optRangeStart?.value);
+      const end = parseFloat(optRangeEnd?.value);
+      const step = parseFloat(optRangeStep?.value);
+
+      if (isNaN(start) || isNaN(end) || isNaN(step) || step <= 0 || start > end) {
+        showToast('შეიყვანეთ ვალიდური დიაპაზონი (საწყისი <= საბოლოო, ბიჯი > 0)', 'warn');
+        return;
+      }
+
+      const selectedParam = optParamSelect ? optParamSelect.value : 'fast';
+      const combinations = [];
+
+      if (selectedParam === 'fast_slow') {
+        for (let f = start; f <= end + step * 0.001; f += step) {
+          const fastVal = Math.round(f * 100) / 100;
+          for (let s = fastVal + step; s <= Math.max(end * 2, fastVal + step * 8) + step * 0.001; s += step) {
+            const slowVal = Math.round(s * 100) / 100;
+            combinations.push(Object.assign({}, baseParams, { fast: fastVal, slow: slowVal }));
+          }
+        }
+      } else {
+        for (let v = start; v <= end + step * 0.001; v += step) {
+          const rounded = Math.round(v * 1000) / 1000;
+          combinations.push(Object.assign({}, baseParams, { [selectedParam]: rounded }));
+        }
+      }
+
+      // Cap at 500 combinations as required by spec
+      if (combinations.length > 500) {
+        showToast('მეტისმეტად ბევრი კომბინაციაა — შეამცირე დიაპაზონი', 'warn');
+        return;
+      }
+
+      if (combinations.length === 0) {
+        showToast('კომბინაციები ვერ შეიქმნა — შეამოწმეთ დიაპაზონი', 'warn');
+        return;
+      }
+
+      isOptimizing = true;
+      optCancelRequested = false;
+
+      if (btnRunOpt) btnRunOpt.disabled = true;
+      if (btnCancelOpt) btnCancelOpt.classList.remove('hidden');
+      if (optProgressLine) {
+        optProgressLine.style.display = 'inline-block';
+        optProgressLine.textContent = `ოპტიმიზაცია: 0 / ${combinations.length}`;
+      }
+
+      const CHUNK_SIZE = 20;
+      let currentIndex = 0;
+      const results = [];
+
+      function finishSweep() {
+        isOptimizing = false;
+        if (btnRunOpt) btnRunOpt.disabled = false;
+        if (btnCancelOpt) btnCancelOpt.classList.add('hidden');
+
+        if (results.length === 0) {
+          showToast('ოპტიმიზაციის შედეგები ვერ მოიძებნა', 'warn');
           return;
         }
 
-        const stratType = selectStrategy.value;
-        const code = getStrategyCode(stratType);
-        const candles = activePane.getActiveCandles();
+        // Sort results: best net profit first
+        results.sort((a, b) => b.netProfitPct - a.netProfitPct);
 
-        let paramGrid = {};
-        if (stratType === 'ema_cross') {
-          paramGrid = { fast: [5, 9, 14, 20], slow: [21, 50, 100] };
-        } else if (stratType === 'rsi_reversal') {
-          paramGrid = { length: [7, 14, 21], oversold: [25, 30, 35], overbought: [65, 70, 75] };
-        } else if (stratType === 'supertrend') {
-          paramGrid = { period: [7, 10, 14], factor: [2.0, 3.0, 4.0] };
-        } else {
-          paramGrid = { fast: [5, 9, 14], slow: [20, 21, 50] };
-        }
+        if (optTableContainer) optTableContainer.style.display = 'block';
+        if (optTbody) {
+          optTbody.innerHTML = '';
+          results.forEach((row, idx) => {
+            const tr = document.createElement('tr');
+            if (idx === 0) tr.className = 'top-row-highlight';
 
-        btnOptimize.disabled = true;
-        btnOptimize.textContent = '⏳ Optimizing...';
+            const paramStr = Object.entries(row.params)
+              .map(([k, v]) => `${k}: ${v}`)
+              .join(', ');
+            const npSign = row.netProfitPct >= 0 ? '+' : '';
+            const npColor = row.netProfitPct >= 0 ? '#10b981' : '#ef4444';
+            const maxDd = row.maxDrawdownPct !== undefined ? row.maxDrawdownPct : 0;
+            const maxDdSign = maxDd > 0 ? `-${maxDd.toFixed(2)}` : `${maxDd.toFixed(2)}`;
 
-        setTimeout(() => {
-          try {
-            const optRes = IndicatorsEngine.optimizeStrategy(code, candles, paramGrid, { initialCapital: 10000, feeRate: 0.0006 });
-            if (!optRes.success || !optRes.results || optRes.results.length === 0) {
-              showToast('Optimization produced no results', 'warn');
-              return;
-            }
-
-            optBox.classList.remove('hidden');
-            let tableHtml = `
-              <table style="width: 100%; border-collapse: collapse; font-size: 0.75rem; text-align: left;">
-                <thead>
-                  <tr style="border-bottom: 1px solid rgba(255,255,255,0.1); color: #94a3b8;">
-                    <th style="padding: 4px;">Rank</th>
-                    <th style="padding: 4px;">Parameters</th>
-                    <th style="padding: 4px;">Net Profit</th>
-                    <th style="padding: 4px;">Win Rate</th>
-                    <th style="padding: 4px;">Profit Factor</th>
-                    <th style="padding: 4px;">Max DD</th>
-                    <th style="padding: 4px;">Sharpe</th>
-                    <th style="padding: 4px;">Trades</th>
-                  </tr>
-                </thead>
-                <tbody>
+            tr.innerHTML = `
+              <td style="color: #38bdf8; font-weight: 500;">${escapeHtml(paramStr)}</td>
+              <td style="color: ${npColor}; font-weight: 600;">${npSign}${row.netProfitPct.toFixed(2)}%</td>
+              <td>${row.winRate.toFixed(1)}%</td>
+              <td style="color: #ef4444;">${maxDdSign}%</td>
+              <td>${row.totalTrades}</td>
             `;
 
-            optRes.results.slice(0, 12).forEach((row, idx) => {
-              const pStr = Object.entries(row.params).map(([k, v]) => `${k}:${v}`).join(', ');
-              const sign = row.netProfit >= 0 ? '+' : '';
-              const pnlColor = row.netProfit >= 0 ? '#10b981' : '#ef4444';
-              tableHtml += `
-                <tr style="border-bottom: 1px solid rgba(255,255,255,0.04); ${idx === 0 ? 'background: rgba(16,185,129,0.06); font-weight: 600;' : ''}">
-                  <td style="padding: 4px;">#${idx + 1} ${idx === 0 ? '🏆' : ''}</td>
-                  <td style="padding: 4px; color: #38bdf8;">${escapeHtml(pStr)}</td>
-                  <td style="padding: 4px; color: ${pnlColor}; font-weight: 600;">${sign}$${row.netProfit.toFixed(2)} (${sign}${row.netProfitPct.toFixed(1)}%)</td>
-                  <td style="padding: 4px;">${row.winRate.toFixed(1)}%</td>
-                  <td style="padding: 4px;">${isFinite(row.profitFactor) ? row.profitFactor.toFixed(2) : '∞'}</td>
-                  <td style="padding: 4px; color: #ef4444;">-${row.maxDrawdownPct.toFixed(1)}%</td>
-                  <td style="padding: 4px;">${row.sharpeRatio !== undefined ? row.sharpeRatio.toFixed(2) : '--'}</td>
-                  <td style="padding: 4px;">${row.totalTrades}</td>
-                </tr>
-              `;
+            tr.addEventListener('click', () => {
+              setStrategySettingsParams(stratType, row.params);
+              optTbody.querySelectorAll('tr').forEach(r => r.classList.remove('selected-row'));
+              tr.classList.add('selected-row');
+              runSingleBacktest(row.params, false);
+              showToast(`არჩეულია: ${paramStr}`, 'info');
             });
 
-            tableHtml += '</tbody></table>';
-            optTableContainer.innerHTML = tableHtml;
-            playAudioPing('order');
-            showToast(`Optimization complete! Tested ${optRes.totalRuns} parameter sets.`, 'success');
-          } catch (e) {
-            console.error('Optimizer error:', e);
-            showToast(`Optimizer error: ${e.message}`, 'error');
-          } finally {
-            btnOptimize.disabled = false;
-            btnOptimize.textContent = '🔬 Optimize';
+            optTbody.appendChild(tr);
+          });
+        }
+
+        playAudioPing('order');
+        showToast(`ოპტიმიზაცია დასრულდა! ტესტირებულია ${results.length} პარამეტრთა ნაკრები.`, 'success');
+      }
+
+      function processChunk() {
+        if (optCancelRequested || currentIndex >= combinations.length) {
+          finishSweep();
+          return;
+        }
+
+        const chunkEnd = Math.min(currentIndex + CHUNK_SIZE, combinations.length);
+        for (let i = currentIndex; i < chunkEnd; i++) {
+          const combo = combinations[i];
+          const bt = IndicatorsEngine.runStrategyBacktest(code, candles, {
+            initialCapital: 10000,
+            feeRate: 0.0006,
+            params: combo
+          });
+          if (bt && bt.success) {
+            results.push({
+              params: combo,
+              netProfit: bt.netProfit,
+              netProfitPct: bt.netProfitPct,
+              winRate: bt.winRate,
+              maxDrawdownPct: bt.maxDrawdownPct !== undefined ? bt.maxDrawdownPct : bt.maxDrawdown,
+              totalTrades: bt.totalTrades
+            });
           }
-        }, 50);
+        }
+
+        currentIndex = chunkEnd;
+        if (optProgressLine) {
+          optProgressLine.textContent = `ოპტიმიზაცია: ${currentIndex} / ${combinations.length}`;
+        }
+
+        setTimeout(processChunk, 0);
+      }
+
+      setTimeout(processChunk, 0);
+    }
+
+    if (btnRunOpt) {
+      btnRunOpt.addEventListener('click', () => {
+        startParameterOptimization();
       });
     }
+
+    if (btnOptimize) {
+      btnOptimize.addEventListener('click', () => {
+        if (optimizerSection) {
+          optimizerSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        startParameterOptimization();
+      });
+    }
+
+    // Initial setup of settings bar and optimizer param selector
+    const initStrat = selectStrategy ? selectStrategy.value : 'ema_cross';
+    renderStrategySettingsBar(initStrat);
+    renderOptimizerParamSelector(initStrat);
   }
 
   function renderEquityCurveCanvas(canvas, equityCurve, baseCapital = 10000) {
