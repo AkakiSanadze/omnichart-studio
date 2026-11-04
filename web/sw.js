@@ -2,7 +2,7 @@
  * OmniChart Studio - Service Worker for PWA (Offline & Fast App Shell Loading)
  */
 
-const CACHE_NAME = 'omnichart-pwa-v17';
+const CACHE_NAME = 'omnichart-pwa-v18';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -65,7 +65,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Static Assets (Cache First, fallback to Network)
+  // 2. Static Assets (Network First, fallback to Cache)
   if (
     url.origin === self.location.origin &&
     (url.pathname.endsWith('.css') ||
@@ -76,24 +76,13 @@ self.addEventListener('fetch', (event) => {
      url.pathname.includes('/icons/'))
   ) {
     event.respondWith(
-      caches.match(req).then((cached) => {
-        if (cached) {
-          // Fetch update in background (Stale-While-Revalidate)
-          fetch(req).then((fresh) => {
-            if (fresh && fresh.ok) {
-              caches.open(CACHE_NAME).then((cache) => cache.put(req, fresh));
-            }
-          }).catch(() => {});
-          return cached;
+      fetch(req).then((networkRes) => {
+        if (networkRes && networkRes.ok) {
+          const clone = networkRes.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
         }
-        return fetch(req).then((networkRes) => {
-          if (networkRes && networkRes.ok) {
-            const clone = networkRes.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-          }
-          return networkRes;
-        });
-      })
+        return networkRes;
+      }).catch(() => caches.match(req))
     );
     return;
   }

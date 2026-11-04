@@ -334,7 +334,7 @@ body.dark-terminal {
   flex: 1;
   justify-content: flex-start;
   min-width: 0;
-  touch-action: pan-x manipulation;
+  touch-action: manipulation;
 }
 
 @media (min-width: 901px) {
@@ -383,6 +383,7 @@ body.dark-terminal {
   gap: 0.35rem;
   transition: all 0.15s ease;
   white-space: nowrap;
+  touch-action: manipulation;
 }
 
 .btn:hover {

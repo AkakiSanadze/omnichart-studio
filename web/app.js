@@ -3137,6 +3137,49 @@
     }, { passive: true });
   }
 
+  function setupMobileDropdownTaps() {
+    const pairs = [
+      ['btn-tf-dropdown', 'menu-tf-dropdown'],
+      ['btn-chart-type', 'menu-chart-type'],
+      ['btn-workspaces', 'menu-workspaces'],
+      ['btn-theme-switcher', 'menu-theme-switcher']
+    ];
+    pairs.forEach(([btnId, menuId]) => {
+      const btn = document.getElementById(btnId);
+      if (!btn) return;
+      let startX = 0, startY = 0, startT = 0;
+      btn.addEventListener('touchstart', (e) => {
+        const t = e.changedTouches && e.changedTouches[0];
+        if (t) { startX = t.clientX; startY = t.clientY; startT = Date.now(); }
+      }, { passive: true });
+      btn.addEventListener('touchend', (e) => {
+        const t = e.changedTouches && e.changedTouches[0];
+        if (!t) return;
+        const dist = Math.hypot(t.clientX - startX, t.clientY - startY);
+        const dt = Date.now() - startT;
+        // A real tap: small movement, short press. The synthesized click may be
+        // swallowed by native scrolling (tap does nothing) or double-fire after
+        // our own toggle. preventDefault() on touchend suppresses the browser's
+        // synthetic click, then we toggle exactly once via the existing handler.
+        if (dist < 12 && dt < 500) {
+          e.preventDefault();
+          btn.click(); // toggle via the existing click handler (opens OR closes)
+        }
+      }, { passive: false });
+    });
+    // Close menus when the header is horizontally scrolled (fixed menus would drift off their buttons)
+    const hc = document.querySelector('.header-controls');
+    if (hc) {
+      let lastScrollLeft = hc.scrollLeft;
+      hc.addEventListener('scroll', () => {
+        if (Math.abs(hc.scrollLeft - lastScrollLeft) > 4) {
+          lastScrollLeft = hc.scrollLeft;
+          closeAllDropdowns();
+        }
+      }, { passive: true });
+    }
+  }
+
   function openIndicatorsModal() {
     closeAllDropdowns();
     if (typeof syncIndicatorModalFn === 'function') {
@@ -3151,6 +3194,7 @@
   // --- 4. Top Toolbar Handlers ---
   function setupTopToolbar() {
     portalDropdownMenusToBody();
+    setupMobileDropdownTaps();
 
     // Symbol Search Modal Trigger
     document.getElementById('btn-symbol-search').addEventListener('click', () => {
