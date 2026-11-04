@@ -1051,8 +1051,8 @@
     if (!STATIC_MODE) {
       return _nativeFetch(url, options);
     }
-    // Yahoo & Status serverless proxies must always hit the real backend, even in static mode
-    if (typeof url === 'string' && (url.startsWith('/api/yahoo') || url.startsWith('/api/status'))) {
+    // Yahoo, Status & Calendar serverless proxies must always hit the real backend, even in static mode
+    if (typeof url === 'string' && (url.startsWith('/api/yahoo') || url.startsWith('/api/status') || url.startsWith('/api/calendar'))) {
       return _nativeFetch(url, options);
     }
 
@@ -1984,6 +1984,17 @@
         }
 
         return makeJsonResponse(result);
+      }
+
+      if (path === '/api/calendar' && method === 'GET') {
+        try {
+          const resp = await _nativeFetch('/api/calendar');
+          if (resp.ok) {
+            const data = await resp.json();
+            return makeJsonResponse(data);
+          }
+        } catch (e) {}
+        return makeJsonResponse({ error: 'calendar upstream failed' }, 502);
       }
 
       return makeJsonResponse({ error: `Not found in static mode: ${path}` }, 404);
@@ -3616,6 +3627,9 @@
         if (btn.dataset.dock === 'portfolio') {
           renderPortfolioDashboard();
         }
+        if (btn.dataset.dock === 'calendar') {
+          loadAndRenderCalendar();
+        }
         if (dock.classList.contains('collapsed')) {
           dock.classList.remove('collapsed');
           toggleBtn.textContent = '▼';
@@ -4058,6 +4072,8 @@
         showToast('Error opening trade', 'error');
       }
     });
+
+    initCalendar();
   }
 
   // --- 7. Sidebar Panels: Watchlist, Orderbook & CSV Datasets ---
@@ -6336,6 +6352,222 @@
       totalsEl.textContent = `ჯამური P&L: ${totSign}$${totalPnl.toFixed(2)} (${totPctSign}${totalPct.toFixed(2)}%)`;
       totalsEl.className = `portfolio-totals-bar ${isTotalProfit ? 'bull' : 'bear'}`;
     }
+  }
+
+  // --- Economic Calendar Controller ---
+  const CALENDAR_WEEKDAYS = ['კვი', 'ორშ', 'სამ', 'ოთხ', 'ხუთ', 'პარ', 'შაბ'];
+  const CALENDAR_MONTHS = ['იან', 'თებ', 'მარ', 'აპრ', 'მაი', 'ივნ', 'ივლ', 'აგვ', 'სექ', 'ოქტ', 'ნოე', 'დეკ'];
+
+  let _calendarCache = null;
+  let _calendarLastFetched = 0;
+  let _calendarIsLoading = false;
+
+  function initCalendar() {
+    const refreshBtn = document.getElementById('btn-calendar-refresh');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', () => {
+        loadAndRenderCalendar(true);
+      });
+    }
+
+    // Auto-refresh every 10 minutes (only while the panel is active)
+    setInterval(() => {
+      const panel = document.getElementById('panel-calendar');
+      const dock = document.getElementById('bottom-dock');
+      const isActive = panel && panel.classList.contains('active') && dock && !dock.classList.contains('collapsed');
+      if (isActive && !document.hidden) {
+        loadAndRenderCalendar(true);
+      }
+    }, 10 * 60 * 1000);
+  }
+
+  async function loadAndRenderCalendar(force = false) {
+    const container = document.getElementById('calendar-content');
+    const refreshBtn = document.getElementById('btn-calendar-refresh');
+    if (!container) return;
+
+    const now = Date.now();
+    if (!force && _calendarCache && (now - _calendarLastFetched < 60000)) {
+      renderCalendarEvents(_calendarCache);
+      return;
+    }
+
+    if (_calendarIsLoading) return;
+    _calendarIsLoading = true;
+
+    if (refreshBtn) {
+      refreshBtn.disabled = true;
+      refreshBtn.style.opacity = '0.6';
+    }
+
+    try {
+      const resp = await apiFetch('/api/calendar');
+      if (!resp.ok) {
+        throw new Error(`Calendar fetch failed with status: ${resp.status}`);
+      }
+      const data = await resp.json();
+      if (!Array.isArray(data) || data.length === 0) {
+        _calendarCache = null;
+        container.innerHTML = '<div class="calendar-empty-state">კალენდარი დროებით მიუწვდომელია</div>';
+        return;
+      }
+      _calendarCache = data;
+      _calendarLastFetched = Date.now();
+      renderCalendarEvents(data);
+    } catch (err) {
+      console.warn('Calendar loading error:', err);
+      if (!_calendarCache || _calendarCache.length === 0) {
+        container.innerHTML = '<div class="calendar-empty-state">კალენდარი დროებით მიუწვდომელია</div>';
+      } else {
+        renderCalendarEvents(_calendarCache);
+      }
+    } finally {
+      _calendarIsLoading = false;
+      if (refreshBtn) {
+        refreshBtn.disabled = false;
+        refreshBtn.style.opacity = '1';
+      }
+    }
+  }
+
+  function renderCalendarEvents(events) {
+    const container = document.getElementById('calendar-content');
+    if (!container) return;
+
+    if (!Array.isArray(events) || events.length === 0) {
+      container.innerHTML = '<div class="calendar-empty-state">კალენდარი დროებით მიუწვდომელია</div>';
+      return;
+    }
+
+    const now = new Date();
+    const nowMs = now.getTime();
+
+    // Start of current week (Sunday 00:00:00)
+    const startOfWeek = new Date(now);
+    startOfWeek.setDate(now.getDate() - now.getDay());
+    startOfWeek.setHours(0, 0, 0, 0);
+
+    // End of current week (Next Sunday 00:00:00)
+    const endOfWeek = new Date(startOfWeek);
+    endOfWeek.setDate(startOfWeek.getDate() + 7);
+
+    // Only show the current week's events
+    const weekEvents = events.filter(item => {
+      if (!item || !item.date) return false;
+      const d = new Date(item.date);
+      if (isNaN(d.getTime())) return false;
+      return d >= startOfWeek && d < endOfWeek;
+    });
+
+    if (weekEvents.length === 0) {
+      container.innerHTML = '<div class="calendar-empty-state">კალენდარი დროებით მიუწვდომელია</div>';
+      return;
+    }
+
+    const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+    // Group events by local day key
+    const dayGroups = {};
+    for (const item of weekEvents) {
+      const d = new Date(item.date);
+      const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      if (!dayGroups[dayKey]) {
+        dayGroups[dayKey] = {
+          date: d,
+          dayKey,
+          isToday: (dayKey === todayKey),
+          events: []
+        };
+      }
+      dayGroups[dayKey].events.push(item);
+    }
+
+    // Sorting: ascending by time within each day; days ascending
+    const sortedDayKeys = Object.keys(dayGroups).sort();
+    for (const k of sortedDayKeys) {
+      dayGroups[k].events.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    }
+
+    let html = '';
+    for (const dayKey of sortedDayKeys) {
+      const grp = dayGroups[dayKey];
+      let headerText = '';
+      if (grp.isToday) {
+        headerText = 'დღეს';
+      } else {
+        const d = grp.date;
+        const dayName = CALENDAR_WEEKDAYS[d.getDay()];
+        const dd = String(d.getDate()).padStart(2, '0');
+        const monthName = CALENDAR_MONTHS[d.getMonth()];
+        headerText = `${dayName}, ${dd} ${monthName}`;
+      }
+
+      const groupClasses = ['calendar-day-group'];
+      if (grp.isToday) groupClasses.push('calendar-today');
+
+      html += `<div class="${groupClasses.join(' ')}" data-date="${dayKey}">`;
+      html += `<div class="calendar-day-header">${headerText}</div>`;
+      html += '<div class="calendar-events-list">';
+
+      for (const item of grp.events) {
+        const itemDate = new Date(item.date);
+        const itemMs = itemDate.getTime();
+        const diffMs = itemMs - nowMs;
+        const isSoon = diffMs >= 0 && diffMs <= 60 * 60 * 1000;
+        const isPast = itemMs < nowMs;
+
+        const hh = String(itemDate.getHours()).padStart(2, '0');
+        const mm = String(itemDate.getMinutes()).padStart(2, '0');
+        const timeStr = `${hh}:${mm}`;
+        const countryStr = escapeHtml(item.country || '');
+        const titleStr = escapeHtml(item.title || '');
+
+        // Impact badge: High -> red dot მაღალი, Medium -> orange dot საშუალო, Low -> gray dot დაბალი, Holiday -> gray უქმე
+        const imp = (item.impact || '').trim().toLowerCase();
+        let impactHtml = '';
+        if (imp === 'high') {
+          impactHtml = '<span class="calendar-impact-badge impact-high"><span class="impact-dot"></span>მაღალი</span>';
+        } else if (imp === 'medium') {
+          impactHtml = '<span class="calendar-impact-badge impact-medium"><span class="impact-dot"></span>საშუალო</span>';
+        } else if (imp === 'holiday') {
+          impactHtml = '<span class="calendar-impact-badge impact-holiday"><span class="impact-dot"></span>უქმე</span>';
+        } else {
+          impactHtml = '<span class="calendar-impact-badge impact-low"><span class="impact-dot"></span>დაბალი</span>';
+        }
+
+        // Forecast / Previous
+        const f = (item.forecast !== undefined && item.forecast !== null) ? String(item.forecast).trim() : '';
+        const p = (item.previous !== undefined && item.previous !== null) ? String(item.previous).trim() : '';
+        let metaHtml = '';
+        if (f && p) {
+          metaHtml = `<div class="calendar-event-meta">პროგნოზი: ${escapeHtml(f)} | წინა: ${escapeHtml(p)}</div>`;
+        } else if (f) {
+          metaHtml = `<div class="calendar-event-meta">პროგნოზი: ${escapeHtml(f)}</div>`;
+        } else if (p) {
+          metaHtml = `<div class="calendar-event-meta">წინა: ${escapeHtml(p)}</div>`;
+        }
+
+        const rowClasses = ['calendar-event-row'];
+        if (isSoon) rowClasses.push('calendar-event-soon');
+        if (isPast) rowClasses.push('calendar-event-past');
+
+        const soonSuffix = isSoon ? '<span class="calendar-soon-badge">მალე</span>' : '';
+
+        html += `<div class="${rowClasses.join(' ')}">`;
+        html += `<div class="calendar-event-time">${timeStr}</div>`;
+        html += `<div class="calendar-country-badge">${countryStr}</div>`;
+        html += '<div class="calendar-event-main">';
+        html += `<div class="calendar-event-title-line"><span class="calendar-event-title" title="${titleStr}">${titleStr}</span>${soonSuffix}</div>`;
+        if (metaHtml) html += metaHtml;
+        html += '</div>';
+        html += `<div class="calendar-event-impact">${impactHtml}</div>`;
+        html += '</div>';
+      }
+
+      html += '</div></div>';
+    }
+
+    container.innerHTML = html;
   }
 
   async function loadAlerts() {

@@ -331,6 +331,7 @@
             <button class="dock-tab-btn" data-dock="paper-trading">📈 Paper Trading Terminal</button>
             <button class="dock-tab-btn" data-dock="strategy-tester">🧪 Strategy Tester</button>
             <button class="dock-tab-btn" data-dock="market-screener">📊 Screener</button>
+            <button class="dock-tab-btn" data-dock="calendar">📅 კალენდარი</button>
             <button class="dock-tab-btn" data-dock="trading-journal">📓 Journal</button>
             <button class="dock-tab-btn" data-dock="portfolio">💼 პორტფელი</button>
           </div>
@@ -677,6 +678,21 @@
                     <tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">Click '🔄 Scan Market' to run multi-symbol technical screening.</td></tr>
                   </tbody>
                 </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Economic Calendar Tab -->
+          <div class="dock-panel" id="panel-calendar">
+            <div class="calendar-layout">
+              <div class="calendar-header">
+                <div class="calendar-title">ეკონომიკური კალენდარი</div>
+                <div class="calendar-actions">
+                  <button class="btn btn-sm btn-secondary" id="btn-calendar-refresh">განახლება</button>
+                </div>
+              </div>
+              <div class="calendar-content" id="calendar-content">
+                <div class="calendar-empty-state">იტვირთება...</div>
               </div>
             </div>
           </div>

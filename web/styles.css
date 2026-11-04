@@ -3695,4 +3695,245 @@ html, body {
   }
 }
 
+/* --- Economic Calendar Dock Tab --- */
+.calendar-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px;
+  min-height: 0;
+  height: 100%;
+}
+
+.calendar-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 6px 8px 6px;
+  border-bottom: 1px solid var(--border-color, #334155);
+}
+
+.calendar-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-main, #f8fafc);
+}
+
+.calendar-content {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 4px;
+}
+
+.calendar-day-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.calendar-day-header {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #94a3b8;
+  background: rgba(30, 41, 59, 0.6);
+  padding: 6px 10px;
+  border-radius: 4px;
+  border-left: 3px solid #64748b;
+}
+
+.calendar-day-group.calendar-today .calendar-day-header {
+  color: #38bdf8;
+  border-left-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.calendar-events-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.calendar-event-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.35);
+  border: 1px solid transparent;
+  border-left: 3px solid transparent;
+  transition: background 0.15s ease, opacity 0.15s ease;
+  min-height: 38px;
+}
+
+.calendar-event-row:hover {
+  background: rgba(30, 41, 59, 0.5);
+}
+
+/* Past events: opacity 0.5 */
+.calendar-event-row.calendar-event-past {
+  opacity: 0.5;
+}
+
+/* Events starting within next 60 min: amber left border + suffix მალე */
+.calendar-event-row.calendar-event-soon {
+  border-left: 3px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.calendar-event-time {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #94a3b8;
+  min-width: 44px;
+  flex-shrink: 0;
+}
+
+.calendar-country-badge {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  min-width: 36px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.calendar-event-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.calendar-event-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.calendar-event-title {
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.calendar-soon-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #f59e0b;
+  flex-shrink: 0;
+}
+
+.calendar-event-meta {
+  font-size: 0.72rem;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.calendar-impact-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.calendar-impact-badge .impact-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+/* Impact badge color themes */
+.calendar-impact-badge.impact-high {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+}
+.calendar-impact-badge.impact-high .impact-dot {
+  background-color: #ef4444;
+}
+
+.calendar-impact-badge.impact-medium {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+}
+.calendar-impact-badge.impact-medium .impact-dot {
+  background-color: #f59e0b;
+}
+
+.calendar-impact-badge.impact-low {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+.calendar-impact-badge.impact-low .impact-dot {
+  background-color: #94a3b8;
+}
+
+.calendar-impact-badge.impact-holiday {
+  color: #94a3b8;
+  background: rgba(100, 116, 139, 0.1);
+  border: 1px solid rgba(100, 116, 139, 0.2);
+}
+.calendar-impact-badge.impact-holiday .impact-dot {
+  background-color: #64748b;
+}
+
+.calendar-empty-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2.5rem 1rem;
+  color: #94a3b8;
+  font-size: 0.88rem;
+  text-align: center;
+  border: 1px dashed #334155;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.3);
+  margin: 1rem 0;
+}
+
+@media (max-width: 900px) {
+  .calendar-event-row {
+    min-height: 44px;
+    padding: 6px 8px;
+    gap: 8px;
+  }
+
+  .calendar-event-title {
+    max-width: 160px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
 
