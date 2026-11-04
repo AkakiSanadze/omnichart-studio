@@ -1907,8 +1907,7 @@
     btnSwitcher.addEventListener('click', (e) => {
       e.stopPropagation();
       const isHidden = menuSwitcher.classList.contains('hidden');
-      const menuChartType = document.getElementById('menu-chart-type');
-      if (menuChartType) menuChartType.classList.add('hidden');
+      closeAllDropdowns(menuSwitcher);
 
       if (isHidden) {
         positionThemeMenu();
@@ -2385,7 +2384,7 @@
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const isHidden = menu.classList.contains('hidden');
-      document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.add('hidden'));
+      closeAllDropdowns(menu);
       if (isHidden) {
         renderWorkspacesMenu();
         menu.classList.remove('hidden');
@@ -2808,14 +2807,61 @@
     }
   }
 
+  // --- Dropdown Management & Body Portaling for Mobile/PWA ---
+  let syncIndicatorModalFn = null;
+
+  function closeAllDropdowns(exceptMenu = null) {
+    document.querySelectorAll('.dropdown-menu').forEach(m => {
+      if (m !== exceptMenu) m.classList.add('hidden');
+    });
+  }
+
+  function portalDropdownMenusToBody() {
+    ['menu-tf-dropdown', 'menu-chart-type', 'menu-workspaces', 'menu-theme-switcher'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el && el.parentElement !== document.body) {
+        document.body.appendChild(el);
+      }
+    });
+
+    document.addEventListener('pointerdown', (e) => {
+      if (
+        !e.target.closest('.dropdown-menu') &&
+        !e.target.closest('.dropdown-wrapper') &&
+        !e.target.closest('#btn-tf-dropdown') &&
+        !e.target.closest('#btn-chart-type') &&
+        !e.target.closest('#btn-workspaces') &&
+        !e.target.closest('#btn-theme-switcher')
+      ) {
+        closeAllDropdowns();
+      }
+    }, { passive: true });
+  }
+
+  function openIndicatorsModal() {
+    closeAllDropdowns();
+    if (typeof syncIndicatorModalFn === 'function') {
+      syncIndicatorModalFn();
+    }
+    const indModal = document.getElementById('dialog-indicators');
+    if (indModal && !indModal.open) {
+      indModal.showModal();
+    }
+  }
+
   // --- 4. Top Toolbar Handlers ---
   function setupTopToolbar() {
+    portalDropdownMenusToBody();
+
     // Symbol Search Modal Trigger
     document.getElementById('btn-symbol-search').addEventListener('click', () => {
+      closeAllDropdowns();
       const modal = document.getElementById('dialog-symbol-search');
-      modal.showModal();
-      document.getElementById('input-search-symbol').focus();
-      renderSearchResults('');
+      if (modal && !modal.open) {
+        modal.showModal();
+        document.getElementById('input-search-symbol').focus();
+        renderSearchResults('');
+      }
     });
 
     // Pinned Timeframe Bar & TV Dropdown
@@ -2836,8 +2882,7 @@
     btnChartType.addEventListener('click', (e) => {
       e.stopPropagation();
       const isHidden = menuChartType.classList.contains('hidden');
-      const menuTheme = document.getElementById('menu-theme-switcher');
-      if (menuTheme) menuTheme.classList.add('hidden');
+      closeAllDropdowns(menuChartType);
 
       if (isHidden) {
         positionChartTypeMenu();
@@ -2885,7 +2930,7 @@
 
     // Indicators Modal Trigger
     document.getElementById('btn-open-indicators').addEventListener('click', () => {
-      document.getElementById('dialog-indicators').showModal();
+      openIndicatorsModal();
     });
 
     // Layout selector buttons
@@ -3388,10 +3433,16 @@
         "const overBought = params.overBought || 70;\n" +
         "const overSold = params.overSold || 30;\n\n" +
         "const ma = ta.sma(close, length);\n" +
-        "const uv_ov = close.map((c, i) => (ma[i] && ma[i] > 0) ? ((c - ma[i]) / ma[i]) * 100 : 0);\n\n" +
+        "const stdev = ta.stdev(close, length);\n" +
+        "const uv_ov = close.map((c, i) => {\n" +
+        "  if (!ma[i] || ma[i] <= 0) return 50;\n" +
+        "  const sd = (stdev[i] && stdev[i] > 0) ? stdev[i] : (ma[i] * 0.03);\n" +
+        "  const z = (c - ma[i]) / (2 * sd);\n" +
+        "  return Math.max(0, Math.min(100, 50 + z * 50));\n" +
+        "});\n\n" +
         "plot(uv_ov, { name: 'UV-OV', color: '#2563eb', width: 2 });\n" +
         "hline(overBought, { color: '#ef4444', dashed: true, label: `Overbought (${overBought})` });\n" +
-        "hline(0, { color: '#64748b', dashed: true, label: 'Zero Line (0)' });\n" +
+        "hline(50, { color: '#64748b', dashed: true, label: 'Fair Value (50)' });\n" +
         "hline(overSold, { color: '#10b981', dashed: true, label: `Oversold (${overSold})` });\n"
       ),
       halving_profit: (
@@ -3418,6 +3469,8 @@
       )
     };
 
+    presets.uv_ov = presets.uvov;
+
     scriptEditor.value = presets.ema_cross;
 
     selectPreset.addEventListener('change', () => {
@@ -3433,7 +3486,7 @@
       const activePane = state.panes[state.activeSlotIndex];
       if (!activePane) return;
       const code = scriptEditor.value;
-      const res = IndicatorsEngine.runCustomScript(code, activePane.getActiveCandles());
+      const res = IndicatorsEngine.runCustomScript(code, activePane.getActiveCandles(), { overlay: checkOverlay.checked });
 
       if (res.success) {
         activePane.setCustomScriptResults(res);
@@ -3665,6 +3718,20 @@
       });
     });
 
+    // Dismiss native dialogs when tapping/clicking backdrop outside dialog bounds
+    document.querySelectorAll('dialog.native-modal').forEach(dialog => {
+      dialog.addEventListener('click', (e) => {
+        const rect = dialog.getBoundingClientRect();
+        const isInDialog = (
+          rect.top <= e.clientY && e.clientY <= rect.top + rect.height &&
+          rect.left <= e.clientX && e.clientX <= rect.left + rect.width
+        );
+        if (!isInDialog) {
+          dialog.close();
+        }
+      });
+    });
+
     // Symbol Search Input filtering
     const searchInput = document.getElementById('input-search-symbol');
     searchInput.addEventListener('input', () => {
@@ -3718,15 +3785,15 @@
       { id: 'ind-volume', special: 'volume' },
 
       // Custom Pine Indicators (9)
-      { id: 'ind-halving-profit', type: 'HALVING_PROFIT', overlay: true },
-      { id: 'ind-adapt-efv', type: 'ADAPT_EFV', overlay: false },
-      { id: 'ind-fractal-harmonic', type: 'FRACTAL_HARMONIC', overlay: false },
-      { id: 'ind-boiling-point', type: 'BOILING_POINT', overlay: false },
-      { id: 'ind-btc-confluence', type: 'BTC_CONFLUENCE', overlay: false },
-      { id: 'ind-btc-confluence-pi', type: 'BTC_CONFLUENCE_PI', overlay: false },
-      { id: 'ind-global-liquidity', type: 'GLOBAL_LIQUIDITY', overlay: false },
-      { id: 'ind-global-m2', type: 'GLOBAL_M2', overlay: false },
-      { id: 'ind-uvov', type: 'UVOV', overlay: false }
+      { id: 'ind-halving-profit', type: 'HALVING_PROFIT', overlay: true, params: { profitStartWeeks: 40, profitEndWeeks: 80, dcaWeeks: 135 } },
+      { id: 'ind-adapt-efv', type: 'ADAPT_EFV', overlay: false, params: { length: 21, shortLength: 9, longLength: 50, energyType: 'RSI', freqType: 'Price Change', vibType: 'Stochastic' } },
+      { id: 'ind-fractal-harmonic', type: 'FRACTAL_HARMONIC', overlay: false, params: { fastLength: 5, slowLength: 20, signalLength: 9, rsiLength: 14, cciLength: 20, atrPeriod: 14 } },
+      { id: 'ind-boiling-point', type: 'BOILING_POINT', overlay: false, params: { minAccumulationDays: 240, btcDominance: 55.0 } },
+      { id: 'ind-btc-confluence', type: 'BTC_CONFLUENCE', overlay: false, params: { rsiLength: 14, macdFast: 12, macdSlow: 26, macdSignal: 9, stochLength: 14, obLevel: 75, osLevel: 25 } },
+      { id: 'ind-btc-confluence-pi', type: 'BTC_CONFLUENCE_PI', overlay: false, params: { rsiLength: 14, useWeeklyData: true, obLevel: 80, osLevel: 20 } },
+      { id: 'ind-global-liquidity', type: 'GLOBAL_LIQUIDITY', overlay: false, params: { smaLength: 14, rocLength: 14 } },
+      { id: 'ind-global-m2', type: 'GLOBAL_M2', overlay: false, params: { smaLength: 10 } },
+      { id: 'ind-uvov', type: 'UVOV', overlay: false, params: { length: 20, overBought: 70, overSold: 30 } }
     ];
 
     function matchesIndicator(ind, mapping) {
@@ -3772,6 +3839,7 @@
           }
           activePane.render();
           updateIndicatorsActiveCount();
+          saveWorkspacePanesState();
         });
       }
     });
@@ -3871,15 +3939,19 @@
       });
     });
 
+    syncIndicatorModalFn = () => {
+      syncIndicatorModalWithActivePane();
+      updateIndicatorsActiveCount();
+      if (indSearchInput) {
+        indSearchInput.value = '';
+        applyIndicatorFilter();
+      }
+    };
+
     const btnOpenInd = document.getElementById('btn-open-indicators');
     if (btnOpenInd) {
       btnOpenInd.addEventListener('click', () => {
-        syncIndicatorModalWithActivePane();
-        updateIndicatorsActiveCount();
-        if (indSearchInput) {
-          indSearchInput.value = '';
-          applyIndicatorFilter();
-        }
+        openIndicatorsModal();
       });
     }
 
@@ -4065,12 +4137,18 @@
   }
 
   function renderTimeframeBar() {
-    const tfGroup = document.getElementById('tf-selector');
-    if (!tfGroup) return;
-    tfGroup.innerHTML = '';
     const activePane = state.panes[state.activeSlotIndex];
     const currentTf = activePane ? activePane.options.interval : '1h';
     const normCur = currentTf.toUpperCase();
+
+    const lblActiveTf = document.getElementById('lbl-active-tf');
+    if (lblActiveTf) {
+      lblActiveTf.textContent = currentTf.toUpperCase();
+    }
+
+    const tfGroup = document.getElementById('tf-selector');
+    if (!tfGroup) return;
+    tfGroup.innerHTML = '';
 
     const tfsToRender = [...state.pinnedTfs];
     const hasCurrent = tfsToRender.some(t => t.toUpperCase() === normCur);
@@ -4162,7 +4240,7 @@
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const isHidden = menu.classList.contains('hidden');
-      document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.add('hidden'));
+      closeAllDropdowns(menu);
       if (isHidden) {
         renderTimeframeDropdownMenu();
         positionMenu();
@@ -4504,6 +4582,151 @@
           <input type="number" id="ind-set-d-smooth" class="form-input" min="1" max="50" value="${p.dSmooth || 3}">
         </div>
       `;
+    } else if (type === 'ADAPT_EFV') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Calculation Length (Period)</label>
+          <input type="number" id="ind-set-efv-len" class="form-input" min="1" max="200" value="${p.length || 21}">
+        </div>
+        <div class="field">
+          <label>Short Trend EMA</label>
+          <input type="number" id="ind-set-efv-short" class="form-input" min="1" max="100" value="${p.shortLength || 9}">
+        </div>
+        <div class="field">
+          <label>Long Trend EMA</label>
+          <input type="number" id="ind-set-efv-long" class="form-input" min="1" max="300" value="${p.longLength || 50}">
+        </div>
+        <div class="field">
+          <label>Energy Type</label>
+          <select id="ind-set-efv-energy" class="form-select">
+            <option value="RSI" ${(p.energyType || 'RSI') === 'RSI' ? 'selected' : ''}>RSI</option>
+            <option value="MFI" ${p.energyType === 'MFI' ? 'selected' : ''}>MFI (Money Flow)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Vibration Type</label>
+          <select id="ind-set-efv-vib" class="form-select">
+            <option value="Stochastic" ${(p.vibType || 'Stochastic') === 'Stochastic' ? 'selected' : ''}>Stochastic</option>
+            <option value="CCI" ${p.vibType === 'CCI' ? 'selected' : ''}>CCI</option>
+          </select>
+        </div>
+      `;
+    } else if (type === 'FRACTAL_HARMONIC') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Fast EMA Period</label>
+          <input type="number" id="ind-set-fh-fast" class="form-input" min="1" max="100" value="${p.fastLength || 5}">
+        </div>
+        <div class="field">
+          <label>Slow EMA Period</label>
+          <input type="number" id="ind-set-fh-slow" class="form-input" min="1" max="200" value="${p.slowLength || 20}">
+        </div>
+        <div class="field">
+          <label>Signal Period</label>
+          <input type="number" id="ind-set-fh-sig" class="form-input" min="1" max="100" value="${p.signalLength || 9}">
+        </div>
+        <div class="field">
+          <label>RSI Length</label>
+          <input type="number" id="ind-set-fh-rsi" class="form-input" min="1" max="100" value="${p.rsiLength || 14}">
+        </div>
+        <div class="field">
+          <label>CCI Length</label>
+          <input type="number" id="ind-set-fh-cci" class="form-input" min="1" max="100" value="${p.cciLength || 20}">
+        </div>
+      `;
+    } else if (type === 'BOILING_POINT') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Min Accumulation Days</label>
+          <input type="number" id="ind-set-bp-acc" class="form-input" min="10" max="1000" value="${p.minAccumulationDays || 240}">
+        </div>
+        <div class="field">
+          <label>BTC Dominance (%)</label>
+          <input type="number" id="ind-set-bp-dom" class="form-input" step="0.5" min="1" max="100" value="${p.btcDominance || 55.0}">
+        </div>
+      `;
+    } else if (type === 'BTC_CONFLUENCE') {
+      fieldsHtml += `
+        <div class="field">
+          <label>RSI Length</label>
+          <input type="number" id="ind-set-conf-rsi" class="form-input" min="1" max="100" value="${p.rsiLength || 14}">
+        </div>
+        <div class="field">
+          <label>Stochastic Length</label>
+          <input type="number" id="ind-set-conf-stoch" class="form-input" min="1" max="100" value="${p.stochLength || 14}">
+        </div>
+        <div class="field">
+          <label>Overbought Level (OB)</label>
+          <input type="number" id="ind-set-conf-ob" class="form-input" min="50" max="95" value="${p.obLevel || 75}">
+        </div>
+        <div class="field">
+          <label>Oversold Level (OS)</label>
+          <input type="number" id="ind-set-conf-os" class="form-input" min="5" max="50" value="${p.osLevel || 25}">
+        </div>
+      `;
+    } else if (type === 'BTC_CONFLUENCE_PI') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Overbought Level (OB)</label>
+          <input type="number" id="ind-set-pi-ob" class="form-input" min="50" max="95" value="${p.obLevel || 80}">
+        </div>
+        <div class="field">
+          <label>Oversold Level (OS)</label>
+          <input type="number" id="ind-set-pi-os" class="form-input" min="5" max="50" value="${p.osLevel || 20}">
+        </div>
+        <div class="field" style="display: flex; align-items: center; gap: 8px;">
+          <input type="checkbox" id="ind-set-pi-weekly" ${p.useWeeklyData !== false ? 'checked' : ''}>
+          <label for="ind-set-pi-weekly" style="margin:0;">Weekly Timeframe Scaling</label>
+        </div>
+      `;
+    } else if (type === 'GLOBAL_LIQUIDITY') {
+      fieldsHtml += `
+        <div class="field">
+          <label>SMA Period</label>
+          <input type="number" id="ind-set-liq-sma" class="form-input" min="1" max="100" value="${p.smaLength || 14}">
+        </div>
+        <div class="field">
+          <label>ROC Period</label>
+          <input type="number" id="ind-set-liq-roc" class="form-input" min="1" max="100" value="${p.rocLength || 14}">
+        </div>
+      `;
+    } else if (type === 'GLOBAL_M2') {
+      fieldsHtml += `
+        <div class="field">
+          <label>M2 SMA Period</label>
+          <input type="number" id="ind-set-m2-sma" class="form-input" min="1" max="100" value="${p.smaLength || 10}">
+        </div>
+      `;
+    } else if (type === 'UVOV') {
+      fieldsHtml += `
+        <div class="field">
+          <label>SMA Length</label>
+          <input type="number" id="ind-set-uvov-len" class="form-input" min="1" max="500" value="${p.length || 20}">
+        </div>
+        <div class="field">
+          <label>Overbought Threshold</label>
+          <input type="number" id="ind-set-uvov-ob" class="form-input" min="50" max="95" value="${p.overBought || 70}">
+        </div>
+        <div class="field">
+          <label>Oversold Threshold</label>
+          <input type="number" id="ind-set-uvov-os" class="form-input" min="5" max="50" value="${p.overSold || 30}">
+        </div>
+      `;
+    } else if (type === 'HALVING_PROFIT') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Profit Start (Weeks post-halving)</label>
+          <input type="number" id="ind-set-halv-start" class="form-input" min="1" max="150" value="${p.profitStartWeeks || 40}">
+        </div>
+        <div class="field">
+          <label>Profit End (Weeks post-halving)</label>
+          <input type="number" id="ind-set-halv-end" class="form-input" min="1" max="200" value="${p.profitEndWeeks || 80}">
+        </div>
+        <div class="field">
+          <label>DCA Milestone (Weeks post-halving)</label>
+          <input type="number" id="ind-set-halv-dca" class="form-input" min="50" max="300" value="${p.dcaWeeks || 135}">
+        </div>
+      `;
     } else {
       if (p.length !== undefined || ind.length !== undefined) {
         fieldsHtml += `
@@ -4591,6 +4814,71 @@
         if (!isNaN(stochL)) p.stochPeriod = stochL;
         if (!isNaN(kS)) p.kSmooth = kS;
         if (!isNaN(dS)) p.dSmooth = dS;
+      } else if (type === 'ADAPT_EFV') {
+        const l = parseInt(dialog.querySelector('#ind-set-efv-len')?.value);
+        const s = parseInt(dialog.querySelector('#ind-set-efv-short')?.value);
+        const lo = parseInt(dialog.querySelector('#ind-set-efv-long')?.value);
+        const e = dialog.querySelector('#ind-set-efv-energy')?.value;
+        const v = dialog.querySelector('#ind-set-efv-vib')?.value;
+        if (!isNaN(l)) p.length = l;
+        if (!isNaN(s)) p.shortLength = s;
+        if (!isNaN(lo)) p.longLength = lo;
+        if (e) p.energyType = e;
+        if (v) p.vibType = v;
+      } else if (type === 'FRACTAL_HARMONIC') {
+        const f = parseInt(dialog.querySelector('#ind-set-fh-fast')?.value);
+        const sl = parseInt(dialog.querySelector('#ind-set-fh-slow')?.value);
+        const sig = parseInt(dialog.querySelector('#ind-set-fh-sig')?.value);
+        const r = parseInt(dialog.querySelector('#ind-set-fh-rsi')?.value);
+        const c = parseInt(dialog.querySelector('#ind-set-fh-cci')?.value);
+        if (!isNaN(f)) p.fastLength = f;
+        if (!isNaN(sl)) p.slowLength = sl;
+        if (!isNaN(sig)) p.signalLength = sig;
+        if (!isNaN(r)) p.rsiLength = r;
+        if (!isNaN(c)) p.cciLength = c;
+      } else if (type === 'BOILING_POINT') {
+        const acc = parseInt(dialog.querySelector('#ind-set-bp-acc')?.value);
+        const dom = parseFloat(dialog.querySelector('#ind-set-bp-dom')?.value);
+        if (!isNaN(acc)) p.minAccumulationDays = acc;
+        if (!isNaN(dom)) p.btcDominance = dom;
+      } else if (type === 'BTC_CONFLUENCE') {
+        const r = parseInt(dialog.querySelector('#ind-set-conf-rsi')?.value);
+        const st = parseInt(dialog.querySelector('#ind-set-conf-stoch')?.value);
+        const ob = parseInt(dialog.querySelector('#ind-set-conf-ob')?.value);
+        const os = parseInt(dialog.querySelector('#ind-set-conf-os')?.value);
+        if (!isNaN(r)) p.rsiLength = r;
+        if (!isNaN(st)) p.stochLength = st;
+        if (!isNaN(ob)) p.obLevel = ob;
+        if (!isNaN(os)) p.osLevel = os;
+      } else if (type === 'BTC_CONFLUENCE_PI') {
+        const ob = parseInt(dialog.querySelector('#ind-set-pi-ob')?.value);
+        const os = parseInt(dialog.querySelector('#ind-set-pi-os')?.value);
+        const w = dialog.querySelector('#ind-set-pi-weekly')?.checked;
+        if (!isNaN(ob)) p.obLevel = ob;
+        if (!isNaN(os)) p.osLevel = os;
+        p.useWeeklyData = !!w;
+      } else if (type === 'GLOBAL_LIQUIDITY') {
+        const smaL = parseInt(dialog.querySelector('#ind-set-liq-sma')?.value);
+        const rocL = parseInt(dialog.querySelector('#ind-set-liq-roc')?.value);
+        if (!isNaN(smaL)) p.smaLength = smaL;
+        if (!isNaN(rocL)) p.rocLength = rocL;
+      } else if (type === 'GLOBAL_M2') {
+        const smaL = parseInt(dialog.querySelector('#ind-set-m2-sma')?.value);
+        if (!isNaN(smaL)) p.smaLength = smaL;
+      } else if (type === 'UVOV') {
+        const l = parseInt(dialog.querySelector('#ind-set-uvov-len')?.value);
+        const ob = parseInt(dialog.querySelector('#ind-set-uvov-ob')?.value);
+        const os = parseInt(dialog.querySelector('#ind-set-uvov-os')?.value);
+        if (!isNaN(l)) p.length = l;
+        if (!isNaN(ob)) p.overBought = ob;
+        if (!isNaN(os)) p.overSold = os;
+      } else if (type === 'HALVING_PROFIT') {
+        const st = parseInt(dialog.querySelector('#ind-set-halv-start')?.value);
+        const en = parseInt(dialog.querySelector('#ind-set-halv-end')?.value);
+        const dca = parseInt(dialog.querySelector('#ind-set-halv-dca')?.value);
+        if (!isNaN(st)) p.profitStartWeeks = st;
+        if (!isNaN(en)) p.profitEndWeeks = en;
+        if (!isNaN(dca)) p.dcaWeeks = dca;
       } else {
         const lenInput = dialog.querySelector('#ind-set-length');
         if (lenInput) {
@@ -5347,11 +5635,7 @@
 
           if (nav === 'indicators') {
             closeAllMobileSheets();
-            const indModal = document.getElementById('dialog-indicators');
-            if (indModal) {
-              if (typeof populateIndicatorsList === 'function') populateIndicatorsList();
-              indModal.showModal();
-            }
+            openIndicatorsModal();
             return;
           }
 

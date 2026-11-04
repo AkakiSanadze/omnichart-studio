@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=12">
+  <link rel="stylesheet" href="styles.css?v=13">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -50,7 +50,9 @@
           <button class="btn btn-tf" data-tf="1D">1D</button>
           <button class="btn btn-tf active" data-tf="1W">1W</button>
         </div>
-        <button id="btn-tf-dropdown" class="btn btn-tf-more" title="More Timeframes">▾</button>
+        <button id="btn-tf-dropdown" class="btn btn-tf-more" type="button" title="More Timeframes">
+          <span id="lbl-active-tf">1W</span> <span>▾</span>
+        </button>
         <div class="dropdown-menu hidden" id="menu-tf-dropdown"></div>
       </div>
 
@@ -320,11 +322,11 @@
                   <option value="btc_confluence_pi">5. BTC Confluence with Pi Cycle 2</option>
                   <option value="global_liquidity">6. Global Liquidity Index for Crypto</option>
                   <option value="global_m2">7. Global M2 Money Supply (USD)</option>
-                  <option value="uv_ov">8. Undervalued-Overvalued (UV-OV)</option>
+                  <option value="uvov">8. Undervalued-Overvalued (UV-OV)</option>
                   <option value="halving_profit">9. Bitcoin Halving Cycle Profit</option>
                 </optgroup>
                 <optgroup label="Standard Templates">
-                  <option value="ema_cross">EMA Crossover + Signals</option>
+                  <option value="ema_cross" selected>EMA Crossover + Signals</option>
                   <option value="keltner">Keltner Volatility Channel</option>
                   <option value="momentum">Custom RSI Momentum</option>
                 </optgroup>
@@ -1361,8 +1363,8 @@
   </div>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=12"></script>
-  <script src="chart_engine.js?v=12"></script>
-  <script src="app.js?v=12"></script>
+  <script src="indicators_engine.js?v=13"></script>
+  <script src="chart_engine.js?v=13"></script>
+  <script src="app.js?v=13"></script>
 </body>
 </html>

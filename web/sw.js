@@ -2,7 +2,7 @@
  * OmniChart Studio - Service Worker for PWA (Offline & Fast App Shell Loading)
  */
 
-const CACHE_NAME = 'omnichart-pwa-v12';
+const CACHE_NAME = 'omnichart-pwa-v14';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -50,12 +50,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 1. Static Assets (Cache First, fallback to Network)
+  // 1. Navigation / HTML pages (Network First with Cache Fallback for instant update on PWA launch)
+  if (req.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html')) {
+    event.respondWith(
+      fetch(req).then((networkRes) => {
+        if (networkRes && networkRes.ok) {
+          const clone = networkRes.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+        }
+        return networkRes;
+      }).catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // 2. Static Assets (Cache First, fallback to Network)
   if (
     url.origin === self.location.origin &&
-    (url.pathname === '/' ||
-     url.pathname.endsWith('.html') ||
-     url.pathname.endsWith('.css') ||
+    (url.pathname.endsWith('.css') ||
      url.pathname.endsWith('.js') ||
      url.pathname.endsWith('.json') ||
      url.pathname.endsWith('.png') ||

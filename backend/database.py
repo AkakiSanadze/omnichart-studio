@@ -435,10 +435,16 @@ DEFAULT_SCRIPTS = [
             "const overBought = params.overBought || 70;\n"
             "const overSold = params.overSold || 30;\n\n"
             "const ma = ta.sma(close, length);\n"
-            "const uv_ov = close.map((c, i) => (ma[i] && ma[i] > 0) ? ((c - ma[i]) / ma[i]) * 100 : 0);\n\n"
+            "const stdev = ta.stdev(close, length);\n"
+            "const uv_ov = close.map((c, i) => {\n"
+            "  if (!ma[i] || ma[i] <= 0) return 50;\n"
+            "  const sd = (stdev[i] && stdev[i] > 0) ? stdev[i] : (ma[i] * 0.03);\n"
+            "  const z = (c - ma[i]) / (2 * sd);\n"
+            "  return Math.max(0, Math.min(100, 50 + z * 50));\n"
+            "});\n\n"
             "plot(uv_ov, { name: 'UV-OV', color: '#2563eb', width: 2 });\n"
             "hline(overBought, { color: '#ef4444', dashed: true, label: `Overbought (${overBought})` });\n"
-            "hline(0, { color: '#64748b', dashed: true, label: 'Zero Line (0)' });\n"
+            "hline(50, { color: '#64748b', dashed: true, label: 'Fair Value (50)' });\n"
             "hline(overSold, { color: '#10b981', dashed: true, label: `Oversold (${overSold})` });\n"
         )
     },

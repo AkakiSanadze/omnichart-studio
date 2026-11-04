@@ -332,8 +332,15 @@ body.dark-terminal {
   scrollbar-width: none !important;
   -ms-overflow-style: none !important;
   flex: 1;
-  justify-content: flex-end;
+  justify-content: flex-start;
   min-width: 0;
+  touch-action: pan-x manipulation;
+}
+
+@media (min-width: 901px) {
+  .header-controls > :first-child {
+    margin-inline-start: auto;
+  }
 }
 
 .header-controls::-webkit-scrollbar,
@@ -519,8 +526,10 @@ body.dark-terminal {
   gap: 2px;
   min-width: 140px;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6);
-  z-index: 1000;
+  z-index: 9999;
   backdrop-filter: blur(8px);
+  touch-action: manipulation;
+  pointer-events: auto;
 }
 
 .dropdown-menu button {
@@ -2346,6 +2355,17 @@ body:not([data-theme="light"]) .tag-custom {
     display: none !important;
   }
 
+  .legend-ind-actions,
+  .subpane-tools {
+    opacity: 1 !important;
+  }
+
+  #dialog-indicators .indicators-modal-body {
+    touch-action: pan-y !important;
+    -webkit-overflow-scrolling: touch !important;
+    overscroll-behavior-y: contain !important;
+  }
+
   .layout-group {
     display: flex !important;
   }
@@ -2559,6 +2579,32 @@ body:not([data-theme="light"]) .tag-custom {
     display: none !important;
   }
 
+  /* მობილურზე 7 ცალკეული TF ღილაკის ნაცვლად ჩანს ერთი კომპაქტური დროპდაუნ-ღილაკი (მაგ. "1W ▾") */
+  #tf-selector {
+    display: none !important;
+  }
+
+  #btn-tf-dropdown {
+    background: rgba(59, 130, 246, 0.16) !important;
+    border: 1px solid rgba(59, 130, 246, 0.4) !important;
+    color: var(--color-accent) !important;
+    padding: 0.32rem 0.55rem !important;
+    font-size: 0.78rem !important;
+    min-height: 30px;
+  }
+
+  #btn-chart-type,
+  #btn-open-indicators {
+    padding: 0.32rem 0.55rem !important;
+    font-size: 0.76rem !important;
+    min-height: 30px;
+    flex-shrink: 0 !important;
+  }
+
+  #lbl-chart-type {
+    display: none;
+  }
+
   .chart-scale-controls {
     right: 60px !important;
     bottom: 22px !important;
@@ -2648,8 +2694,14 @@ body:not([data-theme="light"]) .tag-custom {
 }
 
 .btn-tf-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
   padding: 4px 6px;
   font-size: 0.75rem;
+  font-family: var(--font-mono);
+  font-weight: 700;
   background: transparent;
   border: 1px solid transparent;
   color: var(--text-muted);
@@ -2666,15 +2718,18 @@ body:not([data-theme="light"]) .tag-custom {
 #menu-tf-dropdown {
   position: fixed;
   min-width: 190px;
-  max-height: 400px;
+  max-height: min(400px, calc(100dvh - 120px));
   overflow-y: auto;
   background: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(12px);
-  z-index: 1000;
+  z-index: 9999;
   padding: 4px 0;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  pointer-events: auto;
 }
 
 .tf-group-header {

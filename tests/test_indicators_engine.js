@@ -251,6 +251,8 @@ console.log('Testing OmniChart Indicators Engine...');
   assert.strictEqual(efv.plots.length, 4, 'EFV should have 4 plots (Composite, Energy, Freq, Vib)');
   assert.strictEqual(efv.hlines.length, 2, 'EFV should have 2 hlines (70, 30)');
   assert(efv.plots[0].series.some(v => v !== null && v > 0), 'EFV composite must have positive values');
+  assert(efv.plots[0].series.every(v => v === null || (v >= 0 && v <= 100)), 'EFV composite must be clamped [0, 100]');
+  assert(efv.plots[3].series.every(v => v === null || (v >= 0 && v <= 100)), 'EFV vibration must be clamped [0, 100]');
   console.log('✔ Custom Indicator 1: Adaptive EFV Indicator passed');
 
   // (2) Fractal Harmonic Indicator
@@ -258,6 +260,7 @@ console.log('Testing OmniChart Indicators Engine...');
   assert(fh.success, 'Fractal Harmonic should compute successfully');
   assert.strictEqual(fh.plots.length, 1, 'Fractal Harmonic should have 1 oscillator plot');
   assert(fh.plots[0].series.some(v => v !== null && !isNaN(v)), 'Oscillator must have valid numeric values');
+  assert(fh.shapes.length >= 2, 'Fractal Harmonic should have BUY and SELL signal shapes');
   console.log('✔ Custom Indicator 2: Fractal Harmonic Indicator passed');
 
   // (3) Boiling Point Indicator
@@ -274,7 +277,7 @@ console.log('Testing OmniChart Indicators Engine...');
   assert(conf.success, 'BTC Confluence should compute successfully');
   assert.strictEqual(conf.plots.length, 1, 'BTC Confluence should have 1 combined plot');
   assert.strictEqual(conf.hlines.length, 2, 'BTC Confluence should have 2 hlines (80, 20)');
-  assert(conf.plots[0].series.some(v => v !== null && v > 0), 'Confluence must have valid numeric values');
+  assert(conf.plots[0].series.every(v => v === null || (v >= 0 && v <= 100)), 'Confluence values must be clamped in 0-100 range');
   console.log('✔ Custom Indicator 4: BTC Confluence Indicator passed');
 
   // (5) BTC Confluence with Pi Cycle 2
@@ -282,12 +285,14 @@ console.log('Testing OmniChart Indicators Engine...');
   assert(confPi.success, 'BTC Confluence with Pi Cycle should compute successfully');
   assert.strictEqual(confPi.plots.length, 3, 'BTC Confluence Pi should have 3 plots (Combined, Pi Line, Position Size)');
   assert(confPi.shapes.length >= 2, 'BTC Confluence Pi should have signal shapes');
+  assert(confPi.plots[2].series.every(v => v === null || (v >= 15 && v <= 100)), 'Position size % must be between 15% and 100%');
   console.log('✔ Custom Indicator 5: BTC Confluence with Pi Cycle 2 passed');
 
   // (6) Global Liquidity Index
   const liq = IndicatorsEngine.calculateGlobalLiquidity(testCandles);
   assert(liq.success, 'Global Liquidity should compute successfully');
   assert.strictEqual(liq.plots.length, 2, 'Global Liquidity should have 2 plots (Liquidity, Oscillator)');
+  assert(liq.plots[0].series.some(v => v !== null && v >= 0 && v <= 100), 'Liquidity index must be within 0-100 range');
   assert(liq.plots[1].series.some(v => v !== null && v >= 0 && v <= 100), 'Oscillator values must be within 0-100 range');
   console.log('✔ Custom Indicator 6: Global Liquidity Index for Crypto passed');
 
@@ -303,6 +308,7 @@ console.log('Testing OmniChart Indicators Engine...');
   assert(uvov.success, 'UV-OV should compute successfully');
   assert.strictEqual(uvov.plots.length, 1, 'UV-OV should have 1 plot');
   assert.strictEqual(uvov.hlines.length, 3, 'UV-OV should have 3 hlines');
+  assert(uvov.plots[0].series.every(v => v === null || (v >= 0 && v <= 100)), 'UV-OV values must be in 0-100 valuation range');
   console.log('✔ Custom Indicator 8: Undervalued-Overvalued Indicator passed');
 
   // (9) Bitcoin Halving Cycle Profit
@@ -311,7 +317,7 @@ console.log('Testing OmniChart Indicators Engine...');
   assert.strictEqual(halving.overlay, true, 'Bitcoin Halving Profit must be an overlay indicator');
   assert(halving.lines.length >= 1, 'Halving should have milestone vertical lines');
   assert(halving.labels.length >= 1, 'Halving should have milestone labels');
-  assert(halving.bands.length >= 1, 'Halving should have profit bands');
+  assert(halving.bands.length >= 2, 'Halving should have both Profit and DCA bands');
   console.log('✔ Custom Indicator 9: Bitcoin Halving Cycle Profit passed');
 
   // (10) Test running user Pine Script source directly through runCustomScript
@@ -332,6 +338,22 @@ console.log('Testing OmniChart Indicators Engine...');
     assert(res.success, `Pine Script #${idx + 1} execution must succeed`);
   }
   console.log('✔ Direct Pine Script Execution for all 9 scripts passed');
+
+  // (11) Test Script Studio JS Sandbox with ta.macd and overlay options
+  const sandboxScript = `
+    const macdData = ta.macd(close, 12, 26, 9);
+    const hist = close.map((_, i) => macdData.macd[i] - macdData.signal[i]);
+    plot(hist, { name: 'MACD Hist', color: '#10b981' });
+    plotBand(close, close, { name: 'Close Band' });
+    plotShape(crossover(close, ta.sma(close, 10)), { text: 'CROSS' });
+  `;
+  const sandboxRes = IndicatorsEngine.runCustomScript(sandboxScript, testCandles, { overlay: true });
+  assert(sandboxRes.success, 'Custom JS script execution in sandbox must succeed without error');
+  assert.strictEqual(sandboxRes.overlay, true, 'Overlay parameter must be respected in sandbox execution');
+  assert.strictEqual(sandboxRes.plots.length, 1, 'Sandbox script should have 1 plot');
+  assert.strictEqual(sandboxRes.bands.length, 1, 'Sandbox script should have 1 band');
+  assert.strictEqual(sandboxRes.shapes.length, 1, 'Sandbox script should have 1 shape');
+  console.log('✔ Script Studio JS Sandbox execution with ta.macd & overlay options passed');
 }
 
 console.log('\nAll Indicator, Math, Security & 9 Custom Indicators test suites passed successfully! 🎉');

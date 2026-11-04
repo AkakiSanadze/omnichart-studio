@@ -747,6 +747,24 @@ class ChartPane {
               if (l !== null && !isNaN(l) && l < min && l >= min * 0.5) min = l;
             }
           }
+        } else if (ind.type === 'HALVING_PROFIT') {
+          let hp = cache.overlays.get(indKey);
+          if (!hp) {
+            hp = IndicatorsEngine.calculateHalvingProfit(candles, params);
+            cache.overlays.set(indKey, hp);
+          }
+          if (hp && hp.bands) {
+            for (const b of hp.bands) {
+              if (b.upper && b.lower) {
+                for (let i = visRange.start; i <= visRange.end; i++) {
+                  const u = b.upper[i];
+                  const l = b.lower[i];
+                  if (u !== null && !isNaN(u) && u > max && u <= max * 1.5) max = u;
+                  if (l !== null && !isNaN(l) && l < min && l >= min * 0.5) min = l;
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -2430,19 +2448,9 @@ class ChartPane {
     }
     const customTypes = ['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV'];
     if (customTypes.includes(type)) {
-      if (!ind.scriptResult) {
-        if (type === 'ADAPT_EFV') ind.scriptResult = IndicatorsEngine.calculateAdaptiveEFV(candles, ind.params);
-        else if (type === 'FRACTAL_HARMONIC') ind.scriptResult = IndicatorsEngine.calculateFractalHarmonic(candles, ind.params);
-        else if (type === 'BOILING_POINT') ind.scriptResult = IndicatorsEngine.calculateBoilingPoint(candles, ind.params);
-        else if (type === 'BTC_CONFLUENCE') ind.scriptResult = IndicatorsEngine.calculateBtcConfluence(candles, ind.params);
-        else if (type === 'BTC_CONFLUENCE_PI') ind.scriptResult = IndicatorsEngine.calculateBtcConfluencePi(candles, ind.params);
-        else if (type === 'GLOBAL_LIQUIDITY') ind.scriptResult = IndicatorsEngine.calculateGlobalLiquidity(candles, ind.params);
-        else if (type === 'GLOBAL_M2') ind.scriptResult = IndicatorsEngine.calculateGlobalM2(candles, ind.params);
-        else if (type === 'UVOV') ind.scriptResult = IndicatorsEngine.calculateUVOV(candles, ind.params);
-      }
-      if (ind.scriptResult) {
+      const res = this._ensureSubpaneScriptResult(ind, candles);
+      if (res) {
         let minVal = Infinity, maxVal = -Infinity;
-        const res = ind.scriptResult;
         const vStart = visRange?.start || 0;
         const vEnd = visRange?.end || candles.length - 1;
         for (const p of (res.plots || [])) {
@@ -2968,26 +2976,40 @@ class ChartPane {
         }
         ctx.stroke();
         ctx.restore();
-      } else if ((['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV'].includes(ind.type)) && (ind.scriptResult || this._ensureSubpaneScriptResult(ind, candles))) {
-        this._renderCustomSubpaneContent(ind.scriptResult, ind, candles, visRange, chartW, topY, botY, h, theme);
+      } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV'].includes(ind.type)) {
+        const res = this._ensureSubpaneScriptResult(ind, candles);
+        if (res) {
+          this._renderCustomSubpaneContent(res, ind, candles, visRange, chartW, topY, botY, h, theme);
+        }
       }
       ctx.restore();
     }
   }
 
   _ensureSubpaneScriptResult(ind, candles) {
-    if (ind.scriptResult) return ind.scriptResult;
+    if (!candles || candles.length === 0) return null;
+    if (ind.id === 'custom_script_subpane' && ind.scriptResult) return ind.scriptResult;
+
+    const cache = this._ensureIndicatorCache(candles);
     const type = ind.type;
     const p = ind.params || {};
-    if (type === 'ADAPT_EFV') ind.scriptResult = IndicatorsEngine.calculateAdaptiveEFV(candles, p);
-    else if (type === 'FRACTAL_HARMONIC') ind.scriptResult = IndicatorsEngine.calculateFractalHarmonic(candles, p);
-    else if (type === 'BOILING_POINT') ind.scriptResult = IndicatorsEngine.calculateBoilingPoint(candles, p);
-    else if (type === 'BTC_CONFLUENCE') ind.scriptResult = IndicatorsEngine.calculateBtcConfluence(candles, p);
-    else if (type === 'BTC_CONFLUENCE_PI') ind.scriptResult = IndicatorsEngine.calculateBtcConfluencePi(candles, p);
-    else if (type === 'GLOBAL_LIQUIDITY') ind.scriptResult = IndicatorsEngine.calculateGlobalLiquidity(candles, p);
-    else if (type === 'GLOBAL_M2') ind.scriptResult = IndicatorsEngine.calculateGlobalM2(candles, p);
-    else if (type === 'UVOV') ind.scriptResult = IndicatorsEngine.calculateUVOV(candles, p);
-    return ind.scriptResult;
+    const cacheKey = `${ind.id || type}_${JSON.stringify(p)}_${type === 'CUSTOM' ? (ind.code || '') : ''}`;
+    let res = cache.subpanes.get(cacheKey);
+    if (!res) {
+      if (type === 'ADAPT_EFV') res = IndicatorsEngine.calculateAdaptiveEFV(candles, p);
+      else if (type === 'FRACTAL_HARMONIC') res = IndicatorsEngine.calculateFractalHarmonic(candles, p);
+      else if (type === 'BOILING_POINT') res = IndicatorsEngine.calculateBoilingPoint(candles, p);
+      else if (type === 'BTC_CONFLUENCE') res = IndicatorsEngine.calculateBtcConfluence(candles, p);
+      else if (type === 'BTC_CONFLUENCE_PI') res = IndicatorsEngine.calculateBtcConfluencePi(candles, p);
+      else if (type === 'GLOBAL_LIQUIDITY') res = IndicatorsEngine.calculateGlobalLiquidity(candles, p);
+      else if (type === 'GLOBAL_M2') res = IndicatorsEngine.calculateGlobalM2(candles, p);
+      else if (type === 'UVOV') res = IndicatorsEngine.calculateUVOV(candles, p);
+      else if (type === 'CUSTOM' && ind.code) res = IndicatorsEngine.runCustomScript(ind.code, candles, p);
+      if (res) {
+        cache.subpanes.set(cacheKey, res);
+      }
+    }
+    return res;
   }
 
   _renderCustomSubpaneContent(res, ind, candles, visRange, chartW, topY, botY, h, theme) {
@@ -3369,6 +3391,8 @@ class ChartPane {
   }
 
   _initLegendEvents() {
+    this.legendEl.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+    this.legendEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.legendEl.addEventListener('click', (e) => {
       const collapseBtn = e.target.closest('.legend-collapse-btn');
       if (collapseBtn) {
@@ -3463,9 +3487,9 @@ class ChartPane {
         const isHidden = !!ind.hidden;
         const params = ind.params || {};
         const color = ind.color || params.color || '#3b82f6';
-        const indName = String(ind.name || ind.title || ind.type || ind.id || 'Indicator').toUpperCase();
+        const indName = ind.type === 'HALVING_PROFIT' ? 'Bitcoin Halving Profit Cycle' : String(ind.name || ind.title || ind.type || ind.id || 'Indicator').toUpperCase();
         const paramLen = params.length || params.period || params.fast || ind.length || ind.period || ind.fast || '';
-        const label = paramLen ? `${indName} (${paramLen})` : indName;
+        const label = (ind.type === 'HALVING_PROFIT') ? indName : (paramLen ? `${indName} (${paramLen})` : indName);
         html += `
           <div class="legend-ind-row ${isHidden ? 'ind-hidden' : ''}" data-id="${this._escapeHtml(String(ind.id || ind.name || ind.type))}">
             <span class="legend-ind-dot" style="background:${color}"></span>
@@ -3510,6 +3534,8 @@ class ChartPane {
   }
 
   _initSubpaneHeaderEvents() {
+    this.subpaneHeadersContainer.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+    this.subpaneHeadersContainer.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.subpaneHeadersContainer.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-sub-action]');
       if (!btn) return;
@@ -3603,10 +3629,24 @@ class ChartPane {
       const color = ind.color || ind.params?.color || '#3b82f6';
       const indName = String(ind.name || ind.title || ind.type || ind.id || 'Indicator').toUpperCase();
       const paramLen = ind.params?.length || ind.params?.period || ind.params?.fast || ind.length || ind.period || ind.fast || '';
-      let label = paramLen ? `${indName} (${paramLen})` : indName;
+      const customNames = {
+        ADAPT_EFV: `Adaptive EFV (${ind.params?.length || 21})`,
+        FRACTAL_HARMONIC: `Fractal Harmonic (${ind.params?.rsiLength || 14}, ${ind.params?.fastLength || 5}/${ind.params?.slowLength || 20})`,
+        BOILING_POINT: `Boiling Point (${ind.params?.rsiLen || 14}, ${ind.params?.bbLen || 20})`,
+        BTC_CONFLUENCE: `BTC Confluence (7-Factor)`,
+        BTC_CONFLUENCE_PI: `BTC Confluence + Pi Cycle 2`,
+        GLOBAL_LIQUIDITY: `Global Liquidity Index (${ind.params?.smaLength || 14})`,
+        GLOBAL_M2: `Global M2 (${ind.params?.smaLength || 10} SMA)`,
+        UVOV: `UV-OV (${ind.params?.length || 20})`,
+        CUSTOM: String(ind.name || 'Custom Script')
+      };
+      let label = customNames[ind.type] || (paramLen ? `${indName} (${paramLen})` : indName);
 
       let valText = '';
       if (candles && candles.length > 0) {
+        const hoverIdx = (this.crosshair && this.crosshair.active && this.crosshair.barIndex >= 0 && this.crosshair.barIndex < candles.length)
+          ? this.crosshair.barIndex
+          : candles.length - 1;
         const indKey = `${ind.id || ind.type}_${JSON.stringify(ind.params || {})}`;
         if (ind.type === 'RSI') {
           let rsiVals = cache.subpanes.get(indKey);
@@ -3614,7 +3654,7 @@ class ChartPane {
             rsiVals = IndicatorsEngine.rsi(closes, ind.params?.length || 14);
             cache.subpanes.set(indKey, rsiVals);
           }
-          const v = rsiVals[rsiVals.length - 1];
+          const v = rsiVals[hoverIdx];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(1)}` : '';
         } else if (ind.type === 'MACD') {
           let res = cache.subpanes.get(indKey);
@@ -3622,9 +3662,9 @@ class ChartPane {
             res = IndicatorsEngine.macd(closes, ind.params?.fast || 12, ind.params?.slow || 26, ind.params?.signal || 9);
             cache.subpanes.set(indKey, res);
           }
-          const m = res.macd[res.macd.length - 1];
-          const sig = res.signal[res.signal.length - 1];
-          const h = res.hist[res.hist.length - 1];
+          const m = res.macd[hoverIdx];
+          const sig = res.signal[hoverIdx];
+          const h = res.hist[hoverIdx];
           valText = m !== null && !isNaN(m) ? (isMobile ? `: ${m.toFixed(1)} / ${sig ? sig.toFixed(1) : '--'}` : `: ${m.toFixed(2)} / ${sig ? sig.toFixed(2) : '--'} / ${h ? h.toFixed(2) : '--'}`) : '';
         } else if (ind.type === 'STOCH_RSI') {
           let srsi = cache.subpanes.get(indKey);
@@ -3632,8 +3672,8 @@ class ChartPane {
             srsi = IndicatorsEngine.stochRsi(closes, ind.params?.rsiPeriod || 14, ind.params?.stochPeriod || 14, ind.params?.kSmooth || 3, ind.params?.dSmooth || 3);
             cache.subpanes.set(indKey, srsi);
           }
-          const k = srsi.k[srsi.k.length - 1];
-          const d = srsi.d[srsi.d.length - 1];
+          const k = srsi.k[hoverIdx];
+          const d = srsi.d[hoverIdx];
           valText = k !== null && !isNaN(k) ? (isMobile ? `: K ${k.toFixed(0)} | D ${d ? d.toFixed(0) : '--'}` : `: K ${k.toFixed(1)} | D ${d ? d.toFixed(1) : '--'}`) : '';
         } else if (ind.type === 'ATR') {
           let atrVals = cache.subpanes.get(indKey);
@@ -3641,7 +3681,7 @@ class ChartPane {
             atrVals = IndicatorsEngine.atr(candles, ind.params?.length || 14);
             cache.subpanes.set(indKey, atrVals);
           }
-          const v = atrVals[atrVals.length - 1];
+          const v = atrVals[hoverIdx];
           valText = v !== null && !isNaN(v) ? `: ${this.formatPrice(v)}` : '';
         } else if (ind.type === 'OBV') {
           let obvVals = cache.subpanes.get(indKey);
@@ -3649,7 +3689,7 @@ class ChartPane {
             obvVals = IndicatorsEngine.obv(candles);
             cache.subpanes.set(indKey, obvVals);
           }
-          const v = obvVals[obvVals.length - 1];
+          const v = obvVals[hoverIdx];
           valText = v !== null && !isNaN(v) ? `: ${Math.round(v).toLocaleString()}` : '';
         } else if (ind.type === 'STOCH') {
           let stoch = cache.subpanes.get(indKey);
@@ -3657,8 +3697,8 @@ class ChartPane {
             stoch = IndicatorsEngine.stochastic(candles, ind.params?.period || 14, ind.params?.smoothK || 3, ind.params?.smoothD || 3);
             cache.subpanes.set(indKey, stoch);
           }
-          const k = stoch.k[stoch.k.length - 1];
-          const d = stoch.d[stoch.d.length - 1];
+          const k = stoch.k[hoverIdx];
+          const d = stoch.d[hoverIdx];
           valText = k !== null && !isNaN(k) ? `: %K ${k.toFixed(1)} | %D ${d ? d.toFixed(1) : '--'}` : '';
         } else if (ind.type === 'CCI') {
           let cciVals = cache.subpanes.get(indKey);
@@ -3666,7 +3706,7 @@ class ChartPane {
             cciVals = IndicatorsEngine.cci(candles, ind.params?.period || 20);
             cache.subpanes.set(indKey, cciVals);
           }
-          const v = cciVals[cciVals.length - 1];
+          const v = cciVals[hoverIdx];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(1)}` : '';
         } else if (ind.type === 'WILLIAMS_R') {
           let wrVals = cache.subpanes.get(indKey);
@@ -3674,7 +3714,7 @@ class ChartPane {
             wrVals = IndicatorsEngine.williamsR(candles, ind.params?.period || 14);
             cache.subpanes.set(indKey, wrVals);
           }
-          const v = wrVals[wrVals.length - 1];
+          const v = wrVals[hoverIdx];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(1)}` : '';
         } else if (ind.type === 'ADX') {
           let res = cache.subpanes.get(indKey);
@@ -3682,7 +3722,7 @@ class ChartPane {
             res = IndicatorsEngine.adx(candles, ind.params?.period || 14);
             cache.subpanes.set(indKey, res);
           }
-          const v = res.adx[res.adx.length - 1];
+          const v = res.adx[hoverIdx];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(1)}` : '';
         } else if (ind.type === 'MFI') {
           let mfiVals = cache.subpanes.get(indKey);
@@ -3690,7 +3730,7 @@ class ChartPane {
             mfiVals = IndicatorsEngine.mfi(candles, ind.params?.period || 14);
             cache.subpanes.set(indKey, mfiVals);
           }
-          const v = mfiVals[mfiVals.length - 1];
+          const v = mfiVals[hoverIdx];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(1)}` : '';
         } else if (ind.type === 'AO') {
           let aoVals = cache.subpanes.get(indKey);
@@ -3698,7 +3738,7 @@ class ChartPane {
             aoVals = IndicatorsEngine.awesomeOscillator(candles);
             cache.subpanes.set(indKey, aoVals);
           }
-          const v = aoVals[aoVals.length - 1];
+          const v = aoVals[hoverIdx];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(2)}` : '';
         } else if (ind.type === 'CMF') {
           let cmfVals = cache.subpanes.get(indKey);
@@ -3706,8 +3746,31 @@ class ChartPane {
             cmfVals = IndicatorsEngine.cmf(candles, ind.params?.period || 20);
             cache.subpanes.set(indKey, cmfVals);
           }
-          const v = cmfVals[cmfVals.length - 1];
+          const v = cmfVals[hoverIdx];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(2)}` : '';
+        } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV'].includes(ind.type)) {
+          const res = this._ensureSubpaneScriptResult(ind, candles);
+          if (res && res.plots && res.plots.length > 0) {
+            const parts = [];
+            for (const p of res.plots) {
+              const v = p.series ? p.series[hoverIdx] : null;
+              if (v !== null && !isNaN(v)) {
+                const pTitle = p.name || p.title || 'Val';
+                parts.push(`${pTitle}: ${v.toFixed(1)}`);
+              }
+            }
+            if (res.shapes && res.shapes.length > 0) {
+              for (const sh of res.shapes) {
+                if (sh.conditions && sh.conditions[hoverIdx]) {
+                  const sigText = sh.text || 'SIGNAL';
+                  parts.push(`[${sigText}]`);
+                }
+              }
+            }
+            if (parts.length > 0) {
+              valText = ': ' + (isMobile ? parts.slice(0, 2).join(' | ') : parts.join(' | '));
+            }
+          }
         }
       }
 
@@ -4035,6 +4098,7 @@ class ChartPane {
     this.canvas.addEventListener('dblclick', this._onDoubleClickBound);
 
     // Touch support for mobile & tablet
+    this._isTouchingCanvas = false;
     this.canvas.addEventListener('touchstart', this._onTouchStartBound, { passive: false });
     window.addEventListener('touchmove', this._onTouchMoveBound, { passive: false });
     window.addEventListener('touchend', this._onTouchEndBound, { passive: false });
@@ -4707,6 +4771,7 @@ class ChartPane {
 
   _onTouchStart(e) {
     if (!e.touches || e.touches.length === 0) return;
+    this._isTouchingCanvas = true;
 
     if (this._glideRaf) cancelAnimationFrame(this._glideRaf);
 
@@ -4763,7 +4828,7 @@ class ChartPane {
   }
 
   _onTouchMove(e) {
-    if (!e.touches || e.touches.length === 0) return;
+    if (!this._isTouchingCanvas || !e.touches || e.touches.length === 0) return;
 
     // 2-finger pinch zoom centered on midpoint
     if (e.touches.length === 2 && this._pinchDist) {
@@ -4820,6 +4885,11 @@ class ChartPane {
   }
 
   _onTouchEnd(e) {
+    if (!this._isTouchingCanvas) return;
+    if (!e.touches || e.touches.length === 0) {
+      this._isTouchingCanvas = false;
+    }
+
     if (this._longPressTimer) {
       clearTimeout(this._longPressTimer);
       this._longPressTimer = null;
