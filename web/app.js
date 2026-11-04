@@ -3137,37 +3137,32 @@
     }, { passive: true });
   }
 
-  function setupMobileDropdownTaps() {
-    const pairs = [
-      ['btn-tf-dropdown', 'menu-tf-dropdown'],
-      ['btn-chart-type', 'menu-chart-type'],
-      ['btn-workspaces', 'menu-workspaces'],
-      ['btn-theme-switcher', 'menu-theme-switcher']
-    ];
-    pairs.forEach(([btnId, menuId]) => {
-      const btn = document.getElementById(btnId);
-      if (!btn) return;
-      let startX = 0, startY = 0, startT = 0;
-      btn.addEventListener('touchstart', (e) => {
-        const t = e.changedTouches && e.changedTouches[0];
-        if (t) { startX = t.clientX; startY = t.clientY; startT = Date.now(); }
-      }, { passive: true });
-      btn.addEventListener('touchend', (e) => {
-        const t = e.changedTouches && e.changedTouches[0];
-        if (!t) return;
-        const dist = Math.hypot(t.clientX - startX, t.clientY - startY);
-        const dt = Date.now() - startT;
-        // A real tap: small movement, short press. The synthesized click may be
-        // swallowed by native scrolling (tap does nothing) or double-fire after
-        // our own toggle. preventDefault() on touchend suppresses the browser's
-        // synthetic click, then we toggle exactly once via the existing handler.
-        if (dist < 12 && dt < 500) {
-          e.preventDefault();
-          btn.click(); // toggle via the existing click handler (opens OR closes)
-        }
-      }, { passive: false });
-    });
-    // Close menus when the header is horizontally scrolled (fixed menus would drift off their buttons)
+  function setupMobileTapReliability() {
+    const CONTAINERS = '.header-controls, .dock-header, .mobile-bottom-nav';
+    const starts = new Map(); // touch identifier -> {x, y, t}
+    document.addEventListener('touchstart', (e) => {
+      const t = e.changedTouches && e.changedTouches[0];
+      if (t) starts.set(t.identifier, { x: t.clientX, y: t.clientY, t: Date.now() });
+    }, { passive: true });
+    document.addEventListener('touchend', (e) => {
+      const t = e.changedTouches && e.changedTouches[0];
+      if (!t) return;
+      const s = starts.get(t.identifier);
+      starts.delete(t.identifier);
+      if (!s) return;
+      const btn = e.target && e.target.closest ? e.target.closest('button') : null;
+      if (!btn || !btn.closest(CONTAINERS)) return;
+      const dist = Math.hypot(t.clientX - s.x, t.clientY - s.y);
+      const dt = Date.now() - s.t;
+      if (dist < 12 && dt < 600) {
+        // A clean tap: guarantee exactly one activation even if native scrolling
+        // swallowed the synthesized click. preventDefault stops the browser's own
+        // click, preventing a double toggle.
+        e.preventDefault();
+        btn.click();
+      }
+    }, { passive: false });
+    // Close menus when the top toolbar is horizontally scrolled (fixed menus would drift)
     const hc = document.querySelector('.header-controls');
     if (hc) {
       let lastScrollLeft = hc.scrollLeft;
@@ -3194,7 +3189,7 @@
   // --- 4. Top Toolbar Handlers ---
   function setupTopToolbar() {
     portalDropdownMenusToBody();
-    setupMobileDropdownTaps();
+    setupMobileTapReliability();
 
     // Symbol Search Modal Trigger
     document.getElementById('btn-symbol-search').addEventListener('click', () => {

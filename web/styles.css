@@ -2443,6 +2443,22 @@ body:not([data-theme="light"]) .tag-custom {
     height: 72vh !important;
   }
 
+  /* Bottom dock header fit for mobile (<= 390px) */
+  .dock-header {
+    gap: 0.25rem;
+    padding: 0 0.4rem;
+  }
+
+  .dock-tabs {
+    gap: 0.25rem;
+  }
+
+  .dock-header button {
+    padding-left: 0.45rem;
+    padding-right: 0.45rem;
+    font-size: 0.68rem;
+  }
+
   /* Main chart area fills entire screen */
   .studio-body {
     position: relative;
@@ -2534,6 +2550,11 @@ body:not([data-theme="light"]) .tag-custom {
   .paper-trading-layout {
     grid-template-columns: 1fr;
     gap: 1rem;
+  }
+
+  /* Paper trading order form wraps instead of clipping */
+  .order-row {
+    flex-wrap: wrap;
   }
 
   /* Native modals on mobile */
