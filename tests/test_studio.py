@@ -154,6 +154,39 @@ class TestOmniChartStudio(unittest.TestCase):
         self.assertEqual(alerts_after[0]["active"], 0)
         self.assertEqual(alerts_after[0]["triggered"], 1)
 
+    # 5b. Smart Alerts 2.0 (Indicators & Repeat Mode)
+    def test_smart_alerts_indicator_and_repeat(self):
+        # Create an indicator alert with REPEAT mode
+        rsi_alert = add_alert({
+            "symbol": "ETHUSDT",
+            "condition": "RSI_ABOVE",
+            "targetPrice": 70.0,
+            "message": "ETH RSI > 70 Overbought",
+            "alertType": "INDICATOR",
+            "repeatMode": "REPEAT",
+            "cooldownSec": 30,
+            "config": {"rsiPeriod": 14}
+        }, db_path=self.tmp_db)
+
+        self.assertEqual(rsi_alert["repeat_mode"], "REPEAT")
+        self.assertEqual(rsi_alert["alert_type"], "INDICATOR")
+        self.assertEqual(rsi_alert["cooldown_sec"], 30)
+
+        # First trigger
+        ok1 = mark_alert_triggered(rsi_alert["id"], db_path=self.tmp_db)
+        self.assertTrue(ok1)
+        al1 = get_alerts("ETHUSDT", db_path=self.tmp_db)[0]
+        self.assertEqual(al1["active"], 1)  # Stays active because REPEAT mode
+        self.assertEqual(al1["triggered"], 1)
+        self.assertEqual(al1["trigger_count"], 1)
+
+        # Second trigger (after cooldown)
+        ok2 = mark_alert_triggered(rsi_alert["id"], db_path=self.tmp_db)
+        self.assertTrue(ok2)
+        al2 = get_alerts("ETHUSDT", db_path=self.tmp_db)[0]
+        self.assertEqual(al2["active"], 1)
+        self.assertEqual(al2["trigger_count"], 2)
+
     # 6. CSV / JSON Dataset Parser
     def test_parse_imported_candles(self):
         csv_sample = (
@@ -588,6 +621,106 @@ class TestOmniChartStudio(unittest.TestCase):
         self.assertLessEqual(parsed[0]["low"], min(parsed[0]["open"], parsed[0]["close"]))
         # Non-negative volume
         self.assertGreaterEqual(parsed[1]["volume"], 0.0)
+
+    # 19. Full Studio Backup & Restore
+    def test_full_backup_and_restore(self):
+        from backend.database import export_full_backup, import_full_backup, save_drawing, add_alert
+
+        save_drawing({
+            "id": "drw_test_backup",
+            "symbol": "BTCUSDT",
+            "toolType": "trendline",
+            "points": [{"barIndex": 1, "price": 50000}],
+            "style": {"color": "#3b82f6"}
+        }, db_path=self.tmp_db)
+
+        add_alert({
+            "symbol": "BTCUSDT",
+            "condition": "CROSS_ABOVE",
+            "targetPrice": 95000.0,
+            "message": "ATH Alert"
+        }, db_path=self.tmp_db)
+
+        backup = export_full_backup(db_path=self.tmp_db)
+        self.assertIn("workspaces", backup)
+        self.assertIn("drawings", backup)
+        self.assertIn("alerts", backup)
+        self.assertEqual(backup["version"], "2.0")
+        self.assertTrue(any(d["id"] == "drw_test_backup" for d in backup["drawings"]))
+
+        # Restore into another payload
+        restore_res = import_full_backup(backup, db_path=self.tmp_db)
+        self.assertTrue(restore_res["success"])
+        self.assertGreaterEqual(restore_res["restored"]["drawings"], 1)
+
+    # 18. Crypto Futures Derivatives Metrics
+    def test_futures_metrics_api(self):
+        from backend.market_data import get_futures_metrics
+
+        # Test all metrics
+        metrics = get_futures_metrics("BTCUSDT", metric="all", interval="1h", limit=30)
+        self.assertEqual(metrics["symbol"], "BTCUSDT")
+        self.assertIn("funding", metrics)
+        self.assertIn("openInterest", metrics)
+        self.assertIn("longShortRatio", metrics)
+        self.assertEqual(len(metrics["funding"]), 30)
+        self.assertEqual(len(metrics["openInterest"]), 30)
+        self.assertEqual(len(metrics["longShortRatio"]), 30)
+
+        # Verify funding rate item structure
+        f0 = metrics["funding"][0]
+        self.assertIn("time", f0)
+        self.assertIn("rate", f0)
+        self.assertIsInstance(f0["rate"], float)
+
+        # Verify Open Interest item structure
+        oi0 = metrics["openInterest"][0]
+        self.assertIn("time", oi0)
+        self.assertIn("oi", oi0)
+        self.assertIn("oiValue", oi0)
+        self.assertGreater(oi0["oi"], 0)
+
+        # Verify Long/Short ratio item structure
+        ls0 = metrics["longShortRatio"][0]
+        self.assertIn("time", ls0)
+        self.assertIn("ratio", ls0)
+        self.assertIn("longPct", ls0)
+        self.assertIn("shortPct", ls0)
+        self.assertAlmostEqual(ls0["longPct"] + ls0["shortPct"], 1.0, places=2)
+
+    # 19. Paper Trade Journal & Analytical Setup Tag
+    def test_paper_trade_journal_and_setup_tag(self):
+        from backend.database import open_paper_trade, close_paper_trade, update_paper_trade_journal
+
+        # Open trade
+        trade = open_paper_trade({
+            "symbol": "BTCUSDT",
+            "side": "BUY",
+            "entry_price": 60000.0,
+            "size_usd": 1000.0
+        }, db_path=self.tmp_db)
+        self.assertIn("id", trade)
+
+        # Close trade
+        closed = close_paper_trade(trade["id"], exit_price=62000.0, reason="Take Profit", db_path=self.tmp_db)
+        self.assertEqual(closed["status"], "CLOSED")
+        self.assertGreater(closed["realized_pnl"], 0)
+
+        # Update journal notes & setup tag
+        journal = update_paper_trade_journal(
+            trade["id"],
+            setup_tag="Breakout",
+            notes="Daily supply zone breakout with high volume confirmation",
+            db_path=self.tmp_db
+        )
+        self.assertEqual(journal["id"], trade["id"])
+        self.assertEqual(journal["setup_tag"], "Breakout")
+        self.assertEqual(journal["notes"], "Daily supply zone breakout with high volume confirmation")
+
+        # Verify invalid trade id raises ValueError
+        with self.assertRaises(ValueError):
+            update_paper_trade_journal(999999, setup_tag="Scalp", db_path=self.tmp_db)
+
 
 
 if __name__ == "__main__":

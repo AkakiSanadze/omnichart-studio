@@ -67,10 +67,17 @@
           <button data-type="candles">🕯 Candlesticks</button>
           <button data-type="hollow">🕯 Hollow Candles</button>
           <button data-type="heikin">📊 Heikin-Ashi</button>
+          <button data-type="renko">🧱 Renko Bricks</button>
+          <button data-type="linebreak">📉 Three-Line Break</button>
           <button data-type="line">📈 Line</button>
           <button data-type="area">🏔 Area</button>
         </div>
       </div>
+
+      <!-- Compare Symbol Button -->
+      <button id="btn-compare-symbol" class="btn btn-toolbar" title="Compare Symbol (შედარებითი გრაფიკი)">
+        <span class="icon">⚖</span> Compare
+      </button>
 
       <!-- Indicators Modal Trigger -->
       <button id="btn-open-indicators" class="btn btn-toolbar" title="Manage Indicators (fx)">
@@ -95,6 +102,11 @@
           <div class="ws-menu-create">
             <input type="text" id="input-new-ws-name" class="form-input ws-name-input" placeholder="ახალი სესიის სახელი..." maxlength="40" />
             <button class="btn btn-xs btn-primary" id="btn-ws-create-new">+ ახალი</button>
+          </div>
+          <div class="ws-backup-actions" style="display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid #334155;">
+            <button class="btn btn-xs btn-toolbar" id="btn-export-backup" style="flex:1;" title="Export Full Backup">📦 Backup</button>
+            <button class="btn btn-xs btn-toolbar" id="btn-import-backup" style="flex:1;" title="Restore Full Backup">📥 Restore</button>
+            <input type="file" id="input-restore-backup" accept=".json" style="display:none;" />
           </div>
         </div>
       </div>
@@ -254,6 +266,18 @@
         </div>
       </div>
 
+      <!-- Timezone Selector -->
+      <select id="select-chart-timezone" class="btn btn-toolbar" style="font-size: 11px; padding: 2px 6px; background: var(--bg-secondary, #1e293b); color: var(--text-primary, #f8fafc); border: 1px solid var(--border-color, #334155); border-radius: 4px;" title="Chart Timezone (დროის სარტყელი)">
+        <option value="0" selected>UTC (GMT+0)</option>
+        <option value="-5">New York (UTC-5)</option>
+        <option value="0">London (UTC+0)</option>
+        <option value="4">Tbilisi (UTC+4)</option>
+        <option value="9">Tokyo (UTC+9)</option>
+      </select>
+
+      <!-- Command Palette Quick Button -->
+      <button id="btn-open-cmd-palette" class="btn btn-icon" title="Command Palette (Ctrl+K / Cmd+K)">⌘K</button>
+
       <!-- Quick Action Buttons -->
       <button id="btn-magnet-toggle" class="btn btn-icon" title="Toggle Magnet Mode (Snap to OHLC)">🧲</button>
       <button id="btn-screenshot" class="btn btn-icon" title="Save Chart Image">📷</button>
@@ -272,8 +296,11 @@
       <button class="tool-btn" data-tool="ray" title="Ray Line">↗</button>
       <button class="tool-btn" data-tool="horizontal" title="Horizontal Line (H)">―</button>
       <button class="tool-btn" data-tool="vertical" title="Vertical Line">│</button>
+      <button class="tool-btn" data-tool="channel" title="Parallel Channel (⫽)">⫽</button>
       <div class="tool-divider"></div>
       <button class="tool-btn" data-tool="fib" title="Fibonacci Retracement (F)">≡</button>
+      <button class="tool-btn" data-tool="fibext" title="Trend-Based Fib Extension (⇲)">⇲</button>
+      <button class="tool-btn" data-tool="avwap" title="Anchored VWAP (⚓)">⚓</button>
       <button class="tool-btn" data-tool="rect" title="Rectangle / Supply-Demand Zone (R)">▭</button>
       <button class="tool-btn" data-tool="long" title="Long Position (Risk / Reward) (L)">🟢</button>
       <button class="tool-btn" data-tool="short" title="Short Position (S)">🔴</button>
@@ -282,6 +309,8 @@
       <button class="tool-btn" data-tool="brush" title="Brush / Freehand">🖌</button>
       <button class="tool-btn" data-tool="text" title="Text Annotation">✍</button>
       <div class="tool-divider"></div>
+      <button class="tool-btn" id="btn-undo-drawing" title="Undo Drawing (Ctrl+Z)">↶</button>
+      <button class="tool-btn" id="btn-redo-drawing" title="Redo Drawing (Ctrl+Y)">↷</button>
       <button class="tool-btn btn-danger-soft" id="btn-clear-drawings" title="Clear All Drawings on Symbol">🗑</button>
     </aside>
 
@@ -301,6 +330,8 @@
             <button class="dock-tab-btn active" data-dock="script-studio">💻 Pine/JS Script Studio</button>
             <button class="dock-tab-btn" data-dock="paper-trading">📈 Paper Trading Terminal</button>
             <button class="dock-tab-btn" data-dock="strategy-tester">🧪 Strategy Tester</button>
+            <button class="dock-tab-btn" data-dock="market-screener">📊 Screener</button>
+            <button class="dock-tab-btn" data-dock="trading-journal">📓 Journal</button>
           </div>
           <div class="dock-actions">
             <span class="dock-status" id="dock-status-msg">Ready</span>
@@ -490,6 +521,9 @@
                   </select>
                 </div>
                 <button id="btn-run-backtest" class="btn btn-primary">⚡ Run Backtest</button>
+                <button id="btn-toggle-backtest-trades" class="btn btn-toolbar btn-sm" title="Show/Hide Trades on Chart">📍 Trades</button>
+                <button id="btn-export-backtest-csv" class="btn btn-toolbar btn-sm" title="Export Backtest Trades CSV">📥 CSV</button>
+                <button id="btn-optimize-strategy" class="btn btn-accent btn-sm" title="Parameter Grid Search Optimizer">⚙ Optimize</button>
                 <span class="subtext" id="backtest-status-msg">Click 'Run Backtest' to test strategy performance on active candles</span>
               </div>
 
@@ -514,6 +548,14 @@
                   <span class="metric-label">Total Trades</span>
                   <span class="metric-value" id="bt-total-trades">--</span>
                 </div>
+                <div class="metric-card">
+                  <span class="metric-label">Sharpe Ratio</span>
+                  <span class="metric-value" id="bt-sharpe-ratio">--</span>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-label">Sortino Ratio</span>
+                  <span class="metric-value" id="bt-sortino-ratio">--</span>
+                </div>
               </div>
 
               <div class="equity-curve-card">
@@ -522,6 +564,145 @@
                   <span class="subtext" id="equity-curve-summary"></span>
                 </div>
                 <canvas id="equity-curve-canvas" class="equity-curve-canvas" height="130"></canvas>
+              </div>
+
+              <div id="optimizer-results-container" class="hidden" style="margin-top: 8px; padding: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid #334155; border-radius: 6px; font-size: 0.75rem;">
+                <div style="font-weight: 600; color: #38bdf8; margin-bottom: 4px;">⚙ Optimizer Top Parameter Combinations:</div>
+                <div id="optimizer-results-list" style="display: flex; flex-direction: column; gap: 4px;"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. Multi-Symbol Market Screener Tab -->
+          <div class="dock-panel" id="panel-market-screener">
+            <div class="screener-layout" style="display: flex; flex-direction: column; gap: 8px; padding: 4px;">
+              <div class="screener-controls-bar" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <div class="field-inline">
+                    <label>Category:</label>
+                    <select id="screener-category" class="form-select" style="min-width: 100px;">
+                      <option value="ALL">All Assets</option>
+                      <option value="CRYPTO" selected>Crypto</option>
+                      <option value="STOCKS">Stocks</option>
+                      <option value="FOREX">Forex</option>
+                    </select>
+                  </div>
+                  <div class="field-inline">
+                    <label>Filter:</label>
+                    <select id="screener-filter-preset" class="form-select" style="min-width: 140px;">
+                      <option value="ALL">All Results</option>
+                      <option value="STRONG_BUY">Rating: Strong Buy 🟢</option>
+                      <option value="STRONG_SELL">Rating: Strong Sell 🔴</option>
+                      <option value="RSI_OVERSOLD">RSI Oversold (&le; 35)</option>
+                      <option value="RSI_OVERBOUGHT">RSI Overbought (&ge; 65)</option>
+                      <option value="EMA_BULL">EMA 9 > EMA 21 (Bullish)</option>
+                      <option value="EMA_BEAR">EMA 9 < EMA 21 (Bearish)</option>
+                      <option value="MACD_BULL">MACD Bullish Cross</option>
+                      <option value="SUPERTREND_BULL">SuperTrend 🟢 Bull</option>
+                    </select>
+                  </div>
+                  <div class="field-inline">
+                    <label>Timeframe:</label>
+                    <select id="screener-timeframe" class="form-select" style="min-width: 70px;">
+                      <option value="1h">1h</option>
+                      <option value="4h">4h</option>
+                      <option value="1d" selected>1d</option>
+                    </select>
+                  </div>
+                  <button id="btn-scan-market" class="btn btn-primary btn-sm">🔄 Scan Market</button>
+                </div>
+                <div style="font-size: 0.75rem; color: #94a3b8;">
+                  <span id="screener-status-text">Click 'Scan Market' to run multi-symbol technical screening</span>
+                </div>
+              </div>
+
+              <div class="table-scroll" style="flex: 1; max-height: 250px; overflow-y: auto;">
+                <table class="data-table" id="table-market-screener">
+                  <thead>
+                    <tr>
+                      <th>Symbol</th>
+                      <th>Price ($)</th>
+                      <th>24h Chg</th>
+                      <th>RSI (14)</th>
+                      <th>EMA 9/21</th>
+                      <th>MACD</th>
+                      <th>SuperTrend</th>
+                      <th>Rating</th>
+                      <th style="text-align: right;">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tbody-market-screener">
+                    <tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">Click '🔄 Scan Market' to run multi-symbol technical screening.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- 5. Trading Journal & Analytics Tab -->
+          <div class="dock-panel" id="panel-trading-journal">
+            <div class="journal-layout" style="display: flex; flex-direction: column; gap: 10px; padding: 6px;">
+              <!-- Journal Summary Stats & Heatmap -->
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px;">
+                <div class="stat-card" style="background: rgba(15, 23, 42, 0.6); border: 1px solid #334155; border-radius: 6px; padding: 8px; text-align: center;">
+                  <div style="font-size: 0.7rem; color: #94a3b8; text-transform: uppercase;">Total Trades</div>
+                  <div id="journal-total-trades" style="font-size: 1.15rem; font-weight: 700; color: #f8fafc;">0</div>
+                </div>
+                <div class="stat-card" style="background: rgba(15, 23, 42, 0.6); border: 1px solid #334155; border-radius: 6px; padding: 8px; text-align: center;">
+                  <div style="font-size: 0.7rem; color: #94a3b8; text-transform: uppercase;">Win Rate</div>
+                  <div id="journal-win-rate" style="font-size: 1.15rem; font-weight: 700; color: #10b981;">0%</div>
+                </div>
+                <div class="stat-card" style="background: rgba(15, 23, 42, 0.6); border: 1px solid #334155; border-radius: 6px; padding: 8px; text-align: center;">
+                  <div style="font-size: 0.7rem; color: #94a3b8; text-transform: uppercase;">Total Realized PnL</div>
+                  <div id="journal-total-pnl" style="font-size: 1.15rem; font-weight: 700; color: #f8fafc;">$0.00</div>
+                </div>
+                <div class="stat-card" style="background: rgba(15, 23, 42, 0.6); border: 1px solid #334155; border-radius: 6px; padding: 8px; text-align: center;">
+                  <div style="font-size: 0.7rem; color: #94a3b8; text-transform: uppercase;">Profit Factor</div>
+                  <div id="journal-profit-factor" style="font-size: 1.15rem; font-weight: 700; color: #f8fafc;">0.00</div>
+                </div>
+              </div>
+
+              <!-- Setup Tag Performance & Calendar Heatmap Grid -->
+              <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <!-- Tag Performance -->
+                <div style="flex: 1; min-width: 240px; background: rgba(15, 23, 42, 0.4); border: 1px solid #334155; border-radius: 6px; padding: 8px;">
+                  <div style="font-size: 0.75rem; font-weight: 600; color: #94a3b8; margin-bottom: 6px;">🏷️ Setup Tag Performance</div>
+                  <div id="journal-tag-breakdown" style="display: flex; flex-direction: column; gap: 4px; font-size: 0.75rem;">
+                    <span class="text-muted">No tagged trades recorded yet.</span>
+                  </div>
+                </div>
+
+                <!-- Calendar Heatmap -->
+                <div style="flex: 1; min-width: 260px; background: rgba(15, 23, 42, 0.4); border: 1px solid #334155; border-radius: 6px; padding: 8px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                    <div style="font-size: 0.75rem; font-weight: 600; color: #94a3b8;">📅 PnL Heatmap (Recent 28 Days)</div>
+                    <span id="journal-heatmap-summary" style="font-size: 0.7rem; color: #64748b;">Daily net PnL</span>
+                  </div>
+                  <div id="journal-heatmap-grid" style="display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px;"></div>
+                </div>
+              </div>
+
+              <!-- Journal Trades Table -->
+              <div class="table-scroll" style="flex: 1; max-height: 220px; overflow-y: auto;">
+                <table class="data-table" id="table-trading-journal">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Date</th>
+                      <th>Symbol</th>
+                      <th>Side</th>
+                      <th>Entry</th>
+                      <th>Exit</th>
+                      <th>PnL ($)</th>
+                      <th>Setup Tag</th>
+                      <th>Analytical Notes</th>
+                      <th style="text-align: right;">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tbody-trading-journal">
+                    <tr><td colspan="10" class="text-center text-muted" style="padding: 1.5rem;">No closed paper trades in journal yet.</td></tr>
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
@@ -630,10 +811,16 @@
       <!-- 3. Alerts Panel -->
       <div class="sb-panel" id="sb-panel-alerts">
         <div class="alerts-header">
-          <button id="btn-open-alert-modal" class="btn btn-primary btn-block">+ New Price Alert</button>
+          <button id="btn-open-alert-modal" class="btn btn-primary btn-block">+ New Smart Alert</button>
         </div>
         <div class="alerts-list" id="alerts-container">
           <!-- Populated by JavaScript -->
+        </div>
+        <div style="border-top: 1px solid #334155; margin-top: 8px; padding-top: 8px;">
+          <div style="font-size: 0.75rem; font-weight: 600; color: #94a3b8; margin-bottom: 4px;">⚡ Recent Trigger History:</div>
+          <div id="alerts-history-container" style="max-height: 140px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; font-size: 0.75rem;">
+            <div class="text-muted" style="padding: 4px;">No alerts triggered yet.</div>
+          </div>
         </div>
       </div>
 
@@ -1123,6 +1310,42 @@
               <span class="ind-tag tag-osc">Oscillator</span>
             </label>
 
+            <!-- Crypto Derivatives Funding Rate -->
+            <label class="ind-card" data-category="oscillator" data-name="funding rate perpetual futures derivatives binance crypto premium">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-funding-rate">
+                <div>
+                  <div class="ind-name">Perpetual Funding Rate (Binance Futures)</div>
+                  <div class="ind-desc">8-hour funding rate (%) with zero baseline and dynamic green/red coloring</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-osc">Derivatives</span>
+            </label>
+
+            <!-- Open Interest -->
+            <label class="ind-card" data-category="oscillator" data-name="open interest oi contracts futures derivatives leverage">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-open-interest">
+                <div>
+                  <div class="ind-name">Open Interest (OI)</div>
+                  <div class="ind-desc">Aggregated open contracts and leverage volume on perpetual futures</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-osc">Derivatives</span>
+            </label>
+
+            <!-- Long / Short Ratio -->
+            <label class="ind-card" data-category="oscillator" data-name="long short ratio sentiment top trader positions whale bias">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-ls-ratio">
+                <div>
+                  <div class="ind-name">Top Trader Long / Short Ratio</div>
+                  <div class="ind-desc">Sentiment ratio of top trader accounts (1.0 = parity)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-osc">Derivatives</span>
+            </label>
+
             <!-- CCI -->
             <label class="ind-card" data-category="oscillator" data-name="cci commodity channel index 20 mean deviation">
               <div class="ind-card-left">
@@ -1264,17 +1487,40 @@
         <div class="field">
           <label>Condition</label>
           <select id="alert-condition" class="form-select">
-            <option value="CROSS_ABOVE">Crosses Above</option>
-            <option value="CROSS_BELOW">Crosses Below</option>
+            <option value="CROSS_ABOVE">Price Crosses Above ($)</option>
+            <option value="CROSS_BELOW">Price Crosses Below ($)</option>
+            <option value="RSI_OVERBOUGHT">RSI Crosses Above 70 (Overbought)</option>
+            <option value="RSI_OVERSOLD">RSI Crosses Below 30 (Oversold)</option>
+            <option value="EMA_CROSS_BULL">EMA 9 Crosses Above EMA 21 (Bullish Cross)</option>
+            <option value="EMA_CROSS_BEAR">EMA 9 Crosses Below EMA 21 (Bearish Cross)</option>
+            <option value="SUPERTREND_FLIP">SuperTrend Direction Flip (Bull/Bear)</option>
+            <option value="SCRIPT_CONDITION">Custom Script alertcondition()</option>
           </select>
         </div>
-        <div class="field">
+        <div class="field" id="field-alert-price">
           <label>Target Price ($)</label>
           <input type="number" id="alert-price" class="form-input" step="any" placeholder="Target Price">
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <div class="field" style="flex: 1;">
+            <label>Frequency</label>
+            <select id="alert-repeat-mode" class="form-select">
+              <option value="ONCE">Only Once</option>
+              <option value="REPEAT">Repeat (Every Time)</option>
+            </select>
+          </div>
+          <div class="field" style="flex: 1;">
+            <label>Cooldown (sec)</label>
+            <input type="number" id="alert-cooldown-sec" class="form-input" value="60" min="5" max="3600">
+          </div>
         </div>
         <div class="field">
           <label>Alert Message</label>
           <input type="text" id="alert-message" class="form-input" placeholder="Notification Note">
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center; padding-top: 4px;">
+          <button type="button" id="btn-request-browser-notify" class="btn btn-xs btn-toolbar">🔔 Enable Browser Notifications</button>
+          <span id="browser-notify-status" style="font-size: 0.7rem; color: #94a3b8;">Standard Beep</span>
         </div>
       </div>
       <div class="modal-footer">
@@ -1356,6 +1602,22 @@
     </button>
   </nav>
 
+  <!-- Command Palette Modal (Ctrl+K / Cmd+K) -->
+  <dialog class="native-modal" id="dialog-command-palette">
+    <div class="modal-box" style="max-width: 580px; padding: 0; overflow: hidden; background: #0f172a; border: 1px solid #334155; border-radius: 12px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.7);">
+      <div style="display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #334155; background: #1e293b;">
+        <span style="font-size: 1.1rem; color: #38bdf8;">⌘</span>
+        <input type="text" id="cmd-palette-input" placeholder="Type a symbol, command, indicator, or timeframe..." style="flex: 1; background: transparent; border: none; outline: none; color: #f8fafc; font-size: 0.95rem; font-family: inherit;" autocomplete="off" />
+        <span style="font-size: 0.75rem; color: #64748b; background: #0f172a; padding: 2px 6px; border-radius: 4px; border: 1px solid #334155;">ESC</span>
+      </div>
+      <div id="cmd-palette-results" style="max-height: 340px; overflow-y: auto; padding: 6px;"></div>
+      <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 16px; background: #0b1120; font-size: 0.7rem; color: #64748b; border-top: 1px solid #1e293b;">
+        <span>Navigation: <kbd style="background:#1e293b; padding:1px 4px; border-radius:3px;">↑</kbd> <kbd style="background:#1e293b; padding:1px 4px; border-radius:3px;">↓</kbd> to select</span>
+        <span>Action: <kbd style="background:#1e293b; padding:1px 4px; border-radius:3px;">ENTER</kbd> to execute</span>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Global Modern Web Rich Educational Tooltip -->
   <div id="ocs-rich-tooltip" class="ocs-rich-tooltip hidden" role="tooltip" aria-hidden="true">
     <div class="ocs-tooltip-title" id="ocs-tooltip-title"></div>
@@ -1363,8 +1625,9 @@
   </div>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=13"></script>
-  <script src="chart_engine.js?v=13"></script>
-  <script src="app.js?v=13"></script>
+  <script src="indicators_engine.js?v=16"></script>
+  <script src="chart_engine.js?v=16"></script>
+  <script src="app.js?v=16"></script>
+  <script src="pro_features.js?v=16"></script>
 </body>
 </html>

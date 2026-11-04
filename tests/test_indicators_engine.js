@@ -354,6 +354,79 @@ console.log('Testing OmniChart Indicators Engine...');
   assert.strictEqual(sandboxRes.bands.length, 1, 'Sandbox script should have 1 band');
   assert.strictEqual(sandboxRes.shapes.length, 1, 'Sandbox script should have 1 shape');
   console.log('✔ Script Studio JS Sandbox execution with ta.macd & overlay options passed');
+
+  // (12) Test alertcondition in Custom Script
+  const alertScript = `
+    const sma20 = ta.sma(close, 20);
+    const bullCross = crossover(close, sma20);
+    alertcondition(bullCross, 'Bull Cross', 'Price crossed above SMA20');
+  `;
+  const alertRes = IndicatorsEngine.runCustomScript(alertScript, testCandles);
+  assert(alertRes.success, 'Script with alertcondition should succeed');
+  assert(Array.isArray(alertRes.alertConditions), 'Script result should contain alertConditions array');
+  assert.strictEqual(alertRes.alertConditions.length, 1, 'Should have registered 1 alert condition');
+  assert.strictEqual(alertRes.alertConditions[0].title, 'Bull Cross');
+  console.log('✔ Script alertcondition unit test passed');
+
+  // (13) Test Crypto Derivatives Metrics (Funding Rate, Open Interest, Long/Short Ratio)
+  const dummyCandles = [];
+  for (let i = 0; i < 50; i++) {
+    dummyCandles.push({
+      time: 1700000000 + i * 3600,
+      open: 50000 + i * 10,
+      high: 50500 + i * 10,
+      low: 49500 + i * 10,
+      close: 50200 + i * 10,
+      volume: 1000
+    });
+  }
+
+  // Funding Rate calculation
+  const fundRes = IndicatorsEngine.calculateFundingRate(dummyCandles);
+  assert.strictEqual(fundRes.rates.length, 50, 'Funding rates array length must match candles');
+  assert(typeof fundRes.currentRate === 'number', 'currentRate must be a number');
+  console.log('✔ calculateFundingRate test passed');
+
+  // Open Interest calculation
+  const oiRes = IndicatorsEngine.calculateOpenInterest(dummyCandles);
+  assert.strictEqual(oiRes.values.length, 50, 'OI values length must match candles');
+  assert.strictEqual(oiRes.usdValues.length, 50, 'OI USD values length must match candles');
+  assert(oiRes.currentOI > 0, 'Current OI must be > 0');
+  console.log('✔ calculateOpenInterest test passed');
+
+  // Long/Short Ratio calculation
+  const lsRes = IndicatorsEngine.calculateLongShortRatio(dummyCandles);
+  assert.strictEqual(lsRes.ratios.length, 50, 'L/S ratios length must match candles');
+  assert.strictEqual(lsRes.longPcts.length, 50, 'L/S longPcts length must match candles');
+  assert.strictEqual(lsRes.shortPcts.length, 50, 'L/S shortPcts length must match candles');
+  assert.strictEqual(Math.round((lsRes.longPcts[0] + lsRes.shortPcts[0]) * 100) / 100, 1.0, 'LongPct + ShortPct must sum to 1.0');
+  console.log('✔ calculateLongShortRatio test passed');
+
+  // (14) Test Strategy Tester Pro (strategy.entry/close, Sharpe & Sortino ratios, Grid Search Optimizer)
+  const stratScript = `
+    const fast = ta.ema(close, params.fast || 5);
+    const slow = ta.ema(close, params.slow || 15);
+    const buyCond = crossover(fast, slow);
+    const sellCond = crossunder(fast, slow);
+    strategy.entry('Long', strategy.long, buyCond);
+    strategy.close('Long', sellCond);
+  `;
+
+  const btRes = IndicatorsEngine.runStrategyBacktest(stratScript, dummyCandles, { initialCapital: 10000 });
+  assert(btRes.success, 'Backtest with strategy.entry and strategy.close must succeed');
+  assert(typeof btRes.sharpeRatio === 'number', 'Sharpe ratio must be computed as a number');
+  assert(typeof btRes.sortinoRatio === 'number', 'Sortino ratio must be computed as a number');
+  assert(Array.isArray(btRes.trades), 'Trades must be an array');
+  console.log(`✔ Strategy Tester Pro: trades=${btRes.totalTrades}, Sharpe=${btRes.sharpeRatio}, Sortino=${btRes.sortinoRatio}`);
+
+  // Test Grid Search Optimizer
+  const optGrid = { fast: [3, 5, 8], slow: [12, 15, 20] };
+  const optRes = IndicatorsEngine.optimizeStrategy(stratScript, dummyCandles, optGrid, { initialCapital: 10000 });
+  assert(optRes.success, 'Optimizer must succeed');
+  assert.strictEqual(optRes.totalRuns, 9, '3x3 grid must yield 9 combination runs');
+  assert(optRes.best, 'Optimizer must return best parameter set');
+  assert(optRes.best.params.fast !== undefined, 'Best params must contain fast parameter');
+  console.log(`✔ Strategy Optimizer: best params=${JSON.stringify(optRes.best.params)}, best NetProfit=$${optRes.best.netProfit}`);
 }
 
 console.log('\nAll Indicator, Math, Security & 9 Custom Indicators test suites passed successfully! 🎉');

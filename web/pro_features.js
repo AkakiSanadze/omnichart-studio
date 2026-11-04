@@ -1,0 +1,950 @@
+/**
+ * OmniChart Studio - Pro Features Extension Module
+ * Houses advanced pro modules without bloating the core app/chart engines:
+ * - Full Backup & Restore Manager
+ * - Smart Alerts 2.0 (Indicator, Drawing, Script Conditions & Browser Notifications)
+ * - Crypto Derivatives Metrics (Funding Rate, Open Interest, Long/Short Ratio)
+ * - Strategy Tester Pro (Optimizer, Sharpe/Sortino, Trade Markers on Chart, CSV Export)
+ * - Multi-Symbol Market Screener
+ * - Trading Journal & Calendar Heatmap
+ * - Timezone Selector & Ctrl+K Command Palette
+ */
+
+(function () {
+  'use strict';
+
+  const OmniProFeatures = {
+    app: null,
+
+    init(app) {
+      this.app = app;
+      this.setupBackupRestore();
+      this.setupSmartAlerts();
+      this.setupMarketScreener();
+      this.setupTradingJournal();
+      this.setupCommandPalette();
+      this.setupTimezoneAndTools();
+    },
+
+    // --- 1. Backup & Restore Manager ---
+    setupBackupRestore() {
+      const btnExport = document.getElementById('btn-export-backup');
+      const btnImportTrigger = document.getElementById('btn-import-backup-trigger');
+      const fileInput = document.getElementById('file-restore-backup');
+
+      if (btnExport) {
+        btnExport.addEventListener('click', async () => {
+          try {
+            btnExport.disabled = true;
+            btnExport.textContent = '⏳ Exporting...';
+            const resp = await this.app.apiFetch('/api/backup');
+            if (!resp.ok) throw new Error(`Backup failed: ${resp.status}`);
+            const data = await resp.json();
+            const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            const dateStr = new Date().toISOString().slice(0, 10);
+            a.href = url;
+            a.download = `omnichart_backup_${dateStr}.json`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            this.app.showToast('Backup JSON downloaded successfully!', 'success');
+          } catch (e) {
+            console.error('Export backup error:', e);
+            this.app.showToast(`Export failed: ${e.message}`, 'error');
+          } finally {
+            btnExport.disabled = false;
+            btnExport.textContent = '⬇ Export Backup';
+          }
+        });
+      }
+
+      if (btnImportTrigger && fileInput) {
+        btnImportTrigger.addEventListener('click', () => {
+          fileInput.value = '';
+          fileInput.click();
+        });
+
+        fileInput.addEventListener('change', async (e) => {
+          const file = e.target.files && e.target.files[0];
+          if (!file) return;
+
+          try {
+            btnImportTrigger.disabled = true;
+            btnImportTrigger.textContent = '⏳ Restoring...';
+            const text = await file.text();
+            let parsed;
+            try {
+              parsed = JSON.parse(text);
+            } catch (err) {
+              throw new Error('Invalid JSON file format');
+            }
+
+            if (!parsed || typeof parsed !== 'object') {
+              throw new Error('Backup file must contain a JSON object');
+            }
+
+            const resp = await this.app.apiFetch('/api/restore', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(parsed)
+            });
+
+            if (!resp.ok) {
+              const errBody = await resp.json().catch(() => ({}));
+              throw new Error(errBody.error || `Restore HTTP error ${resp.status}`);
+            }
+
+            const res = await resp.json();
+            const counts = res.restored || {};
+            const summary = `Workspaces: ${counts.workspaces || 0}, Drawings: ${counts.drawings || 0}, Trades: ${counts.trades || 0}`;
+
+            // Reload all studio UI components
+            await this.app.loadWatchlist();
+            await this.app.loadTrades();
+            await this.app.loadAlerts();
+            await this.app.loadWorkspaces();
+            this.app.reloadActivePane();
+
+            this.app.playAudioPing('order');
+            this.app.showToast(`Restore completed! (${summary})`, 'success', 3500);
+          } catch (err) {
+            console.error('Restore error:', err);
+            this.app.showToast(`Restore failed: ${err.message}`, 'error', 4000);
+          } finally {
+            btnImportTrigger.disabled = false;
+            btnImportTrigger.textContent = '⬆ Restore JSON';
+          }
+        });
+      }
+    },
+
+    // --- 2. Smart Alerts 2.0 & Browser Notifications ---
+    setupSmartAlerts() {
+      const btnNotif = document.getElementById('btn-request-notifications');
+      if (btnNotif && typeof Notification !== 'undefined') {
+        const updateNotifBtn = () => {
+          if (Notification.permission === 'granted') {
+            btnNotif.textContent = '🔔 Notifications Active';
+            btnNotif.classList.remove('btn-ghost');
+            btnNotif.classList.add('btn-primary-soft');
+            btnNotif.style.opacity = '0.85';
+          } else if (Notification.permission === 'denied') {
+            btnNotif.textContent = '🔕 Notifications Blocked';
+            btnNotif.disabled = true;
+          } else {
+            btnNotif.textContent = '🔔 Enable Desktop Notifications';
+            btnNotif.disabled = false;
+          }
+        };
+
+        updateNotifBtn();
+
+        btnNotif.addEventListener('click', async () => {
+          try {
+            const perm = await Notification.requestPermission();
+            updateNotifBtn();
+            if (perm === 'granted') {
+              this.app.showToast('Desktop notifications enabled!', 'success');
+              try {
+                new Notification('OmniChart Studio', {
+                  body: 'Desktop notifications are active for price, indicator, and script alerts.',
+                  icon: 'icons/icon-192.png'
+                });
+              } catch (e) {}
+            } else if (perm === 'denied') {
+              this.app.showToast('Notifications blocked in browser settings', 'warn');
+            }
+          } catch (e) {
+            console.error('Notification request error:', e);
+          }
+        });
+      }
+
+      // Dialog condition changes: dynamic placeholders & inputs
+      const condSelect = document.getElementById('alert-condition');
+      const priceGroup = document.getElementById('alert-price-group');
+      const priceLabel = document.getElementById('alert-price-label');
+      const priceInput = document.getElementById('alert-price');
+
+      if (condSelect && priceLabel && priceInput) {
+        condSelect.addEventListener('change', () => {
+          const val = condSelect.value;
+          if (val === 'RSI_ABOVE') {
+            priceLabel.textContent = 'RSI Overbought Level (≥)';
+            priceInput.value = '70';
+            priceInput.placeholder = 'e.g. 70';
+          } else if (val === 'RSI_BELOW') {
+            priceLabel.textContent = 'RSI Oversold Level (≤)';
+            priceInput.value = '30';
+            priceInput.placeholder = 'e.g. 30';
+          } else if (val.startsWith('CROSS_') || val === 'DRAWING_CROSS') {
+            priceLabel.textContent = 'Target Price ($)';
+            const activePane = this.app.state ? this.app.state.panes[this.app.state.activeSlotIndex] : null;
+            const lastCandle = activePane?.candles[activePane.candles.length - 1];
+            if (lastCandle) priceInput.value = lastCandle.close.toFixed(2);
+            priceInput.placeholder = 'Target Price';
+          } else {
+            priceLabel.textContent = 'Optional Reference Price ($)';
+            priceInput.value = '0';
+            priceInput.placeholder = '0 (Automatic indicator trigger)';
+          }
+        });
+      }
+
+      this.renderAlertHistory();
+    },
+
+    logTriggeredAlert(alert, message) {
+      try {
+        let history = JSON.parse(localStorage.getItem('ocs.alert_history') || '[]');
+        history.unshift({
+          id: alert.id,
+          symbol: alert.symbol,
+          condition: alert.condition,
+          message: message || alert.message || '',
+          triggeredAt: new Date().toLocaleTimeString(),
+          time: Date.now()
+        });
+        if (history.length > 50) history = history.slice(0, 50);
+        localStorage.setItem('ocs.alert_history', JSON.stringify(history));
+        this.renderAlertHistory();
+      } catch (e) {
+        console.error('Failed to log alert history:', e);
+      }
+    },
+
+    renderAlertHistory() {
+      const container = document.getElementById('alerts-history-container');
+      if (!container) return;
+      try {
+        const history = JSON.parse(localStorage.getItem('ocs.alert_history') || '[]');
+        if (history.length === 0) {
+          container.innerHTML = '<div style="padding: 0.75rem 1rem; color: #64748b; font-size: 0.75rem; text-align: center;">No triggered alerts yet.</div>';
+          return;
+        }
+        const esc = this.app ? this.app.escapeHtml : (s => String(s));
+        container.innerHTML = history.slice(0, 20).map(h => `
+          <div class="wl-item" style="padding: 6px 8px; font-size: 0.75rem; border-left: 2px solid #f59e0b; margin-bottom: 4px; background: rgba(255,255,255,0.02);">
+            <div style="flex: 1; overflow: hidden; text-overflow: ellipsis;">
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span style="font-weight: 700; color: #f59e0b;">${esc(h.symbol)}</span>
+                <span style="color: #64748b; font-size: 0.68rem;">${esc(h.triggeredAt)}</span>
+              </div>
+              <div style="color: #cbd5e1; font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px;">
+                ${esc(h.message || h.condition)}
+              </div>
+            </div>
+          </div>
+        `).join('');
+      } catch (e) {
+        console.error('Error rendering alert history:', e);
+      }
+    },
+
+    // --- 3. Multi-Symbol Market Screener ---
+    setupMarketScreener() {
+      const btnScan = document.getElementById('btn-scan-market');
+      const catSelect = document.getElementById('screener-category');
+      const filterSelect = document.getElementById('screener-filter-preset');
+      const tfSelect = document.getElementById('screener-timeframe');
+      const statusText = document.getElementById('screener-status-text');
+      const tbody = document.getElementById('tbody-market-screener');
+
+      if (!btnScan || !tbody) return;
+
+      const DEFAULT_POOLS = {
+        CRYPTO: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT', 'AVAXUSDT', 'LINKUSDT', 'NEARUSDT', 'SUIUSDT'],
+        STOCKS: ['SPY', 'QQQ', 'AAPL', 'NVDA', 'TSLA', 'MSFT', 'AMZN', 'GOOGL', 'META'],
+        FOREX: ['EURUSD=X', 'GBPUSD=X', 'USDJPY=X', 'AUDUSD=X', 'GC=F', 'CL=F']
+      };
+
+      let lastScannedData = [];
+
+      const renderTable = () => {
+        const preset = filterSelect ? filterSelect.value : 'ALL';
+        let filtered = [...lastScannedData];
+
+        if (preset === 'STRONG_BUY') filtered = filtered.filter(d => d.rating === 'STRONG BUY');
+        else if (preset === 'STRONG_SELL') filtered = filtered.filter(d => d.rating === 'STRONG SELL');
+        else if (preset === 'RSI_OVERSOLD') filtered = filtered.filter(d => d.rsi !== null && d.rsi <= 35);
+        else if (preset === 'RSI_OVERBOUGHT') filtered = filtered.filter(d => d.rsi !== null && d.rsi >= 65);
+        else if (preset === 'EMA_BULL') filtered = filtered.filter(d => d.emaFast !== null && d.emaSlow !== null && d.emaFast > d.emaSlow);
+        else if (preset === 'EMA_BEAR') filtered = filtered.filter(d => d.emaFast !== null && d.emaSlow !== null && d.emaFast < d.emaSlow);
+        else if (preset === 'MACD_BULL') filtered = filtered.filter(d => d.macdVal !== null && d.macdSig !== null && d.macdVal > d.macdSig);
+        else if (preset === 'SUPERTREND_BULL') filtered = filtered.filter(d => d.stDir === 1);
+
+        if (filtered.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">No matching assets found for filter: ${preset}.</td></tr>`;
+          return;
+        }
+
+        const esc = this.app ? this.app.escapeHtml : (s => String(s));
+        tbody.innerHTML = filtered.map(d => {
+          const chgSign = d.chg24h >= 0 ? '+' : '';
+          const chgColor = d.chg24h >= 0 ? '#10b981' : '#ef4444';
+          const rsiBadgeColor = d.rsi <= 35 ? '#10b981' : (d.rsi >= 65 ? '#ef4444' : '#94a3b8');
+          const isEmaBull = d.emaFast > d.emaSlow;
+          const isMacdBull = d.macdVal > d.macdSig;
+          const isStBull = d.stDir === 1;
+
+          let ratingBadge = '';
+          if (d.rating === 'STRONG BUY') {
+            ratingBadge = '<span style="background: rgba(16,185,129,0.2); color: #34d399; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">STRONG BUY 🟢</span>';
+          } else if (d.rating === 'BUY') {
+            ratingBadge = '<span style="background: rgba(16,185,129,0.12); color: #10b981; font-weight: 600; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">BUY</span>';
+          } else if (d.rating === 'STRONG SELL') {
+            ratingBadge = '<span style="background: rgba(239,68,68,0.2); color: #f87171; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">STRONG SELL 🔴</span>';
+          } else if (d.rating === 'SELL') {
+            ratingBadge = '<span style="background: rgba(239,68,68,0.12); color: #ef4444; font-weight: 600; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">SELL</span>';
+          } else {
+            ratingBadge = '<span style="background: rgba(148,163,184,0.12); color: #94a3b8; font-weight: 500; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">NEUTRAL</span>';
+          }
+
+          return `
+            <tr style="cursor: pointer; border-bottom: 1px solid rgba(255,255,255,0.04);" data-sym="${esc(d.symbol)}">
+              <td style="font-weight: 700; color: #f8fafc;">${esc(d.symbol)}</td>
+              <td style="font-family: monospace;">$${d.price >= 1 ? d.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : d.price.toFixed(4)}</td>
+              <td style="color: ${chgColor}; font-weight: 600;">${chgSign}${d.chg24h.toFixed(2)}%</td>
+              <td style="color: ${rsiBadgeColor}; font-weight: 600;">${d.rsi !== null ? d.rsi.toFixed(1) : '--'}</td>
+              <td>${isEmaBull ? '<span style="color: #10b981;">▲ Bull</span>' : '<span style="color: #ef4444;">▼ Bear</span>'}</td>
+              <td>${isMacdBull ? '<span style="color: #10b981;">▲ Bull</span>' : '<span style="color: #ef4444;">▼ Bear</span>'}</td>
+              <td>${isStBull ? '<span style="color: #10b981;">🟢 Bull</span>' : '<span style="color: #ef4444;">🔴 Bear</span>'}</td>
+              <td>${ratingBadge}</td>
+              <td style="text-align: right;">
+                <button class="btn btn-ghost btn-sm" style="padding: 2px 6px; font-size: 0.7rem;" data-open-sym="${esc(d.symbol)}">View ↗</button>
+              </td>
+            </tr>
+          `;
+        }).join('');
+
+        tbody.querySelectorAll('[data-open-sym]').forEach(b => {
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const s = b.dataset.openSym;
+            const tf = tfSelect ? tfSelect.value : '1d';
+            this.app.switchSymbolOnActivePane(s, tf);
+            this.app.showToast(`Switched active chart to ${s}`, 'info');
+          });
+        });
+
+        tbody.querySelectorAll('tr[data-sym]').forEach(tr => {
+          tr.addEventListener('click', () => {
+            const s = tr.dataset.sym;
+            const tf = tfSelect ? tfSelect.value : '1d';
+            this.app.switchSymbolOnActivePane(s, tf);
+            this.app.showToast(`Switched active chart to ${s}`, 'info');
+          });
+        });
+      };
+
+      const runScan = async () => {
+        const cat = catSelect ? catSelect.value : 'CRYPTO';
+        const tf = tfSelect ? tfSelect.value : '1d';
+        let symbols = [];
+
+        if (cat === 'ALL') {
+          symbols = [...DEFAULT_POOLS.CRYPTO, ...DEFAULT_POOLS.STOCKS, ...DEFAULT_POOLS.FOREX];
+        } else {
+          symbols = DEFAULT_POOLS[cat] || DEFAULT_POOLS.CRYPTO;
+        }
+
+        // Include any custom watchlist symbols
+        if (this.app.state && Array.isArray(this.app.state.watchlist)) {
+          this.app.state.watchlist.forEach(w => {
+            if (w && w.symbol && !symbols.includes(w.symbol)) {
+              if (cat === 'ALL' || (w.category || '').toUpperCase() === cat) {
+                symbols.push(w.symbol);
+              }
+            }
+          });
+        }
+
+        btnScan.disabled = true;
+        btnScan.textContent = '⏳ Scanning...';
+        statusText.textContent = `Scanning ${symbols.length} symbols on ${tf}...`;
+        tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">Scanning ${symbols.length} market assets...</td></tr>`;
+
+        const scanned = [];
+        for (const sym of symbols) {
+          try {
+            const resp = await this.app.apiFetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=60`);
+            if (!resp.ok) continue;
+            const data = await resp.json();
+            const candles = data.candles;
+            if (!Array.isArray(candles) || candles.length < 15) continue;
+
+            const n = candles.length;
+            const curClose = candles[n - 1].close;
+            const prevClose = candles[Math.max(0, n - 2)].close;
+            const chg24h = prevClose > 0 ? ((curClose - prevClose) / prevClose) * 100 : 0;
+
+            const closes = candles.map(c => c.close);
+            const rsi = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.rsi(closes, 14) : [];
+            const lastRsi = rsi.length > 0 ? rsi[rsi.length - 1] : null;
+
+            const ema9 = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.ema(closes, 9) : [];
+            const ema21 = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.ema(closes, 21) : [];
+            const lastEma9 = ema9.length > 0 ? ema9[ema9.length - 1] : null;
+            const lastEma21 = ema21.length > 0 ? ema21[ema21.length - 1] : null;
+
+            const macd = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.macd(closes, 12, 26, 9) : { macd: [], signal: [] };
+            const lastMacd = macd.macd.length > 0 ? macd.macd[macd.macd.length - 1] : null;
+            const lastSig = macd.signal.length > 0 ? macd.signal[macd.signal.length - 1] : null;
+
+            const st = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.supertrend(candles, 10, 3) : { direction: [] };
+            const lastStDir = st.direction.length > 0 ? st.direction[st.direction.length - 1] : 0;
+
+            // Composite technical score (-5 to +5)
+            let score = 0;
+            if (lastRsi !== null) {
+              if (lastRsi > 50) score += 1;
+              if (lastRsi <= 35) score += 2; // oversold bounce opportunity
+              if (lastRsi < 50) score -= 1;
+              if (lastRsi >= 65) score -= 2; // overbought risk
+            }
+            if (lastEma9 !== null && lastEma21 !== null) {
+              if (lastEma9 > lastEma21) score += 2;
+              else score -= 2;
+            }
+            if (lastMacd !== null && lastSig !== null) {
+              if (lastMacd > lastSig) score += 2;
+              else score -= 2;
+            }
+            if (lastStDir === 1) score += 2;
+            else if (lastStDir === -1) score -= 2;
+
+            let rating = 'NEUTRAL';
+            if (score >= 4) rating = 'STRONG BUY';
+            else if (score >= 2) rating = 'BUY';
+            else if (score <= -4) rating = 'STRONG SELL';
+            else if (score <= -2) rating = 'SELL';
+
+            scanned.push({
+              symbol: sym,
+              price: curClose,
+              chg24h,
+              rsi: lastRsi,
+              emaFast: lastEma9,
+              emaSlow: lastEma21,
+              macdVal: lastMacd,
+              macdSig: lastSig,
+              stDir: lastStDir,
+              rating,
+              score
+            });
+          } catch (e) {
+            // Ignore single ticker failure
+          }
+        }
+
+        // Sort by composite technical score descending (best opportunities first)
+        scanned.sort((a, b) => b.score - a.score);
+        lastScannedData = scanned;
+
+        renderTable();
+        btnScan.disabled = false;
+        btnScan.textContent = '🔄 Scan Market';
+        statusText.textContent = `Scanned ${scanned.length} assets on ${tf}.`;
+        this.app.playAudioPing('order');
+      };
+
+      btnScan.addEventListener('click', runScan);
+      if (filterSelect) filterSelect.addEventListener('change', renderTable);
+      if (catSelect) catSelect.addEventListener('change', runScan);
+      if (tfSelect) tfSelect.addEventListener('change', runScan);
+    },
+
+    // --- 4. Trading Journal & Heatmap Analytics ---
+    setupTradingJournal() {
+      const tbody = document.getElementById('tbody-trading-journal');
+      const totalTradesEl = document.getElementById('journal-total-trades');
+      const winRateEl = document.getElementById('journal-win-rate');
+      const totalPnlEl = document.getElementById('journal-total-pnl');
+      const profitFactorEl = document.getElementById('journal-profit-factor');
+      const tagBreakdownEl = document.getElementById('journal-tag-breakdown');
+      const heatmapGridEl = document.getElementById('journal-heatmap-grid');
+      const heatmapSummaryEl = document.getElementById('journal-heatmap-summary');
+
+      if (!tbody) return;
+
+      const renderJournal = async () => {
+        try {
+          const resp = await this.app.apiFetch('/api/trades');
+          if (!resp.ok) return;
+          const allTrades = await resp.json();
+          const closedTrades = (allTrades || []).filter(t => t.status === 'CLOSED');
+
+          // 1. Overall stats
+          const totalCount = closedTrades.length;
+          const wins = closedTrades.filter(t => (t.realized_pnl || 0) > 0);
+          const losses = closedTrades.filter(t => (t.realized_pnl || 0) < 0);
+          const winRate = totalCount > 0 ? (wins.length / totalCount) * 100 : 0;
+          const totalPnl = closedTrades.reduce((acc, t) => acc + (t.realized_pnl || 0), 0);
+          const grossProfit = wins.reduce((acc, t) => acc + (t.realized_pnl || 0), 0);
+          const grossLoss = Math.abs(losses.reduce((acc, t) => acc + (t.realized_pnl || 0), 0));
+          const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : (grossProfit > 0 ? 99.9 : 0);
+
+          if (totalTradesEl) totalTradesEl.textContent = totalCount;
+          if (winRateEl) {
+            winRateEl.textContent = `${winRate.toFixed(1)}%`;
+            winRateEl.style.color = winRate >= 50 ? '#10b981' : '#ef4444';
+          }
+          if (totalPnlEl) {
+            totalPnlEl.textContent = `${totalPnl >= 0 ? '+' : ''}$${totalPnl.toFixed(2)}`;
+            totalPnlEl.style.color = totalPnl >= 0 ? '#10b981' : '#ef4444';
+          }
+          if (profitFactorEl) profitFactorEl.textContent = profitFactor.toFixed(2);
+
+          // 2. Setup Tag Breakdown
+          if (tagBreakdownEl) {
+            const tags = ['Breakout', 'Pullback', 'MeanReversion', 'Scalp', 'Other'];
+            const tagStats = {};
+            tags.forEach(tg => { tagStats[tg] = { count: 0, wins: 0, pnl: 0 }; });
+
+            closedTrades.forEach(t => {
+              const tg = t.setup_tag || 'Other';
+              if (!tagStats[tg]) tagStats[tg] = { count: 0, wins: 0, pnl: 0 };
+              tagStats[tg].count++;
+              if ((t.realized_pnl || 0) > 0) tagStats[tg].wins++;
+              tagStats[tg].pnl += (t.realized_pnl || 0);
+            });
+
+            const activeTags = Object.keys(tagStats).filter(k => tagStats[k].count > 0);
+            if (activeTags.length === 0) {
+              tagBreakdownEl.innerHTML = '<span class="text-muted">No tagged trades recorded yet. Assign tags below to track win rates.</span>';
+            } else {
+              tagBreakdownEl.innerHTML = activeTags.map(tg => {
+                const s = tagStats[tg];
+                const wr = s.count > 0 ? (s.wins / s.count) * 100 : 0;
+                const pnlCol = s.pnl >= 0 ? '#10b981' : '#ef4444';
+                return `
+                  <div style="display: flex; justify-content: space-between; align-items: center; padding: 3px 6px; background: rgba(255,255,255,0.02); border-radius: 4px;">
+                    <span style="font-weight: 600; color: #38bdf8;">🏷️ ${tg}</span>
+                    <span>${s.count} trades | WR: <strong style="color: ${wr >= 50 ? '#10b981' : '#ef4444'}">${wr.toFixed(0)}%</strong> | PnL: <strong style="color: ${pnlCol}">${s.pnl >= 0 ? '+' : ''}$${s.pnl.toFixed(2)}</strong></span>
+                  </div>
+                `;
+              }).join('');
+            }
+          }
+
+          // 3. Calendar Heatmap Grid (Last 28 Days)
+          if (heatmapGridEl) {
+            const dailyPnl = {};
+            closedTrades.forEach(t => {
+              const dateKey = (t.closed_at || t.opened_at || '').slice(0, 10);
+              if (dateKey) {
+                dailyPnl[dateKey] = (dailyPnl[dateKey] || 0) + (t.realized_pnl || 0);
+              }
+            });
+
+            const days = [];
+            const now = new Date();
+            for (let i = 27; i >= 0; i--) {
+              const d = new Date(now.getTime() - i * 86400000);
+              const key = d.toISOString().slice(0, 10);
+              days.push({
+                date: key,
+                dayName: d.toLocaleDateString(undefined, { weekday: 'short' }),
+                dayNum: d.getDate(),
+                pnl: dailyPnl[key] !== undefined ? dailyPnl[key] : null
+              });
+            }
+
+            heatmapGridEl.innerHTML = days.map(day => {
+              let bg = 'rgba(51, 65, 85, 0.25)';
+              let border = '#334155';
+              let text = '#64748b';
+              if (day.pnl !== null) {
+                if (day.pnl > 0) {
+                  bg = 'rgba(16, 185, 129, 0.45)';
+                  border = '#10b981';
+                  text = '#a7f3d0';
+                } else if (day.pnl < 0) {
+                  bg = 'rgba(239, 68, 68, 0.45)';
+                  border = '#ef4444';
+                  text = '#fca5a5';
+                } else {
+                  bg = 'rgba(148, 163, 184, 0.25)';
+                  border = '#94a3b8';
+                  text = '#f8fafc';
+                }
+              }
+              const pnlStr = day.pnl !== null ? `${day.pnl >= 0 ? '+' : ''}$${day.pnl.toFixed(2)}` : 'No trades';
+              return `
+                <div title="${day.date} (${day.dayName}): ${pnlStr}" style="background: ${bg}; border: 1px solid ${border}; border-radius: 4px; padding: 4px 2px; text-align: center; font-size: 0.65rem; color: ${text}; cursor: pointer;">
+                  <div>${day.dayNum}</div>
+                  <div style="font-weight: 700; font-size: 0.58rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${day.pnl !== null ? (day.pnl >= 0 ? `+$${Math.round(day.pnl)}` : `-$${Math.round(Math.abs(day.pnl))}`) : '—'}</div>
+                </div>
+              `;
+            }).join('');
+
+            if (heatmapSummaryEl) {
+              const tradedDays = days.filter(d => d.pnl !== null).length;
+              heatmapSummaryEl.textContent = `${tradedDays} active days in past 4 weeks`;
+            }
+          }
+
+          // 4. Journal Trades Table
+          if (closedTrades.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted" style="padding: 1.5rem;">No closed paper trades in journal yet. Complete a paper trade to log journal notes!</td></tr>';
+            return;
+          }
+
+          const esc = this.app.escapeHtml || (s => String(s));
+          tbody.innerHTML = closedTrades.map(t => {
+            const isLong = (t.side || '').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
+            const pnl = t.realized_pnl || 0;
+            const pnlColor = pnl >= 0 ? '#10b981' : '#ef4444';
+            const dateStr = (t.closed_at || t.opened_at || '').slice(0, 16).replace('T', ' ');
+            const currentTag = t.setup_tag || '';
+            const currentNotes = t.notes || '';
+
+            return `
+              <tr data-trade-id="${t.id}" style="border-bottom: 1px solid rgba(255,255,255,0.04);">
+                <td style="color: #64748b; font-size: 0.75rem;">#${t.id}</td>
+                <td style="font-size: 0.72rem; color: #94a3b8;">${esc(dateStr)}</td>
+                <td style="font-weight: 700; color: #f8fafc;">${esc(t.symbol)}</td>
+                <td><span style="color: ${isLong ? '#10b981' : '#ef4444'}; font-weight: 700;">${isLong ? 'LONG' : 'SHORT'}</span></td>
+                <td style="font-family: monospace;">$${t.entry_price?.toFixed(2) || '--'}</td>
+                <td style="font-family: monospace;">$${t.exit_price?.toFixed(2) || '--'}</td>
+                <td style="color: ${pnlColor}; font-weight: 700; font-family: monospace;">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</td>
+                <td>
+                  <select class="form-select journal-tag-select" style="font-size: 0.72rem; padding: 2px 4px; min-width: 105px;">
+                    <option value="" ${!currentTag ? 'selected' : ''}>-- No Tag --</option>
+                    <option value="Breakout" ${currentTag === 'Breakout' ? 'selected' : ''}>Breakout</option>
+                    <option value="Pullback" ${currentTag === 'Pullback' ? 'selected' : ''}>Pullback</option>
+                    <option value="MeanReversion" ${currentTag === 'MeanReversion' ? 'selected' : ''}>MeanReversion</option>
+                    <option value="Scalp" ${currentTag === 'Scalp' ? 'selected' : ''}>Scalp</option>
+                    <option value="Other" ${currentTag === 'Other' ? 'selected' : ''}>Other</option>
+                  </select>
+                </td>
+                <td>
+                  <input type="text" class="form-input journal-notes-input" value="${esc(currentNotes)}" placeholder="Entry reason, emotions, mistakes..." style="font-size: 0.72rem; padding: 2px 6px; width: 100%; min-width: 140px;" />
+                </td>
+                <td style="text-align: right;">
+                  <button class="btn btn-xs btn-primary journal-save-btn" title="Save Journal Entry">💾 Save</button>
+                </td>
+              </tr>
+            `;
+          }).join('');
+
+          // Bind save buttons
+          tbody.querySelectorAll('.journal-save-btn').forEach(btn => {
+            btn.addEventListener('click', async (e) => {
+              const row = e.target.closest('tr');
+              if (!row) return;
+              const tradeId = parseInt(row.dataset.tradeId);
+              const tagSelect = row.querySelector('.journal-tag-select');
+              const notesInput = row.querySelector('.journal-notes-input');
+              const setupTag = tagSelect ? tagSelect.value : '';
+              const notes = notesInput ? notesInput.value : '';
+
+              btn.disabled = true;
+              btn.textContent = '⏳';
+              try {
+                const r = await this.app.apiFetch('/api/trades/journal', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ id: tradeId, setupTag, notes })
+                });
+                if (r.ok) {
+                  this.app.showToast(`Journal saved for Trade #${tradeId}`, 'success', 2000);
+                  renderJournal();
+                } else {
+                  this.app.showToast('Failed to save journal entry', 'error');
+                }
+              } catch (err) {
+                this.app.showToast(`Error: ${err.message}`, 'error');
+              } finally {
+                btn.disabled = false;
+                btn.textContent = '💾 Save';
+              }
+            });
+          });
+        } catch (e) {
+          console.error('Failed to render journal:', e);
+        }
+      };
+
+      // Re-render when switching to Journal dock tab
+      document.querySelectorAll('.dock-tab-btn[data-dock="trading-journal"]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          renderJournal();
+        });
+      });
+
+      this.renderJournal = renderJournal;
+    },
+
+    // --- 5. Ctrl+K Command Palette ---
+    setupCommandPalette() {
+      const dialog = document.getElementById('dialog-command-palette');
+      const input = document.getElementById('cmd-palette-input');
+      const resultsContainer = document.getElementById('cmd-palette-results');
+      const openBtn = document.getElementById('btn-open-cmd-palette');
+
+      if (!dialog || !input || !resultsContainer) return;
+
+      const COMMANDS = [
+        // Symbols
+        { title: 'BTCUSDT (Bitcoin)', category: 'Symbol', icon: '₿', action: () => this.app.switchSymbolOnActivePane('BTCUSDT') },
+        { title: 'ETHUSDT (Ethereum)', category: 'Symbol', icon: 'Ξ', action: () => this.app.switchSymbolOnActivePane('ETHUSDT') },
+        { title: 'SOLUSDT (Solana)', category: 'Symbol', icon: '◎', action: () => this.app.switchSymbolOnActivePane('SOLUSDT') },
+        { title: 'BNBUSDT (Binance Coin)', category: 'Symbol', icon: '🟡', action: () => this.app.switchSymbolOnActivePane('BNBUSDT') },
+        { title: 'XRPUSDT (Ripple)', category: 'Symbol', icon: '✕', action: () => this.app.switchSymbolOnActivePane('XRPUSDT') },
+        { title: 'AAPL (Apple)', category: 'Symbol', icon: '🍎', action: () => this.app.switchSymbolOnActivePane('AAPL') },
+        { title: 'NVDA (NVIDIA)', category: 'Symbol', icon: '🟢', action: () => this.app.switchSymbolOnActivePane('NVDA') },
+        { title: 'TSLA (Tesla)', category: 'Symbol', icon: '⚡', action: () => this.app.switchSymbolOnActivePane('TSLA') },
+        { title: 'SPY (S&P 500 ETF)', category: 'Symbol', icon: '📈', action: () => this.app.switchSymbolOnActivePane('SPY') },
+        { title: 'QQQ (Nasdaq 100 ETF)', category: 'Symbol', icon: '📊', action: () => this.app.switchSymbolOnActivePane('QQQ') },
+        { title: 'GC=F (Gold Futures)', category: 'Symbol', icon: '🥇', action: () => this.app.switchSymbolOnActivePane('GC=F') },
+
+        // Timeframes
+        { title: 'Timeframe: 1m (1 Minute)', category: 'Timeframe', icon: '⏱', action: () => this.app.switchIntervalOnActivePane('1m') },
+        { title: 'Timeframe: 5m (5 Minutes)', category: 'Timeframe', icon: '⏱', action: () => this.app.switchIntervalOnActivePane('5m') },
+        { title: 'Timeframe: 15m (15 Minutes)', category: 'Timeframe', icon: '⏱', action: () => this.app.switchIntervalOnActivePane('15m') },
+        { title: 'Timeframe: 1h (1 Hour)', category: 'Timeframe', icon: '⏱', action: () => this.app.switchIntervalOnActivePane('1h') },
+        { title: 'Timeframe: 4h (4 Hours)', category: 'Timeframe', icon: '⏱', action: () => this.app.switchIntervalOnActivePane('4h') },
+        { title: 'Timeframe: 1D (Daily)', category: 'Timeframe', icon: '📅', action: () => this.app.switchIntervalOnActivePane('1D') },
+        { title: 'Timeframe: 1W (Weekly)', category: 'Timeframe', icon: '📅', action: () => this.app.switchIntervalOnActivePane('1W') },
+
+        // Chart Types
+        { title: 'Chart: Candlesticks', category: 'Chart Type', icon: '🕯', action: () => this.setChartType('candles') },
+        { title: 'Chart: Hollow Candles', category: 'Chart Type', icon: '🕯', action: () => this.setChartType('hollow') },
+        { title: 'Chart: Heikin-Ashi', category: 'Chart Type', icon: '📊', action: () => this.setChartType('heikin') },
+        { title: 'Chart: Renko Bricks', category: 'Chart Type', icon: '🧱', action: () => this.setChartType('renko') },
+        { title: 'Chart: Three-Line Break', category: 'Chart Type', icon: '📉', action: () => this.setChartType('linebreak') },
+        { title: 'Chart: Line', category: 'Chart Type', icon: '📈', action: () => this.setChartType('line') },
+        { title: 'Chart: Area', category: 'Chart Type', icon: '🏔', action: () => this.setChartType('area') },
+
+        // Drawing Tools
+        { title: 'Tool: Pointer / Pan (V)', category: 'Tool', icon: '↖', action: () => this.selectTool('cursor') },
+        { title: 'Tool: Trend Line (T)', category: 'Tool', icon: '╱', action: () => this.selectTool('trendline') },
+        { title: 'Tool: Horizontal Line (H)', category: 'Tool', icon: '―', action: () => this.selectTool('horizontal') },
+        { title: 'Tool: Parallel Channel', category: 'Tool', icon: '⫽', action: () => this.selectTool('channel') },
+        { title: 'Tool: Fib Retracement (F)', category: 'Tool', icon: '≡', action: () => this.selectTool('fib') },
+        { title: 'Tool: Trend-Based Fib Extension', category: 'Tool', icon: '⇲', action: () => this.selectTool('fibext') },
+        { title: 'Tool: Anchored VWAP', category: 'Tool', icon: '⚓', action: () => this.selectTool('avwap') },
+        { title: 'Undo Drawing (Ctrl+Z)', category: 'Action', icon: '↶', action: () => this.app.state?.panes[this.app.state.activeSlotIndex]?.undo() },
+        { title: 'Redo Drawing (Ctrl+Y)', category: 'Action', icon: '↷', action: () => this.app.state?.panes[this.app.state.activeSlotIndex]?.redo() },
+
+        // Actions & Docks
+        { title: '📊 Open Market Screener', category: 'Dock', icon: '📊', action: () => this.openDockTab('market-screener') },
+        { title: '📓 Open Trading Journal', category: 'Dock', icon: '📓', action: () => this.openDockTab('trading-journal') },
+        { title: '🧪 Run Strategy Backtest', category: 'Dock', icon: '🧪', action: () => { this.openDockTab('strategy-tester'); document.getElementById('btn-run-backtest')?.click(); } },
+        { title: '💻 Open Pine Script Studio', category: 'Dock', icon: '💻', action: () => this.openDockTab('script-studio') },
+        { title: '📈 Open Paper Trading Terminal', category: 'Dock', icon: '📈', action: () => this.openDockTab('paper-trading') },
+        { title: '⚖ Compare Symbol with Active Chart', category: 'Action', icon: '⚖', action: () => document.getElementById('btn-compare-symbol')?.click() },
+        { title: '📦 Full Backup Workspace JSON', category: 'Action', icon: '📦', action: () => document.getElementById('btn-export-backup')?.click() },
+        { title: '🧲 Toggle Magnet Mode', category: 'Action', icon: '🧲', action: () => document.getElementById('btn-magnet-toggle')?.click() },
+        { title: '⛶ Toggle Fullscreen', category: 'Action', icon: '⛶', action: () => document.getElementById('btn-fullscreen')?.click() }
+      ];
+
+      let selectedIndex = 0;
+      let currentMatches = [];
+
+      const renderMatches = () => {
+        const query = (input.value || '').trim().toLowerCase();
+        currentMatches = query === '' ? COMMANDS.slice(0, 14) : COMMANDS.filter(cmd =>
+          cmd.title.toLowerCase().includes(query) || cmd.category.toLowerCase().includes(query)
+        ).slice(0, 16);
+
+        if (currentMatches.length === 0) {
+          resultsContainer.innerHTML = '<div style="padding: 1.5rem; text-align: center; color: #64748b; font-size: 0.85rem;">No matching commands found.</div>';
+          return;
+        }
+
+        selectedIndex = Math.max(0, Math.min(selectedIndex, currentMatches.length - 1));
+
+        resultsContainer.innerHTML = currentMatches.map((cmd, idx) => `
+          <div class="cmd-palette-item ${idx === selectedIndex ? 'active' : ''}" data-idx="${idx}" style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-radius: 6px; cursor: pointer; margin-bottom: 2px; background: ${idx === selectedIndex ? 'rgba(56, 189, 248, 0.15)' : 'transparent'}; border: 1px solid ${idx === selectedIndex ? '#0284c7' : 'transparent'};">
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <span style="font-size: 1.1rem; width: 22px; text-align: center;">${cmd.icon || '⚡'}</span>
+              <span style="font-weight: 500; color: #f8fafc; font-size: 0.85rem;">${cmd.title}</span>
+            </div>
+            <span style="font-size: 0.68rem; padding: 2px 6px; border-radius: 4px; background: #1e293b; color: #94a3b8; text-transform: uppercase;">${cmd.category}</span>
+          </div>
+        `).join('');
+
+        resultsContainer.querySelectorAll('.cmd-palette-item').forEach(el => {
+          el.addEventListener('click', () => {
+            const idx = parseInt(el.dataset.idx);
+            if (currentMatches[idx]) {
+              dialog.close();
+              currentMatches[idx].action();
+            }
+          });
+        });
+      };
+
+      const openPalette = () => {
+        input.value = '';
+        selectedIndex = 0;
+        renderMatches();
+        dialog.showModal();
+        setTimeout(() => input.focus(), 50);
+      };
+
+      if (openBtn) openBtn.addEventListener('click', openPalette);
+
+      window.addEventListener('keydown', (e) => {
+        const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
+        const isMod = isMac ? e.metaKey : e.ctrlKey;
+        if (isMod && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          if (dialog.open) dialog.close();
+          else openPalette();
+        }
+      });
+
+      input.addEventListener('input', () => {
+        selectedIndex = 0;
+        renderMatches();
+      });
+
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (currentMatches.length > 0) {
+            selectedIndex = (selectedIndex + 1) % currentMatches.length;
+            renderMatches();
+          }
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (currentMatches.length > 0) {
+            selectedIndex = (selectedIndex - 1 + currentMatches.length) % currentMatches.length;
+            renderMatches();
+          }
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          if (currentMatches[selectedIndex]) {
+            dialog.close();
+            currentMatches[selectedIndex].action();
+          }
+        }
+      });
+    },
+
+    setChartType(type) {
+      const activePane = this.app.state?.panes[this.app.state.activeSlotIndex];
+      if (activePane) {
+        activePane.options.chartType = type;
+        const lbl = document.getElementById('lbl-chart-type');
+        if (lbl) lbl.textContent = type.toUpperCase();
+        activePane.render();
+        this.app.showToast(`Chart style: ${type.toUpperCase()}`, 'info');
+      }
+    },
+
+    selectTool(tool) {
+      const activePane = this.app.state?.panes[this.app.state.activeSlotIndex];
+      if (activePane) {
+        activePane.activeTool = tool;
+        document.querySelectorAll('#drawing-toolbar .tool-btn').forEach(b => {
+          b.classList.toggle('active', b.dataset.tool === tool);
+        });
+        this.app.showToast(`Selected tool: ${tool}`, 'info');
+      }
+    },
+
+    openDockTab(dockName) {
+      const dock = document.getElementById('bottom-dock');
+      if (dock) dock.classList.remove('collapsed');
+      document.querySelectorAll('.dock-tab-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.dock === dockName);
+      });
+      document.querySelectorAll('.dock-panel').forEach(p => {
+        p.classList.toggle('active', p.id === `panel-${dockName}`);
+      });
+      if (dockName === 'trading-journal' && this.renderJournal) {
+        this.renderJournal();
+      }
+    },
+
+    // --- 6. Timezone & Quick Tools Wireup ---
+    setupTimezoneAndTools() {
+      // 1. Timezone selector
+      const tzSelect = document.getElementById('select-chart-timezone');
+      if (tzSelect) {
+        const savedTz = localStorage.getItem('ocs.timezone_offset');
+        if (savedTz !== null) {
+          tzSelect.value = savedTz;
+          window.OmniTimezoneOffsetHours = parseFloat(savedTz);
+        } else {
+          window.OmniTimezoneOffsetHours = 0;
+        }
+
+        tzSelect.addEventListener('change', () => {
+          const val = parseFloat(tzSelect.value);
+          window.OmniTimezoneOffsetHours = val;
+          localStorage.setItem('ocs.timezone_offset', tzSelect.value);
+          if (this.app.state?.panes) {
+            this.app.state.panes.forEach(p => p && p.render());
+          }
+          this.app.showToast(`Timezone offset set to UTC${val >= 0 ? '+' : ''}${val}`, 'info');
+        });
+      }
+
+      // 2. Compare Symbol button
+      const btnCompare = document.getElementById('btn-compare-symbol');
+      if (btnCompare) {
+        btnCompare.addEventListener('click', async () => {
+          const activePane = this.app.state?.panes[this.app.state.activeSlotIndex];
+          if (!activePane) return;
+          const defaultSym = activePane.options.symbol === 'BTCUSDT' ? 'ETHUSDT' : 'BTCUSDT';
+          const sym = prompt('შეიყვანეთ შესადარებელი სიმბოლო (მაგ. ETHUSDT, BTCUSDT, SPY):', defaultSym);
+          if (!sym || !sym.trim()) return;
+          const compareSym = sym.trim().toUpperCase();
+
+          try {
+            const resp = await this.app.apiFetch(`/api/klines?symbol=${encodeURIComponent(compareSym)}&interval=${activePane.options.interval}&limit=1000`);
+            const data = await resp.json();
+            if (data.candles && data.candles.length > 0) {
+              activePane.addCompareSeries(compareSym, data.candles, { color: '#f59e0b', lineWidth: 1.8 });
+              this.app.showToast(`შედარებითი გრაფიკი დაემატა: ${compareSym} (ნარინჯისფერი ხაზი)`, 'success');
+            } else {
+              this.app.showToast(`მონაცემები ვერ მოიძებნა: ${compareSym}`, 'error');
+            }
+          } catch (e) {
+            this.app.showToast(`შედარების შეცდომა: ${e.message}`, 'error');
+          }
+        });
+      }
+
+      // 3. Undo / Redo Drawing buttons
+      const btnUndo = document.getElementById('btn-undo-drawing');
+      if (btnUndo) {
+        btnUndo.addEventListener('click', () => {
+          const activePane = this.app.state?.panes[this.app.state.activeSlotIndex];
+          if (activePane) {
+            const ok = activePane.undo();
+            if (ok) this.app.showToast('Drawing reverted (Undo ↶)', 'info', 1500);
+            else this.app.showToast('Nothing to undo', 'info', 1000);
+          }
+        });
+      }
+
+      const btnRedo = document.getElementById('btn-redo-drawing');
+      if (btnRedo) {
+        btnRedo.addEventListener('click', () => {
+          const activePane = this.app.state?.panes[this.app.state.activeSlotIndex];
+          if (activePane) {
+            const ok = activePane.redo();
+            if (ok) this.app.showToast('Drawing restored (Redo ↷)', 'info', 1500);
+            else this.app.showToast('Nothing to redo', 'info', 1000);
+          }
+        });
+      }
+    }
+  };
+
+  window.OmniProFeatures = OmniProFeatures;
+
+  // Auto-init if app is already initialized
+  if (window.OmniStudioApp) {
+    OmniProFeatures.init(window.OmniStudioApp);
+  }
+})();

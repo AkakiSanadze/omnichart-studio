@@ -1692,6 +1692,21 @@
         return makeJsonResponse(tr || { success: false });
       }
 
+      if (path === '/api/trades/journal' && method === 'POST') {
+        const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
+        const tradeId = parseInt(payload.id);
+        const setupTag = payload.setupTag || '';
+        const notes = payload.notes || '';
+        let trades = JSON.parse(localStorage.getItem('ocs.trades') || '[]');
+        const tr = trades.find(t => t.id === tradeId);
+        if (tr) {
+          tr.setup_tag = setupTag;
+          tr.notes = notes;
+          localStorage.setItem('ocs.trades', JSON.stringify(trades));
+        }
+        return makeJsonResponse(tr || { success: false });
+      }
+
       if (path === '/api/alerts') {
         if (method === 'GET') {
           const sym = u.searchParams.get('symbol');
@@ -1711,8 +1726,13 @@
             condition: (payload.condition || 'CROSS_ABOVE').toUpperCase(),
             target_price: parseFloat(payload.targetPrice || 0),
             message: payload.message || '',
+            alert_type: (payload.alertType || payload.alert_type || 'PRICE').toUpperCase(),
+            repeat_mode: (payload.repeatMode || payload.repeat_mode || 'ONCE').toUpperCase(),
+            cooldown_sec: parseInt(payload.cooldownSec || payload.cooldown_sec || 60),
+            config_json: typeof payload.config === 'object' ? JSON.stringify(payload.config) : (payload.config_json || '{}'),
             active: 1,
             triggered: 0,
+            trigger_count: 0,
             triggered_at: null,
             created_at: new Date().toISOString()
           };
@@ -1735,9 +1755,12 @@
         let alerts = JSON.parse(localStorage.getItem('ocs.alerts') || '[]');
         const alt = alerts.find(a => a.id === alertId);
         if (alt) {
-          alt.active = 0;
           alt.triggered = 1;
+          alt.trigger_count = (alt.trigger_count || 0) + 1;
           alt.triggered_at = new Date().toISOString();
+          if ((alt.repeat_mode || 'ONCE').toUpperCase() !== 'REPEAT') {
+            alt.active = 0;
+          }
           localStorage.setItem('ocs.alerts', JSON.stringify(alerts));
         }
         return makeJsonResponse({ success: !!alt });
@@ -1765,6 +1788,202 @@
           localStorage.setItem('ocs.watchlist', JSON.stringify(wl));
         }
         return makeJsonResponse({ symbol: sym, interval: interval, count: candles.length, success: true });
+      }
+
+      if (path === '/api/backup' && method === 'GET') {
+        const drawings = [];
+        const customDatasets = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('ocs.drawings.')) {
+            try { drawings.push(...JSON.parse(localStorage.getItem(k) || '[]')); } catch (e) {}
+          } else if (k && k.startsWith('ocs.dataset.') && k.split('.').length === 4) {
+            const parts = k.split('.');
+            try {
+              customDatasets.push({
+                symbol: parts[2],
+                interval: parts[3],
+                display_name: parts[2],
+                candles: JSON.parse(localStorage.getItem(k) || '[]')
+              });
+            } catch (e) {}
+          }
+        }
+        return makeJsonResponse({
+          version: '2.0',
+          exportedAt: new Date().toISOString(),
+          workspaces: JSON.parse(localStorage.getItem('ocs.workspaces') || '[]'),
+          drawings,
+          scripts: JSON.parse(localStorage.getItem('ocs.scripts') || '[]'),
+          trades: JSON.parse(localStorage.getItem('ocs.trades') || '[]'),
+          alerts: JSON.parse(localStorage.getItem('ocs.alerts') || '[]'),
+          watchlist: JSON.parse(localStorage.getItem('ocs.watchlist') || '[]'),
+          customDatasets
+        });
+      }
+
+      if (path === '/api/restore' && method === 'POST') {
+        const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
+        if (!payload || typeof payload !== 'object') {
+          return makeJsonResponse({ error: 'Invalid backup payload' }, 400);
+        }
+        const counts = { workspaces: 0, drawings: 0, scripts: 0, trades: 0, alerts: 0, watchlist: 0, datasets: 0 };
+        if (Array.isArray(payload.workspaces)) {
+          localStorage.setItem('ocs.workspaces', JSON.stringify(payload.workspaces));
+          counts.workspaces = payload.workspaces.length;
+        }
+        if (Array.isArray(payload.scripts)) {
+          localStorage.setItem('ocs.scripts', JSON.stringify(payload.scripts));
+          counts.scripts = payload.scripts.length;
+        }
+        if (Array.isArray(payload.trades)) {
+          localStorage.setItem('ocs.trades', JSON.stringify(payload.trades));
+          counts.trades = payload.trades.length;
+        }
+        if (Array.isArray(payload.alerts)) {
+          localStorage.setItem('ocs.alerts', JSON.stringify(payload.alerts));
+          counts.alerts = payload.alerts.length;
+        }
+        if (Array.isArray(payload.watchlist)) {
+          localStorage.setItem('ocs.watchlist', JSON.stringify(payload.watchlist));
+          counts.watchlist = payload.watchlist.length;
+        }
+        if (Array.isArray(payload.drawings)) {
+          const bySym = {};
+          payload.drawings.forEach(d => {
+            const s = (d.symbol || 'BTCUSDT').toUpperCase();
+            if (!bySym[s]) bySym[s] = [];
+            bySym[s].push(d);
+          });
+          Object.keys(bySym).forEach(s => {
+            localStorage.setItem(`ocs.drawings.${s}`, JSON.stringify(bySym[s]));
+          });
+          counts.drawings = payload.drawings.length;
+        }
+        if (Array.isArray(payload.customDatasets)) {
+          payload.customDatasets.forEach(ds => {
+            if (ds && ds.symbol && Array.isArray(ds.candles)) {
+              localStorage.setItem(`ocs.dataset.${ds.symbol}.${ds.interval || '1d'}`, JSON.stringify(ds.candles));
+              localStorage.setItem(`ocs.dataset.${ds.symbol}`, JSON.stringify(ds.candles));
+              counts.datasets++;
+            }
+          });
+        }
+        return makeJsonResponse({ success: true, restored: counts });
+      }
+
+      if (path === '/api/futures' && method === 'GET') {
+        const sym = (u.searchParams.get('symbol') || 'BTCUSDT').toUpperCase().trim();
+        const metric = (u.searchParams.get('metric') || 'all').toLowerCase().trim();
+        const interval = u.searchParams.get('interval') || '1h';
+        const limit = Math.max(10, Math.min(500, parseInt(u.searchParams.get('limit') || '100')));
+        const nowTs = Math.floor(Date.now() / 1000);
+        const result = { symbol: sym, source: 'BINANCE_FUTURES', interval };
+
+        const secMap = { '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '2h': 7200, '4h': 14400, '6h': 21600, '12h': 43200, '1d': 86400, '1w': 604800 };
+        const stepSec = secMap[interval] || 3600;
+
+        // Try direct Binance fetch, with seamless synthetic fallback
+        if (metric === 'all' || metric === 'funding') {
+          let fundingData = [];
+          try {
+            const fResp = await _nativeFetch(`https://fapi.binance.com/fapi/v1/fundingRate?symbol=${encodeURIComponent(sym)}&limit=${limit}`);
+            if (fResp.ok) {
+              const raw = await fResp.json();
+              if (Array.isArray(raw) && raw.length > 0) {
+                fundingData = raw.map(item => ({
+                  time: Math.floor(parseInt(item.fundingTime) / 1000),
+                  rate: parseFloat(item.fundingRate || 0),
+                  markPrice: parseFloat(item.markPrice || 0)
+                }));
+              }
+            }
+          } catch (e) {}
+
+          if (fundingData.length === 0) {
+            result.source = 'SYNTHETIC_ESTIMATE';
+            const fundingStep = 8 * 3600;
+            const startTs = nowTs - (limit * fundingStep);
+            for (let i = 0; i < limit; i++) {
+              const t = startTs + i * fundingStep;
+              const rate = 0.0001 + 0.00015 * Math.sin(i / 6.0);
+              fundingData.push({ time: t, rate: parseFloat(rate.toFixed(6)), markPrice: 0 });
+            }
+          }
+          result.funding = fundingData;
+        }
+
+        if (metric === 'all' || metric === 'oi' || metric === 'open_interest') {
+          let oiData = [];
+          try {
+            const periodMap = { '1m': '5m', '3m': '5m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '2h': '2h', '4h': '4h', '6h': '6h', '12h': '12h', '1d': '1d', '1w': '1d' };
+            const period = periodMap[interval] || '1h';
+            const oiResp = await _nativeFetch(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${encodeURIComponent(sym)}&period=${period}&limit=${limit}`);
+            if (oiResp.ok) {
+              const raw = await oiResp.json();
+              if (Array.isArray(raw) && raw.length > 0) {
+                oiData = raw.map(item => ({
+                  time: Math.floor(parseInt(item.timestamp) / 1000),
+                  oi: parseFloat(item.sumOpenInterest || 0),
+                  oiValue: parseFloat(item.sumOpenInterestValue || 0)
+                }));
+              }
+            }
+          } catch (e) {}
+
+          if (oiData.length === 0) {
+            result.source = 'SYNTHETIC_ESTIMATE';
+            const startTs = nowTs - (limit * stepSec);
+            const baseOi = sym.includes('BTC') ? 20000 : (sym.includes('ETH') ? 150000 : 500000);
+            for (let i = 0; i < limit; i++) {
+              const t = startTs + i * stepSec;
+              const oiVal = baseOi * (1.0 + 0.15 * Math.sin(i / 8.0) + 0.05 * Math.cos(i / 3.0));
+              const usdVal = oiVal * (sym.includes('BTC') ? 65000 : (sym.includes('ETH') ? 3500 : 100));
+              oiData.push({ time: t, oi: parseFloat(oiVal.toFixed(2)), oiValue: parseFloat(usdVal.toFixed(2)) });
+            }
+          }
+          result.openInterest = oiData;
+        }
+
+        if (metric === 'all' || metric === 'ls_ratio' || metric === 'long_short') {
+          let lsData = [];
+          try {
+            const periodMap = { '1m': '5m', '3m': '5m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '2h': '2h', '4h': '4h', '6h': '6h', '12h': '12h', '1d': '1d', '1w': '1d' };
+            const period = periodMap[interval] || '1h';
+            const lsResp = await _nativeFetch(`https://fapi.binance.com/futures/data/topLongShortAccountRatio?symbol=${encodeURIComponent(sym)}&period=${period}&limit=${limit}`);
+            if (lsResp.ok) {
+              const raw = await lsResp.json();
+              if (Array.isArray(raw) && raw.length > 0) {
+                lsData = raw.map(item => ({
+                  time: Math.floor(parseInt(item.timestamp) / 1000),
+                  longPct: parseFloat(item.longAccount || 0.5),
+                  shortPct: parseFloat(item.shortAccount || 0.5),
+                  ratio: parseFloat(item.longShortRatio || 1.0)
+                }));
+              }
+            }
+          } catch (e) {}
+
+          if (lsData.length === 0) {
+            result.source = 'SYNTHETIC_ESTIMATE';
+            const startTs = nowTs - (limit * stepSec);
+            for (let i = 0; i < limit; i++) {
+              const t = startTs + i * stepSec;
+              const ratio = 1.20 + 0.25 * Math.sin(i / 10.0);
+              const longPct = ratio / (ratio + 1.0);
+              const shortPct = 1.0 - longPct;
+              lsData.push({
+                time: t,
+                longPct: parseFloat(longPct.toFixed(4)),
+                shortPct: parseFloat(shortPct.toFixed(4)),
+                ratio: parseFloat(ratio.toFixed(4))
+              });
+            }
+          }
+          result.longShortRatio = lsData;
+        }
+
+        return makeJsonResponse(result);
       }
 
       return makeJsonResponse({ error: `Not found in static mode: ${path}` }, 404);
@@ -2073,6 +2292,34 @@
 
     // Start background poller for watchlist tickers & open trades evaluation
     startPollingLoops();
+
+    // Hook global app interface for pro_features.js
+    window.OmniStudioApp = {
+      state,
+      apiFetch,
+      showToast,
+      playAudioPing,
+      escapeHtml,
+      loadWatchlist,
+      loadTrades,
+      loadAlerts,
+      loadWorkspaces,
+      switchSymbolOnActivePane: (sym, tf) => {
+        const p = state.panes[state.activeSlotIndex];
+        if (!p) return;
+        if (tf) p.options.interval = tf;
+        if (sym) p.options.symbol = sym;
+        loadPaneData(p, true);
+      },
+      reloadActivePane: () => {
+        const p = state.panes[state.activeSlotIndex];
+        if (p) loadPaneData(p, true);
+      },
+      applyAppTheme
+    };
+    if (window.OmniProFeatures && typeof window.OmniProFeatures.init === 'function') {
+      window.OmniProFeatures.init(window.OmniStudioApp);
+    }
 
     // Resize on window change
     window.addEventListener('resize', () => {
@@ -2600,18 +2847,51 @@
     const interval = pane.options.interval;
 
     try {
-      // 1. Fetch klines
-      const resp = await apiFetch(`/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=1000`);
-      const data = await resp.json();
-      if (data.candles) {
-        pane.setCandles(data.candles, resetView);
+      // 1. Fetch klines (with synthetic ratio pairs support e.g. ETHUSDT:BTCUSDT or ETH/BTC)
+      let candles = [];
+      let source = '';
+      if (symbol.includes(':') || (symbol.includes('/') && !symbol.startsWith('^'))) {
+        const parts = symbol.includes(':') ? symbol.split(':') : symbol.split('/');
+        const s1 = parts[0].trim();
+        const s2 = parts[1].trim();
+        const [r1, r2] = await Promise.all([
+          apiFetch(`/api/klines?symbol=${encodeURIComponent(s1)}&interval=${interval}&limit=1000`).then(r => r.json()),
+          apiFetch(`/api/klines?symbol=${encodeURIComponent(s2)}&interval=${interval}&limit=1000`).then(r => r.json())
+        ]);
+        if (r1.candles && r2.candles) {
+          const map2 = new Map(r2.candles.map(c => [c.time, c]));
+          candles = [];
+          for (const c1 of r1.candles) {
+            const c2 = map2.get(c1.time);
+            if (c2 && c2.close > 0) {
+              candles.push({
+                time: c1.time,
+                open: c1.open / c2.open,
+                high: c1.high / c2.low,
+                low: c1.low / c2.high,
+                close: c1.close / c2.close,
+                volume: (c1.volume || 0) + (c2.volume || 0)
+              });
+            }
+          }
+          source = `RATIO (${s1}/${s2})`;
+        }
+      } else {
+        const resp = await apiFetch(`/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=1000`);
+        const data = await resp.json();
+        candles = data.candles || [];
+        source = data.source;
+      }
+
+      if (candles.length > 0) {
+        pane.setCandles(candles, resetView);
       }
 
       // Update source badge and Live status badge accurately
       if (pane === state.panes[state.activeSlotIndex]) {
         const sourceBadge = document.getElementById('hdr-active-source');
         if (sourceBadge) {
-          sourceBadge.textContent = data.source || (isCryptoSymbol(symbol) ? 'BINANCE' : 'YAHOO');
+          sourceBadge.textContent = source || (isCryptoSymbol(symbol) ? 'BINANCE' : 'YAHOO');
         }
 
         const liveBadge = document.getElementById('static-mode-badge');
@@ -2649,6 +2929,18 @@
       // 4. Update open trade lines
       pane.setOpenTrades(state.openTrades);
       pane.setAlerts(state.alerts);
+
+      // 4b. Fetch crypto derivatives futures metrics if active on pane
+      const hasFuturesInd = (pane.indicators || []).some(ind => ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO'].includes(ind.type) && ind.enabled);
+      if (hasFuturesInd && (!pane._futuresMetrics || pane._futuresMetrics.symbol !== symbol)) {
+        try {
+          const fResp = await apiFetch(`/api/futures?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=200`);
+          if (fResp.ok) {
+            pane._futuresMetrics = await fResp.json();
+            pane.render();
+          }
+        } catch (e) {}
+      }
 
       // 5. Connect Binance Live WebSocket stream for crypto
       connectLiveStream(pane);
@@ -3784,6 +4076,11 @@
       { id: 'ind-obv', type: 'OBV', overlay: false },
       { id: 'ind-volume', special: 'volume' },
 
+      // Crypto Derivatives Metrics (3)
+      { id: 'ind-funding-rate', type: 'FUNDING_RATE', overlay: false },
+      { id: 'ind-open-interest', type: 'OPEN_INTEREST', overlay: false, params: { color: '#06b6d4' } },
+      { id: 'ind-ls-ratio', type: 'LS_RATIO', overlay: false },
+
       // Custom Pine Indicators (9)
       { id: 'ind-halving-profit', type: 'HALVING_PROFIT', overlay: true, params: { profitStartWeeks: 40, profitEndWeeks: 80, dcaWeeks: 135 } },
       { id: 'ind-adapt-efv', type: 'ADAPT_EFV', overlay: false, params: { length: 21, shortLength: 9, longLength: 50, energyType: 'RSI', freqType: 'Price Change', vibType: 'Stochastic' } },
@@ -3835,6 +4132,15 @@
                 enabled: true,
                 params: mapping.params ? Object.assign({}, mapping.params) : {}
               });
+            }
+
+            if (el.checked && ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO'].includes(mapping.type)) {
+              if (!activePane._futuresMetrics || activePane._futuresMetrics.symbol !== activePane.options.symbol) {
+                apiFetch(`/api/futures?symbol=${encodeURIComponent(activePane.options.symbol)}&interval=${activePane.options.interval}&limit=200`)
+                  .then(r => r.json())
+                  .then(m => { activePane._futuresMetrics = m; activePane.render(); })
+                  .catch(() => {});
+              }
             }
           }
           activePane.render();
@@ -3974,23 +4280,41 @@
     document.getElementById('btn-create-alert-submit').addEventListener('click', async () => {
       const symbol = document.getElementById('alert-symbol').value;
       const condition = document.getElementById('alert-condition').value;
-      const targetPrice = parseFloat(document.getElementById('alert-price').value);
-      const message = document.getElementById('alert-message').value || `${symbol} ${condition} $${targetPrice}`;
+      const priceInput = document.getElementById('alert-price');
+      const targetPrice = parseFloat(priceInput ? priceInput.value : 0) || 0;
+      const repeatSelect = document.getElementById('alert-repeat-mode');
+      const repeatMode = repeatSelect ? repeatSelect.value : 'ONCE';
+      const cooldownInput = document.getElementById('alert-cooldown');
+      const cooldownSec = parseInt(cooldownInput ? cooldownInput.value : 60) || 60;
+      const isPriceCross = condition === 'CROSS_ABOVE' || condition === 'CROSS_BELOW' || condition === 'DRAWING_CROSS';
+      const isIndicator = condition.startsWith('RSI_') || condition.startsWith('EMA_') || condition.startsWith('MACD_') || condition.startsWith('SUPERTREND_');
+      const alertType = isPriceCross ? (condition === 'DRAWING_CROSS' ? 'DRAWING' : 'PRICE') : (isIndicator ? 'INDICATOR' : 'SCRIPT');
 
-      if (isNaN(targetPrice) || targetPrice <= 0) {
-        showToast('Valid target price is required', 'warn');
+      if ((condition === 'CROSS_ABOVE' || condition === 'CROSS_BELOW') && (!targetPrice || targetPrice <= 0)) {
+        showToast('Valid target price is required for price cross alert', 'warn');
         return;
       }
+
+      const defaultMsg = isPriceCross ? `${symbol} ${condition} $${targetPrice.toFixed(2)}` : `${symbol} ${condition} ${targetPrice > 0 ? targetPrice : ''}`.trim();
+      const message = (document.getElementById('alert-message').value || defaultMsg).trim();
 
       try {
         await apiFetch('/api/alerts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ symbol, condition, targetPrice, message })
+          body: JSON.stringify({
+            symbol,
+            condition,
+            targetPrice,
+            message,
+            alertType,
+            repeatMode,
+            cooldownSec
+          })
         });
         document.getElementById('dialog-alert').close();
         playAudioPing('order');
-        showToast(`Alert set for ${symbol} at $${targetPrice}`, 'success');
+        showToast(`Smart Alert set for ${symbol} (${condition})`, 'success');
         await loadAlerts();
       } catch (err) {
         showToast('Failed to create alert', 'error');
@@ -5280,23 +5604,50 @@
 
   function renderAlertsUI() {
     const container = document.getElementById('alerts-container');
+    if (!container) return;
     container.innerHTML = '';
 
     const activeList = state.alerts.filter(a => a.active);
     if (activeList.length === 0) {
-      container.innerHTML = '<div style="padding: 1rem; color: #64748b; text-align: center;">No active alerts. Click "+ New Price Alert" above.</div>';
+      container.innerHTML = '<div style="padding: 1rem; color: #64748b; text-align: center; font-size: 0.78rem;">No active alerts. Click "+ New Smart Alert" above.</div>';
       return;
     }
 
     activeList.forEach(a => {
       const div = document.createElement('div');
       div.className = 'wl-item';
+      let condLabel = a.condition;
+      const targetP = typeof a.target_price === 'number' ? a.target_price : parseFloat(a.target_price || 0);
+      if (a.condition === 'CROSS_ABOVE') condLabel = `▲ $${targetP.toFixed(2)}`;
+      else if (a.condition === 'CROSS_BELOW') condLabel = `▼ $${targetP.toFixed(2)}`;
+      else if (a.condition === 'RSI_ABOVE') condLabel = `RSI ≥ ${targetP || 70}`;
+      else if (a.condition === 'RSI_BELOW') condLabel = `RSI ≤ ${targetP || 30}`;
+      else if (a.condition === 'EMA_CROSS_BULL') condLabel = `EMA Bullish Cross`;
+      else if (a.condition === 'EMA_CROSS_BEAR') condLabel = `EMA Bearish Cross`;
+      else if (a.condition === 'MACD_BULL_CROSS') condLabel = `MACD Bull Cross`;
+      else if (a.condition === 'MACD_BEAR_CROSS') condLabel = `MACD Bear Cross`;
+      else if (a.condition === 'SUPERTREND_BULL') condLabel = `SuperTrend 🟢 Bull`;
+      else if (a.condition === 'SUPERTREND_BEAR') condLabel = `SuperTrend 🔴 Bear`;
+      else if (a.condition === 'DRAWING_CROSS') condLabel = `Drawing Cross $${targetP.toFixed(2)}`;
+      else if (a.condition === 'SCRIPT_ALERT') condLabel = `Script Alert`;
+
+      const repeatBadge = (a.repeat_mode || 'ONCE').toUpperCase() === 'REPEAT'
+        ? '<span style="font-size: 0.65rem; background: rgba(59,130,246,0.2); color: #60a5fa; padding: 1px 4px; border-radius: 3px; margin-left: 4px;">REPEAT</span>'
+        : '';
+
+      const countInfo = a.trigger_count > 0 ? `<span style="color: #f59e0b; font-size: 0.7rem; margin-left: 4px;">(${a.trigger_count}x)</span>` : '';
+
       div.innerHTML = `
-        <div>
-          <div class="wl-sym-title">${escapeHtml(a.symbol)} ${a.condition === 'CROSS_ABOVE' ? '▲' : '▼'} $${escapeHtml(a.target_price.toFixed(2))}</div>
-          <div class="wl-sub">${escapeHtml(a.message || '')}</div>
+        <div style="flex: 1; overflow: hidden; padding-right: 6px;">
+          <div class="wl-sym-title" style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
+            <span>${escapeHtml(a.symbol)}</span>
+            <span style="color: #38bdf8; font-size: 0.75rem;">${escapeHtml(condLabel)}</span>
+            ${repeatBadge}
+            ${countInfo}
+          </div>
+          <div class="wl-sub" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(a.message || '')}</div>
         </div>
-        <button class="btn btn-danger-soft" style="padding: 2px 6px; font-size: 0.7rem;" data-del-alert="${escapeHtml(a.id)}">✕</button>
+        <button class="btn btn-danger-soft" style="padding: 2px 6px; font-size: 0.7rem; align-self: center;" data-del-alert="${escapeHtml(a.id)}" title="Delete Alert">✕</button>
       `;
 
       div.querySelector('[data-del-alert]').addEventListener('click', async () => {
@@ -5311,33 +5662,160 @@
   const _inFlightTradeCloses = new Set();
   const _inFlightAlertTriggers = new Set();
   const _inFlightOrderActivations = new Set();
+  const _lastAlertTriggerTimestamps = new Map();
 
   // Check live price triggers for alerts, paper trade TP/SL, and pending limit orders
   function checkLivePriceTriggers(symbol, curPrice) {
-    // 1. Alerts
-    state.alerts.forEach(async (a) => {
-      if (a.active && a.symbol === symbol && !_inFlightAlertTriggers.has(a.id)) {
-        let triggered = false;
-        if (a.condition === 'CROSS_ABOVE' && curPrice >= a.target_price) triggered = true;
-        if (a.condition === 'CROSS_BELOW' && curPrice <= a.target_price) triggered = true;
+    const nowMs = Date.now();
 
-        if (triggered) {
-          _inFlightAlertTriggers.add(a.id);
-          a.active = 0;
-          playAudioPing('alert');
-          showToast(`🔔 ALERT TRIGGERED: ${a.symbol} crossed $${a.target_price.toFixed(2)}!`, 'warn');
-          try {
-            await apiFetch('/api/alerts/trigger', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: a.id })
-            });
-            await loadAlerts();
-          } catch (e) {
-            console.error('Error triggering alert:', e);
-          } finally {
-            _inFlightAlertTriggers.delete(a.id);
+    // 1. Smart Alerts 2.0
+    state.alerts.forEach(async (a) => {
+      if (!a.active || a.symbol !== symbol || _inFlightAlertTriggers.has(a.id)) return;
+
+      const isRepeat = (a.repeat_mode || 'ONCE').toUpperCase() === 'REPEAT';
+      const cooldownMs = (parseInt(a.cooldown_sec) || 60) * 1000;
+      const lastTriggered = _lastAlertTriggerTimestamps.get(a.id) || (a.triggered_at ? new Date(a.triggered_at).getTime() : 0);
+      if (isRepeat && lastTriggered > 0 && (nowMs - lastTriggered) < cooldownMs) {
+        return; // In active cooldown
+      }
+
+      let triggered = false;
+      let triggerDesc = '';
+      const targetP = typeof a.target_price === 'number' ? a.target_price : parseFloat(a.target_price || 0);
+
+      const pane = state.panes.find(p => p && p.options && p.options.symbol === symbol && Array.isArray(p.candles) && p.candles.length >= 2);
+      const candles = pane ? pane.candles : null;
+
+      if (a.condition === 'CROSS_ABOVE' && curPrice >= targetP) {
+        triggered = true;
+        triggerDesc = `crossed above $${targetP.toFixed(2)}`;
+      } else if (a.condition === 'CROSS_BELOW' && curPrice <= targetP) {
+        triggered = true;
+        triggerDesc = `crossed below $${targetP.toFixed(2)}`;
+      } else if (candles && typeof IndicatorsEngine !== 'undefined') {
+        const closes = IndicatorsEngine.getCloses(candles);
+        if (a.condition === 'RSI_ABOVE') {
+          const rsi = IndicatorsEngine.rsi(closes, 14);
+          const val = rsi[rsi.length - 1];
+          const threshold = targetP > 0 ? targetP : 70;
+          if (val !== null && val >= threshold) {
+            triggered = true;
+            triggerDesc = `RSI reached ${val.toFixed(1)} (>= ${threshold})`;
           }
+        } else if (a.condition === 'RSI_BELOW') {
+          const rsi = IndicatorsEngine.rsi(closes, 14);
+          const val = rsi[rsi.length - 1];
+          const threshold = targetP > 0 ? targetP : 30;
+          if (val !== null && val <= threshold) {
+            triggered = true;
+            triggerDesc = `RSI reached ${val.toFixed(1)} (<= ${threshold})`;
+          }
+        } else if (a.condition === 'EMA_CROSS_BULL') {
+          const emaFast = IndicatorsEngine.ema(closes, 9);
+          const emaSlow = IndicatorsEngine.ema(closes, 21);
+          const cross = IndicatorsEngine.crossover(emaFast, emaSlow);
+          if (cross[cross.length - 1] || cross[cross.length - 2]) {
+            triggered = true;
+            triggerDesc = `EMA 9 crossed above EMA 21 (Bullish Cross)`;
+          }
+        } else if (a.condition === 'EMA_CROSS_BEAR') {
+          const emaFast = IndicatorsEngine.ema(closes, 9);
+          const emaSlow = IndicatorsEngine.ema(closes, 21);
+          const cross = IndicatorsEngine.crossunder(emaFast, emaSlow);
+          if (cross[cross.length - 1] || cross[cross.length - 2]) {
+            triggered = true;
+            triggerDesc = `EMA 9 crossed below EMA 21 (Bearish Cross)`;
+          }
+        } else if (a.condition === 'MACD_BULL_CROSS') {
+          const m = IndicatorsEngine.macd(closes, 12, 26, 9);
+          const cross = IndicatorsEngine.crossover(m.macd, m.signal);
+          if (cross[cross.length - 1] || cross[cross.length - 2]) {
+            triggered = true;
+            triggerDesc = `MACD crossed above Signal (Bullish Cross)`;
+          }
+        } else if (a.condition === 'MACD_BEAR_CROSS') {
+          const m = IndicatorsEngine.macd(closes, 12, 26, 9);
+          const cross = IndicatorsEngine.crossunder(m.macd, m.signal);
+          if (cross[cross.length - 1] || cross[cross.length - 2]) {
+            triggered = true;
+            triggerDesc = `MACD crossed below Signal (Bearish Cross)`;
+          }
+        } else if (a.condition === 'SUPERTREND_BULL') {
+          const st = IndicatorsEngine.supertrend(candles, 10, 3);
+          const dir = st.direction;
+          if (dir[dir.length - 1] === 1 && dir[dir.length - 2] === -1) {
+            triggered = true;
+            triggerDesc = `SuperTrend flipped Bullish (🟢 Green)`;
+          }
+        } else if (a.condition === 'SUPERTREND_BEAR') {
+          const st = IndicatorsEngine.supertrend(candles, 10, 3);
+          const dir = st.direction;
+          if (dir[dir.length - 1] === -1 && dir[dir.length - 2] === 1) {
+            triggered = true;
+            triggerDesc = `SuperTrend flipped Bearish (🔴 Red)`;
+          }
+        } else if (a.condition === 'DRAWING_CROSS') {
+          if (targetP > 0 && candles.length >= 2) {
+            const prevClose = candles[candles.length - 2].close;
+            if ((curPrice >= targetP && prevClose < targetP) || (curPrice <= targetP && prevClose > targetP)) {
+              triggered = true;
+              triggerDesc = `Price crossed drawing level $${targetP.toFixed(2)}`;
+            }
+          }
+        } else if (a.condition === 'SCRIPT_ALERT') {
+          if (pane._lastScriptResult && Array.isArray(pane._lastScriptResult.alertConditions)) {
+            const triggeredCond = pane._lastScriptResult.alertConditions.find(ac => ac.triggered);
+            if (triggeredCond) {
+              triggered = true;
+              triggerDesc = `${triggeredCond.title}: ${triggeredCond.message}`;
+            }
+          }
+        }
+      }
+
+      if (triggered) {
+        _inFlightAlertTriggers.add(a.id);
+        _lastAlertTriggerTimestamps.set(a.id, Date.now());
+
+        if (!isRepeat) {
+          a.active = 0;
+        }
+        a.triggered = 1;
+        a.trigger_count = (a.trigger_count || 0) + 1;
+        a.triggered_at = new Date().toISOString();
+
+        playAudioPing('alert');
+        const alertMsg = a.message || `${a.symbol} ${triggerDesc}`;
+        showToast(`🔔 ALERT: ${alertMsg}`, 'warn', 5000);
+
+        // Native Desktop Notification
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          try {
+            new Notification(`🔔 OmniChart Alert: ${a.symbol}`, {
+              body: alertMsg,
+              icon: 'icons/icon-192.png'
+            });
+          } catch (e) {
+            console.warn('Desktop notification error:', e);
+          }
+        }
+
+        // Pro Features Alert History Logger
+        if (window.OmniProFeatures && typeof window.OmniProFeatures.logTriggeredAlert === 'function') {
+          window.OmniProFeatures.logTriggeredAlert(a, alertMsg);
+        }
+
+        try {
+          await apiFetch('/api/alerts/trigger', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: a.id })
+          });
+          await loadAlerts();
+        } catch (e) {
+          console.error('Error triggering alert:', e);
+        } finally {
+          _inFlightAlertTriggers.delete(a.id);
         }
       }
     });
@@ -5687,10 +6165,62 @@
     const winRateEl = document.getElementById('bt-win-rate');
     const profitFactorEl = document.getElementById('bt-profit-factor');
     const maxDdEl = document.getElementById('bt-max-dd');
+    const sharpeEl = document.getElementById('bt-sharpe-ratio');
+    const sortinoEl = document.getElementById('bt-sortino-ratio');
     const totalTradesEl = document.getElementById('bt-total-trades');
     const canvas = document.getElementById('equity-curve-canvas');
+    const btnToggleTrades = document.getElementById('btn-toggle-backtest-trades');
+    const btnExportCsv = document.getElementById('btn-export-backtest-csv');
+    const btnOptimize = document.getElementById('btn-optimize-strategy');
+    const optBox = document.getElementById('strategy-optimizer-box');
+    const optTableContainer = document.getElementById('optimizer-table-container');
+    const btnCloseOpt = document.getElementById('btn-close-optimizer');
 
     if (!btnRun) return;
+
+    let lastBacktestResult = null;
+    let showingTradesOnChart = false;
+
+    function getStrategyCode(stratType) {
+      if (stratType === 'ema_cross') {
+        return `
+          const fastLen = params.fast || 9;
+          const slowLen = params.slow || 21;
+          const fast = ta.ema(close, fastLen);
+          const slow = ta.ema(close, slowLen);
+          const buy = crossover(fast, slow);
+          const sell = crossunder(fast, slow);
+          plot(fast, { name: 'Fast EMA', color: '#10b981' });
+          plot(slow, { name: 'Slow EMA', color: '#ef4444' });
+          plotshape(buy, { text: 'BUY', location: 'belowbar', color: '#10b981', shape: 'triangleup' });
+          plotshape(sell, { text: 'SELL', location: 'abovebar', color: '#ef4444', shape: 'triangledown' });
+        `;
+      } else if (stratType === 'rsi_reversal') {
+        return `
+          const rLen = params.length || 14;
+          const ob = params.overbought || 70;
+          const os = params.oversold || 30;
+          const r = ta.rsi(close, rLen);
+          const buy = crossover(r, os);
+          const sell = crossunder(r, ob);
+          plotshape(buy, { text: 'BUY (Oversold)', location: 'belowbar', color: '#10b981', shape: 'triangleup' });
+          plotshape(sell, { text: 'SELL (Overbought)', location: 'abovebar', color: '#ef4444', shape: 'triangledown' });
+        `;
+      } else if (stratType === 'supertrend') {
+        return `
+          const p = params.period || 10;
+          const f = params.factor || 3.0;
+          const st = ta.supertrend(candles, p, f);
+          const buy = crossover(close, st.supertrend);
+          const sell = crossunder(close, st.supertrend);
+          plot(st.supertrend, { name: 'SuperTrend', color: '#f59e0b' });
+          plotshape(buy, { text: 'BUY', location: 'belowbar', color: '#10b981', shape: 'triangleup' });
+          plotshape(sell, { text: 'SELL', location: 'abovebar', color: '#ef4444', shape: 'triangledown' });
+        `;
+      } else {
+        return document.getElementById('script-editor')?.value || '';
+      }
+    }
 
     btnRun.addEventListener('click', () => {
       const activePane = state.panes[state.activeSlotIndex];
@@ -5701,31 +6231,7 @@
 
       const candles = activePane.getActiveCandles();
       const stratType = selectStrategy.value;
-      let code = '';
-
-      if (stratType === 'ema_cross') {
-        code = `
-          const fast = ema(close, 20);
-          const slow = ema(close, 50);
-          if (crossover(fast, slow)[barIndex]) buy();
-          if (crossunder(fast, slow)[barIndex]) sell();
-        `;
-      } else if (stratType === 'rsi_reversal') {
-        code = `
-          const r = rsi(close, 14);
-          if (r[barIndex] < 30 && r[barIndex - 1] >= 30) buy();
-          if (r[barIndex] > 70 && r[barIndex - 1] <= 70) sell();
-        `;
-      } else if (stratType === 'supertrend') {
-        code = `
-          const st = supertrend(10, 3.0);
-          if (st.trend[barIndex] === 1 && st.trend[barIndex - 1] === -1) buy();
-          if (st.trend[barIndex] === -1 && st.trend[barIndex - 1] === 1) sell();
-        `;
-      } else {
-        const editorCode = document.getElementById('script-editor')?.value || '';
-        code = editorCode;
-      }
+      const code = getStrategyCode(stratType);
 
       const res = IndicatorsEngine.runStrategyBacktest(code, candles, { initialCapital: 10000, feeRate: 0.0006 });
       if (!res.success) {
@@ -5734,6 +6240,8 @@
         showToast(`Backtest failed: ${res.error}`, 'error');
         return;
       }
+
+      lastBacktestResult = res;
 
       statusMsg.textContent = `Completed on ${candles.length} bars of ${activePane.options.symbol} (${activePane.options.interval})`;
       statusMsg.style.color = '#10b981';
@@ -5747,6 +6255,8 @@
       profitFactorEl.textContent = (!isFinite(res.profitFactor) || res.profitFactor >= 99) ? '∞' : res.profitFactor.toFixed(2);
       maxDdEl.textContent = `-${res.maxDrawdown.toFixed(2)}%`;
       maxDdEl.className = 'metric-value negative';
+      if (sharpeEl) sharpeEl.textContent = `${res.sharpeRatio !== undefined ? res.sharpeRatio.toFixed(2) : '--'}`;
+      if (sortinoEl) sortinoEl.textContent = `${res.sortinoRatio !== undefined ? res.sortinoRatio.toFixed(2) : '--'}`;
       totalTradesEl.textContent = `${res.totalTrades} (${res.winningTradesCount || res.winningTrades || 0}W / ${res.losingTradesCount || res.losingTrades || 0}L)`;
 
       const summaryEl = document.getElementById('equity-curve-summary');
@@ -5754,9 +6264,170 @@
 
       // Render Equity Curve on canvas
       renderEquityCurveCanvas(canvas, res.equityCurve, res.initialCapital);
+
+      // If chart trade overlay was already active, refresh it
+      if (showingTradesOnChart) {
+        activePane.setBacktestTrades(res.trades);
+      }
+
       playAudioPing('alert');
       showToast(`Backtest: Net Profit ${npSign}$${res.netProfit.toFixed(2)} (${res.totalTrades} trades)`, 'success');
     });
+
+    // Toggle Backtest Trades Markers on Active Chart Pane
+    if (btnToggleTrades) {
+      btnToggleTrades.addEventListener('click', () => {
+        const activePane = state.panes[state.activeSlotIndex];
+        if (!activePane) return;
+
+        if (!lastBacktestResult || !Array.isArray(lastBacktestResult.trades) || lastBacktestResult.trades.length === 0) {
+          showToast('Run a backtest first to view trades on chart', 'warn');
+          return;
+        }
+
+        showingTradesOnChart = !showingTradesOnChart;
+        if (showingTradesOnChart) {
+          activePane.setBacktestTrades(lastBacktestResult.trades);
+          btnToggleTrades.textContent = '📍 Hide on Chart';
+          btnToggleTrades.classList.add('btn-primary-soft');
+          showToast(`Displaying ${lastBacktestResult.trades.length} trade markers on chart`, 'success');
+        } else {
+          activePane.clearBacktestTrades();
+          btnToggleTrades.textContent = '📍 Show on Chart';
+          btnToggleTrades.classList.remove('btn-primary-soft');
+        }
+      });
+    }
+
+    // Export Trades CSV
+    if (btnExportCsv) {
+      btnExportCsv.addEventListener('click', () => {
+        if (!lastBacktestResult || !Array.isArray(lastBacktestResult.trades) || lastBacktestResult.trades.length === 0) {
+          showToast('No trade history to export. Run backtest first.', 'warn');
+          return;
+        }
+
+        const activePane = state.panes[state.activeSlotIndex];
+        const sym = activePane ? activePane.options.symbol : 'BTCUSDT';
+        const headers = ['Trade #', 'Side', 'Entry Time', 'Entry Price', 'Exit Time', 'Exit Price', 'Net PnL ($)', 'Return (%)', 'Fee Paid ($)', 'Reason'];
+        const rows = lastBacktestResult.trades.map(t => [
+          t.id,
+          t.side,
+          t.entryTime ? new Date(t.entryTime * 1000).toISOString() : '',
+          t.entryPrice.toFixed(2),
+          t.exitTime ? new Date(t.exitTime * 1000).toISOString() : '',
+          t.exitPrice.toFixed(2),
+          t.pnl.toFixed(2),
+          t.pnlPct.toFixed(2),
+          t.feePaid.toFixed(2),
+          `"${(t.reason || '').replace(/"/g, '""')}"`
+        ]);
+
+        const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `backtest_trades_${sym}_${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast('Backtest trade log exported to CSV', 'success');
+      });
+    }
+
+    // Grid Search Optimizer
+    if (btnOptimize && optBox && optTableContainer) {
+      if (btnCloseOpt) {
+        btnCloseOpt.addEventListener('click', () => {
+          optBox.classList.add('hidden');
+        });
+      }
+
+      btnOptimize.addEventListener('click', () => {
+        const activePane = state.panes[state.activeSlotIndex];
+        if (!activePane || !activePane.candles || activePane.candles.length < 30) {
+          showToast('Not enough candle data for optimization', 'warn');
+          return;
+        }
+
+        const stratType = selectStrategy.value;
+        const code = getStrategyCode(stratType);
+        const candles = activePane.getActiveCandles();
+
+        let paramGrid = {};
+        if (stratType === 'ema_cross') {
+          paramGrid = { fast: [5, 9, 14, 20], slow: [21, 50, 100] };
+        } else if (stratType === 'rsi_reversal') {
+          paramGrid = { length: [7, 14, 21], oversold: [25, 30, 35], overbought: [65, 70, 75] };
+        } else if (stratType === 'supertrend') {
+          paramGrid = { period: [7, 10, 14], factor: [2.0, 3.0, 4.0] };
+        } else {
+          paramGrid = { fast: [5, 9, 14], slow: [20, 21, 50] };
+        }
+
+        btnOptimize.disabled = true;
+        btnOptimize.textContent = '⏳ Optimizing...';
+
+        setTimeout(() => {
+          try {
+            const optRes = IndicatorsEngine.optimizeStrategy(code, candles, paramGrid, { initialCapital: 10000, feeRate: 0.0006 });
+            if (!optRes.success || !optRes.results || optRes.results.length === 0) {
+              showToast('Optimization produced no results', 'warn');
+              return;
+            }
+
+            optBox.classList.remove('hidden');
+            let tableHtml = `
+              <table style="width: 100%; border-collapse: collapse; font-size: 0.75rem; text-align: left;">
+                <thead>
+                  <tr style="border-bottom: 1px solid rgba(255,255,255,0.1); color: #94a3b8;">
+                    <th style="padding: 4px;">Rank</th>
+                    <th style="padding: 4px;">Parameters</th>
+                    <th style="padding: 4px;">Net Profit</th>
+                    <th style="padding: 4px;">Win Rate</th>
+                    <th style="padding: 4px;">Profit Factor</th>
+                    <th style="padding: 4px;">Max DD</th>
+                    <th style="padding: 4px;">Sharpe</th>
+                    <th style="padding: 4px;">Trades</th>
+                  </tr>
+                </thead>
+                <tbody>
+            `;
+
+            optRes.results.slice(0, 12).forEach((row, idx) => {
+              const pStr = Object.entries(row.params).map(([k, v]) => `${k}:${v}`).join(', ');
+              const sign = row.netProfit >= 0 ? '+' : '';
+              const pnlColor = row.netProfit >= 0 ? '#10b981' : '#ef4444';
+              tableHtml += `
+                <tr style="border-bottom: 1px solid rgba(255,255,255,0.04); ${idx === 0 ? 'background: rgba(16,185,129,0.06); font-weight: 600;' : ''}">
+                  <td style="padding: 4px;">#${idx + 1} ${idx === 0 ? '🏆' : ''}</td>
+                  <td style="padding: 4px; color: #38bdf8;">${escapeHtml(pStr)}</td>
+                  <td style="padding: 4px; color: ${pnlColor}; font-weight: 600;">${sign}$${row.netProfit.toFixed(2)} (${sign}${row.netProfitPct.toFixed(1)}%)</td>
+                  <td style="padding: 4px;">${row.winRate.toFixed(1)}%</td>
+                  <td style="padding: 4px;">${isFinite(row.profitFactor) ? row.profitFactor.toFixed(2) : '∞'}</td>
+                  <td style="padding: 4px; color: #ef4444;">-${row.maxDrawdownPct.toFixed(1)}%</td>
+                  <td style="padding: 4px;">${row.sharpeRatio !== undefined ? row.sharpeRatio.toFixed(2) : '--'}</td>
+                  <td style="padding: 4px;">${row.totalTrades}</td>
+                </tr>
+              `;
+            });
+
+            tableHtml += '</tbody></table>';
+            optTableContainer.innerHTML = tableHtml;
+            playAudioPing('order');
+            showToast(`Optimization complete! Tested ${optRes.totalRuns} parameter sets.`, 'success');
+          } catch (e) {
+            console.error('Optimizer error:', e);
+            showToast(`Optimizer error: ${e.message}`, 'error');
+          } finally {
+            btnOptimize.disabled = false;
+            btnOptimize.textContent = '🔬 Optimize';
+          }
+        }, 50);
+      });
+    }
   }
 
   function renderEquityCurveCanvas(canvas, equityCurve, baseCapital = 10000) {

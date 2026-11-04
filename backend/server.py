@@ -29,13 +29,15 @@ from backend.database import (
     get_drawings, save_drawing, delete_drawing,
     get_custom_scripts, save_custom_script, delete_custom_script,
     get_paper_trades, open_paper_trade, activate_pending_trade, delete_paper_trade,
-    update_paper_trade_levels, close_paper_trade,
+    update_paper_trade_levels, close_paper_trade, update_paper_trade_journal,
     get_alerts, add_alert, mark_alert_triggered, delete_alert,
     get_watchlist, add_watchlist_symbol, remove_watchlist_symbol,
-    save_custom_dataset, get_custom_dataset
+    save_custom_dataset, get_custom_dataset,
+    export_full_backup, import_full_backup
 )
 from backend.market_data import (
-    get_klines, get_orderbook_walls, get_watchlist_tickers, parse_imported_candles
+    get_klines, get_orderbook_walls, get_watchlist_tickers, parse_imported_candles,
+    get_futures_metrics
 )
 
 logger = logging.getLogger("OmniChartServer")
@@ -222,6 +224,20 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 res = get_alerts(symbol=symbol)
                 return self._send_json(res)
 
+            elif path == "/api/backup":
+                res = export_full_backup()
+                return self._send_json(res)
+
+            elif path == "/api/futures":
+                symbol = qs.get("symbol", ["BTCUSDT"])[0].upper().strip()
+                if not is_valid_symbol(symbol):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
+                metric = qs.get("metric", ["all"])[0].lower().strip()
+                interval = qs.get("interval", ["1h"])[0].strip()
+                limit = int(qs.get("limit", [100])[0])
+                res = get_futures_metrics(symbol=symbol, metric=metric, interval=interval, limit=limit)
+                return self._send_json(res)
+
             # Static Files (index.html, styles.css, js files)
             return super().do_GET()
 
@@ -289,6 +305,13 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 ok = activate_pending_trade(trade_id, fill_price=fill_p)
                 return self._send_json({"success": ok, "id": trade_id})
 
+            elif path == "/api/trades/journal":
+                trade_id = int(body.get("id"))
+                setup_tag = body.get("setupTag", "")
+                notes = body.get("notes", "")
+                res = update_paper_trade_journal(trade_id, setup_tag=setup_tag, notes=notes)
+                return self._send_json(res)
+
             elif path == "/api/alerts":
                 sym = (body.get("symbol") or "BTCUSDT").upper().strip()
                 if not is_valid_symbol(sym):
@@ -320,6 +343,10 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 disp_name = (body.get("displayName") or symbol).strip()[:50]
                 candles = parse_imported_candles(raw_data)
                 res = save_custom_dataset(symbol, interval, candles, display_name=disp_name)
+                return self._send_json(res)
+
+            elif path == "/api/restore":
+                res = import_full_backup(body)
                 return self._send_json(res)
 
             return self._send_json({"error": f"Endpoint not found: {path}"}, status=HTTPStatus.NOT_FOUND)

@@ -620,6 +620,21 @@ def init_db(db_path: str = None) -> None:
 
         now = utc_now_iso()
 
+        # Safe migrations for alerts v2 and paper_trades journal
+        schema_migrations = [
+            "ALTER TABLE alerts ADD COLUMN alert_type TEXT DEFAULT 'PRICE'",
+            "ALTER TABLE alerts ADD COLUMN config_json TEXT DEFAULT '{}'",
+            "ALTER TABLE alerts ADD COLUMN repeat_mode TEXT DEFAULT 'ONCE'",
+            "ALTER TABLE alerts ADD COLUMN cooldown_sec INTEGER DEFAULT 60",
+            "ALTER TABLE alerts ADD COLUMN trigger_count INTEGER DEFAULT 0",
+            "ALTER TABLE paper_trades ADD COLUMN setup_tag TEXT DEFAULT ''"
+        ]
+        for sql in schema_migrations:
+            try:
+                conn.execute(sql)
+            except sqlite3.OperationalError:
+                pass
+
         # Seed default workspace if empty
         ws_count = conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
         if ws_count == 0:
@@ -1229,6 +1244,28 @@ def close_paper_trade(trade_id: int, exit_price: float, reason: str = "Manual Cl
         conn.close()
 
 
+def update_paper_trade_journal(trade_id: int, setup_tag: str = "", notes: str = "", db_path: str = None) -> dict:
+    """Updates setup tag and analytical notes for a paper trade entry."""
+    conn = get_db_connection(db_path)
+    try:
+        row = conn.execute("SELECT * FROM paper_trades WHERE id = ?", (int(trade_id),)).fetchone()
+        if not row:
+            raise ValueError(f"Trade {trade_id} not found")
+        conn.execute(
+            """
+            UPDATE paper_trades
+            SET setup_tag = ?, notes = ?
+            WHERE id = ?
+            """,
+            (str(setup_tag or ""), str(notes or ""), int(trade_id))
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM paper_trades WHERE id = ?", (int(trade_id),)).fetchone()
+        return dict(updated)
+    finally:
+        conn.close()
+
+
 # --- Alerts CRUD ---
 
 def get_alerts(symbol: str = None, db_path: str = None) -> list:
@@ -1251,15 +1288,33 @@ def add_alert(payload: dict, db_path: str = None) -> dict:
         condition = (payload.get("condition") or "CROSS_ABOVE").upper()
         target_price = float(payload.get("targetPrice") or 0.0)
         message = payload.get("message") or f"{symbol} {condition} {target_price}"
+        alert_type = (payload.get("alertType") or payload.get("alert_type") or "PRICE").upper()
+        repeat_mode = (payload.get("repeatMode") or payload.get("repeat_mode") or "ONCE").upper()
+        cooldown_sec = int(payload.get("cooldownSec") or payload.get("cooldown_sec") or 60)
+        config_json = json.dumps(payload.get("config") or {}) if isinstance(payload.get("config"), dict) else (payload.get("config_json") or "{}")
+
         cur = conn.execute(
             """
-            INSERT INTO alerts (symbol, condition, target_price, message, active, triggered, created_at)
-            VALUES (?, ?, ?, ?, 1, 0, ?)
+            INSERT INTO alerts (
+                symbol, condition, target_price, message, active, triggered,
+                alert_type, config_json, repeat_mode, cooldown_sec, trigger_count, created_at
+            ) VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, ?, 0, ?)
             """,
-            (symbol, condition, target_price, message, now)
+            (symbol, condition, target_price, message, alert_type, config_json, repeat_mode, cooldown_sec, now)
         )
         conn.commit()
-        return {"id": cur.lastrowid, "symbol": symbol, "target_price": target_price}
+        return {
+            "id": cur.lastrowid,
+            "symbol": symbol,
+            "target_price": target_price,
+            "condition": condition,
+            "alert_type": alert_type,
+            "repeat_mode": repeat_mode,
+            "cooldown_sec": cooldown_sec,
+            "active": 1,
+            "triggered": 0,
+            "trigger_count": 0
+        }
     finally:
         conn.close()
 
@@ -1268,10 +1323,20 @@ def mark_alert_triggered(alert_id: int, db_path: str = None) -> bool:
     conn = get_db_connection(db_path)
     try:
         now = utc_now_iso()
-        cur = conn.execute(
-            "UPDATE alerts SET triggered = 1, active = 0, triggered_at = ? WHERE id = ?",
-            (now, int(alert_id))
-        )
+        row = conn.execute("SELECT repeat_mode FROM alerts WHERE id = ?", (int(alert_id),)).fetchone()
+        if not row:
+            return False
+        repeat_mode = (row["repeat_mode"] or "ONCE").upper()
+        if repeat_mode == "REPEAT":
+            cur = conn.execute(
+                "UPDATE alerts SET triggered = 1, trigger_count = trigger_count + 1, triggered_at = ? WHERE id = ?",
+                (now, int(alert_id))
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE alerts SET triggered = 1, active = 0, trigger_count = 1, triggered_at = ? WHERE id = ?",
+                (now, int(alert_id))
+            )
         conn.commit()
         return cur.rowcount > 0
     finally:
@@ -1384,3 +1449,91 @@ def get_custom_dataset(symbol: str, interval: str = None, db_path: str = None) -
         return json.loads(row["candles_json"]) if row else []
     finally:
         conn.close()
+
+
+# --- Full Studio Backup & Restore ---
+
+def export_full_backup(db_path: str = None) -> dict:
+    conn = get_db_connection(db_path)
+    try:
+        datasets = [
+            dict(r) for r in conn.execute(
+                "SELECT symbol, interval, display_name, candles_json, updated_at FROM custom_datasets"
+            ).fetchall()
+        ]
+        for ds in datasets:
+            try:
+                ds["candles"] = json.loads(ds.pop("candles_json", "[]"))
+            except Exception:
+                ds["candles"] = []
+    finally:
+        conn.close()
+
+    return {
+        "version": "2.0",
+        "exportedAt": utc_now_iso(),
+        "workspaces": get_workspaces(db_path=db_path),
+        "drawings": get_drawings(db_path=db_path),
+        "scripts": get_custom_scripts(db_path=db_path),
+        "trades": get_paper_trades(db_path=db_path),
+        "alerts": get_alerts(db_path=db_path),
+        "watchlist": get_watchlist(db_path=db_path),
+        "customDatasets": datasets
+    }
+
+
+def import_full_backup(payload: dict, db_path: str = None) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("Backup payload must be a JSON object")
+
+    counts = {"workspaces": 0, "drawings": 0, "scripts": 0, "trades": 0, "alerts": 0, "watchlist": 0, "datasets": 0}
+
+    for ws in payload.get("workspaces") or []:
+        if isinstance(ws, dict) and ws.get("name"):
+            save_workspace(ws, db_path=db_path)
+            counts["workspaces"] += 1
+
+    for drw in payload.get("drawings") or []:
+        if isinstance(drw, dict) and drw.get("symbol"):
+            save_drawing(drw, db_path=db_path)
+            counts["drawings"] += 1
+
+    for sc in payload.get("scripts") or []:
+        if isinstance(sc, dict) and sc.get("name") and sc.get("code") is not None:
+            save_custom_script(sc, db_path=db_path)
+            counts["scripts"] += 1
+
+    for wl in payload.get("watchlist") or []:
+        if isinstance(wl, dict) and wl.get("symbol"):
+            add_watchlist_symbol(
+                wl["symbol"],
+                wl.get("display_name") or wl.get("displayName") or wl["symbol"],
+                wl.get("category", "CRYPTO"),
+                wl.get("source", "BINANCE"),
+                db_path=db_path
+            )
+            counts["watchlist"] += 1
+
+    for al in payload.get("alerts") or []:
+        if isinstance(al, dict) and al.get("symbol"):
+            add_alert({
+                "symbol": al.get("symbol"),
+                "condition": al.get("condition", "CROSS_ABOVE"),
+                "targetPrice": al.get("target_price") if "target_price" in al else al.get("targetPrice", 0),
+                "message": al.get("message", "")
+            }, db_path=db_path)
+            counts["alerts"] += 1
+
+    for ds in payload.get("customDatasets") or []:
+        if isinstance(ds, dict) and ds.get("symbol") and isinstance(ds.get("candles"), list):
+            save_custom_dataset(
+                ds["symbol"],
+                ds.get("interval", "1d"),
+                ds["candles"],
+                display_name=ds.get("display_name", ds["symbol"]),
+                db_path=db_path
+            )
+            counts["datasets"] += 1
+
+    return {"success": True, "restored": counts}
+

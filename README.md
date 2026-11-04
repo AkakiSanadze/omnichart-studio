@@ -15,7 +15,6 @@
 გახსენით ტერმინალი ამ საქაღალდეში და გაუშვით:
 
 ```bash
-cd "/home/akaki/Desktop/Tradingview Copy"
 ./start_server.sh
 ```
 
@@ -102,6 +101,34 @@ plotShape(sellSignal, { location: 'abovebar', color: '#ef4444', text: 'SELL', sh
 - **აქციები / ფორექსი**: Yahoo Finance საჯარო API (`SPY`, `QQQ`, `AAPL`, `NVDA`, `EURUSD=X`, `GC=F` ოქრო).
 - **Custom CSV/JSON Import**: მარჯვენა მენიუდან ატვირთეთ ნებისმიერი საკუთარი ისტორიული დატასეტი.
 
+### 8. Pro გაფართოებები (OmniChart Studio Pro Modules)
+- **📦 Full Backup & Restore Manager**: მთლიანი სამუშაო გარემოს (სესიები, ნახატები, სკრიპტები, ტრეიდები, ალერტები) 1-კლიკიანი ექსპორტი და იმპორტი JSON ფორმატში.
+- **🔔 Smart Alerts 2.0**: ტექნიკური ინდიკატორების (RSI Overbought/Oversold, EMA Cross, SuperTrend Flip) და კასტომ სკრიპტების `alertcondition()` ალერტები განმეორებითი გაფრთხილებით (Repeat + Cooldown) და Desktop Browser Notifications მხარდაჭერით.
+- **📉 Crypto Derivatives Metrics**: Binance Futures-ის რეალური მონაცემების ქვედა პანელები:
+  - **Perpetual Funding Rate**: 8-საათიანი ფანდინგის დინამიკა ნულოვანი ბაზისითა და მწვანე/წითელი ჰისტოგრამით.
+  - **Open Interest (OI)**: ღია პოზიციებისა და ბაზრის ლევერიჯის მოცულობის მრუდი.
+  - **Top Trader Long/Short Ratio**: მსხვილი ტრეიდერების სენტიმენტი (1.0 პარიტეტით).
+- **🧪 Strategy Tester Pro**:
+  - **Sharpe & Sortino Ratios**: რისკზე მორგებული შემოსავლიანობის მეტრიკები.
+  - **⚙ Parameter Optimizer**: პარამეტრების ავტომატური Grid Search ოპტიმიზაცია მაქსიმალური წმინდა მოგების მისაღწევად.
+  - **📍 Trade Executions on Chart**: სტრატეგიის ყველა გარიგების (BUY/SELL) ვიზუალური ისრები და შემაერთებელი წერტილები პირდაპირ სანთლებზე.
+  - **📥 CSV Export**: ტრეიდების სრული ჟურნალის ექსპორტი.
+- **📊 Multi-Symbol Market Screener**: 30-ზე მეტი აქტივის ერთდროული ტექნიკური სკანირება RSI-ის, EMA 9/21-ის, MACD-ისა და SuperTrend-ის მიხედვით კომპოზიტური ქულით (-5-დან +5-მდე) და 1-კლიკიანი გადართვით.
+- **⚖ Compare Charts & Ratio Pairs**:
+  - **სინთეტიკური წყვილები**: `ETHUSDT:BTCUSDT` ან `ETH/BTC` თანაფარდობის სანთლების ავტომატური გამოთვლა.
+  - **შედარებითი გრაფიკი**: მეორე აქტივის (მაგ. `SPY`, `ETH`) %-ული შედარებითი მრუდის დადება მთავარ ჩარტზე.
+- **🧱 Renko & Three-Line Break ჩარტები**: ხმაურისგან თავისუფალი ფასის აგურები (ATR-ზე დაფუძნებული Renko და 3-ხაზიანი შემობრუნების Break ჩარტები).
+- **📐 გაუმჯობესებული ნახაზები & Undo/Redo**:
+  - **Parallel Channel (⫽)**, **Trend-Based Fib Extension (⇲)**, **Anchored VWAP (⚓)**.
+  - **↶ Undo / ↷ Redo**: ნახატების გაუქმება და დაბრუნება კლავიატურით (`Ctrl+Z`, `Cmd+Z`, `Ctrl+Y`) და ტულბარიდან.
+- **📓 Trading Journal & Heatmap**:
+  - დახურული პოზიციების ანალიტიკური ტეგირება (`Breakout`, `Pullback`, `MeanReversion`, `Scalp`).
+  - Win Rate და PnL ანალიტიკა ტეგების მიხედვით.
+  - 28-დღიანი PnL კალენდარული Heatmap ბადე (მწვანე/წითელი დღეებით).
+- **🌐 დროის სარტყელი & ⌘K Command Palette**:
+  - Timezone Selector: UTC, New York (-5), London (0), Tbilisi (+4), Tokyo (+9).
+  - Quick Command Palette (`Ctrl+K` ან `Cmd+K`): მომენტალური გადართვა სიმბოლოებზე, ტაიმფრეიმებზე, ინდიკატორებსა და ხელსაწყოებზე.
+
 ---
 
 ## 🌐 მუშაობის ორი რეჟიმი (Dual Engine Architecture)
@@ -139,7 +166,8 @@ Tradingview Copy/
 │   ├── styles.css        # მუქი ტერმინალის (#0b0e14/#151922) სტილები
 │   ├── indicators_engine.js # მათემატიკური ინდიკატორები და Custom Script DSL
 │   ├── chart_engine.js   # Canvas ჩარტ-ძრავა (VPVR, Walls, Drawings, Subpanes)
-│   └── app.js            # Workspace კოორდინატორი, ცენტრალური API ადაპტერი & WebSocket ნაკადები
+│   ├── app.js            # Workspace კოორდინატორი, ცენტრალური API ადაპტერი & WebSocket ნაკადები
+│   └── pro_features.js   # Backup, Smart Alerts 2.0, Screener, Journal, Palette & Timezone მოდულები
 ├── tests/
 │   └── test_studio.py    # ავტომატიზებული იუნიტ ტესტები
 ├── data/

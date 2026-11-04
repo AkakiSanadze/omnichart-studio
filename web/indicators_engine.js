@@ -685,6 +685,9 @@ const IndicatorsEngine = (function () {
     const labels = [];
     const fills = [];
     const bgcolors = [];
+    const alertConditions = [];
+    const buySignals = new Array(candles.length).fill(false);
+    const sellSignals = new Array(candles.length).fill(false);
 
     const colorDef = {
       blue: '#2563eb',
@@ -756,7 +759,8 @@ const IndicatorsEngine = (function () {
         return arr;
       },
       roc: (s, len) => roc(s, len),
-      correlation: (s1, s2, len) => correlation(s1, s2, len)
+      correlation: (s1, s2, len) => correlation(s1, s2, len),
+      supertrend: (src, len = 10, factor = 3.0) => supertrend(Array.isArray(src) && src[0] && src[0].high ? src : candles, len, factor)
     };
 
     // Helper functions exposed directly inside user scripts
@@ -789,6 +793,7 @@ const IndicatorsEngine = (function () {
       rsi: (series, len) => rsi(series, len),
       atr: (len) => atr(candles, len),
       bb: (series, len, mult) => bollingerBands(series, len, mult),
+      supertrend: (p = 10, f = 3.0) => supertrend(candles, p, f),
       gaussianChannel: (len, poles, mult, lag, fast) => gaussianChannel(candles, len, poles, mult, lag, fast),
       gaussianFilter: (series, len, poles, fast) => gaussianFilter(series, len, poles, fast),
       highest: (series, len) => highest(series, len),
@@ -801,6 +806,50 @@ const IndicatorsEngine = (function () {
       accdist: () => accdist(candles),
       roc: (s, len) => roc(s, len),
       correlation: (s1, s2, len) => correlation(s1, s2, len),
+      supertrend: (src, len = 10, factor = 3.0) => supertrend(Array.isArray(src) && src[0] && src[0].high ? src : candles, len, factor),
+
+      // Trading Strategy API (Pine strategy.entry / strategy.close + buy() / sell())
+      strategy: {
+        long: 'long',
+        short: 'short',
+        entry: (id, direction, when = true) => {
+          const isLong = direction === 'long' || direction === 'LONG' || direction === 'buy' || direction === 'BUY';
+          if (Array.isArray(when)) {
+            for (let i = 0; i < candles.length; i++) {
+              if (when[i]) {
+                if (isLong) buySignals[i] = true;
+                else sellSignals[i] = true;
+              }
+            }
+          } else if (when) {
+            if (isLong) buySignals[buySignals.length - 1] = true;
+            else sellSignals[sellSignals.length - 1] = true;
+          }
+        },
+        close: (id, when = true) => {
+          if (Array.isArray(when)) {
+            for (let i = 0; i < candles.length; i++) {
+              if (when[i]) sellSignals[i] = true;
+            }
+          } else if (when) {
+            sellSignals[sellSignals.length - 1] = true;
+          }
+        }
+      },
+      buy: (when = true) => {
+        if (Array.isArray(when)) {
+          for (let i = 0; i < candles.length; i++) if (when[i]) buySignals[i] = true;
+        } else if (when) {
+          buySignals[buySignals.length - 1] = true;
+        }
+      },
+      sell: (when = true) => {
+        if (Array.isArray(when)) {
+          for (let i = 0; i < candles.length; i++) if (when[i]) sellSignals[i] = true;
+        } else if (when) {
+          sellSignals[sellSignals.length - 1] = true;
+        }
+      },
 
       // Input helper
       input: {
@@ -929,7 +978,15 @@ const IndicatorsEngine = (function () {
         bgcolors.push({ color: colorVal, opts });
       },
 
-      alertcondition: () => {}
+      alertcondition: (condSeries, title = 'Script Alert', message = '') => {
+        const arr = Array.isArray(condSeries) ? condSeries : new Array(candles.length).fill(!!condSeries);
+        alertConditions.push({
+          title: String(title || 'Script Alert'),
+          message: String(message || title || 'Script Alert Triggered'),
+          conditions: arr,
+          triggeredOnLastBar: !!arr[arr.length - 1]
+        });
+      }
     };
 
     try {
@@ -941,9 +998,9 @@ const IndicatorsEngine = (function () {
       const isOverlay = params.overlay !== undefined
         ? !!params.overlay
         : (code.includes('overlay: true') || code.includes('overlay=true') || code.includes('overlay = true'));
-      return { success: true, overlay: isOverlay, plots, hlines, bands, shapes, lines, labels, fills, bgcolors };
+      return { success: true, overlay: isOverlay, plots, hlines, bands, shapes, lines, labels, fills, bgcolors, alertConditions, buySignals, sellSignals };
     } catch (err) {
-      return { success: false, error: err.message, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [] };
+      return { success: false, error: err.message, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [] };
     }
   }
 
@@ -2307,6 +2364,115 @@ const IndicatorsEngine = (function () {
     };
   }
 
+  // --- 10. Crypto Derivatives Financial Metrics ---
+
+  function calculateFundingRate(candles, fundingPoints = []) {
+    if (!candles || candles.length === 0) return { rates: [], currentRate: 0 };
+    const n = candles.length;
+    const rates = new Array(n).fill(0.0001);
+
+    if (Array.isArray(fundingPoints) && fundingPoints.length > 0) {
+      let fIdx = 0;
+      for (let i = 0; i < n; i++) {
+        const cTime = candles[i].time;
+        while (fIdx < fundingPoints.length - 1 && fundingPoints[fIdx + 1].time <= cTime) {
+          fIdx++;
+        }
+        if (fundingPoints[fIdx]) {
+          rates[i] = typeof fundingPoints[fIdx].rate === 'number' ? fundingPoints[fIdx].rate : parseFloat(fundingPoints[fIdx].rate || 0.0001);
+        }
+      }
+    } else {
+      // Deterministic synthetic funding rate (mean 0.01%, 8h cycle oscillations)
+      for (let i = 0; i < n; i++) {
+        rates[i] = 0.0001 + 0.00015 * Math.sin(i / 6.0);
+      }
+    }
+
+    return {
+      rates,
+      currentRate: rates[n - 1] || 0.0001
+    };
+  }
+
+  function calculateOpenInterest(candles, oiPoints = []) {
+    if (!candles || candles.length === 0) return { values: [], usdValues: [], currentOI: 0, currentUsd: 0 };
+    const n = candles.length;
+    const values = new Array(n).fill(0);
+    const usdValues = new Array(n).fill(0);
+
+    if (Array.isArray(oiPoints) && oiPoints.length > 0) {
+      let oIdx = 0;
+      for (let i = 0; i < n; i++) {
+        const cTime = candles[i].time;
+        while (oIdx < oiPoints.length - 1 && oiPoints[oIdx + 1].time <= cTime) {
+          oIdx++;
+        }
+        if (oiPoints[oIdx]) {
+          const oiVal = typeof oiPoints[oIdx].oi === 'number' ? oiPoints[oIdx].oi : parseFloat(oiPoints[oIdx].oi || 0);
+          const usdVal = typeof oiPoints[oIdx].oiValue === 'number' ? oiPoints[oIdx].oiValue : parseFloat(oiPoints[oIdx].oiValue || (oiVal * candles[i].close));
+          values[i] = oiVal;
+          usdValues[i] = usdVal;
+        }
+      }
+    } else {
+      const base = 25000;
+      for (let i = 0; i < n; i++) {
+        const oiVal = base * (1.0 + 0.15 * Math.sin(i / 8.0) + 0.05 * Math.cos(i / 3.0));
+        values[i] = oiVal;
+        usdValues[i] = oiVal * candles[i].close;
+      }
+    }
+
+    return {
+      values,
+      usdValues,
+      currentOI: values[n - 1] || 0,
+      currentUsd: usdValues[n - 1] || 0
+    };
+  }
+
+  function calculateLongShortRatio(candles, lsPoints = []) {
+    if (!candles || candles.length === 0) return { ratios: [], longPcts: [], shortPcts: [], currentRatio: 1.0 };
+    const n = candles.length;
+    const ratios = new Array(n).fill(1.0);
+    const longPcts = new Array(n).fill(0.5);
+    const shortPcts = new Array(n).fill(0.5);
+
+    if (Array.isArray(lsPoints) && lsPoints.length > 0) {
+      let lIdx = 0;
+      for (let i = 0; i < n; i++) {
+        const cTime = candles[i].time;
+        while (lIdx < lsPoints.length - 1 && lsPoints[lIdx + 1].time <= cTime) {
+          lIdx++;
+        }
+        if (lsPoints[lIdx]) {
+          const r = typeof lsPoints[lIdx].ratio === 'number' ? lsPoints[lIdx].ratio : parseFloat(lsPoints[lIdx].ratio || 1.0);
+          const lp = typeof lsPoints[lIdx].longPct === 'number' ? lsPoints[lIdx].longPct : parseFloat(lsPoints[lIdx].longPct || 0.5);
+          const sp = typeof lsPoints[lIdx].shortPct === 'number' ? lsPoints[lIdx].shortPct : parseFloat(lsPoints[lIdx].shortPct || 0.5);
+          ratios[i] = r;
+          longPcts[i] = lp;
+          shortPcts[i] = sp;
+        }
+      }
+    } else {
+      for (let i = 0; i < n; i++) {
+        const r = 1.20 + 0.25 * Math.sin(i / 10.0);
+        const lp = r / (r + 1.0);
+        ratios[i] = r;
+        longPcts[i] = lp;
+        shortPcts[i] = 1.0 - lp;
+      }
+    }
+
+    return {
+      ratios,
+      longPcts,
+      shortPcts,
+      currentRatio: ratios[n - 1] || 1.0
+    };
+  }
+
   function runStrategyBacktest(code, candles, options = {}) {
     if (!candles || candles.length < 2) {
       return { success: false, error: 'Not enough candle data for backtesting (minimum 2 bars required)' };
@@ -2326,13 +2492,25 @@ const IndicatorsEngine = (function () {
     const buySignals = new Array(candles.length).fill(false);
     const sellSignals = new Array(candles.length).fill(false);
 
-    for (const shp of scriptResult.shapes) {
-      const isBuy = shp.location === 'belowbar' || (shp.text && shp.text.toUpperCase().includes('BUY'));
-      const isSell = shp.location === 'abovebar' || (shp.text && shp.text.toUpperCase().includes('SELL'));
+    let hasDirectSignals = false;
+    if (Array.isArray(scriptResult.buySignals) && Array.isArray(scriptResult.sellSignals)) {
       for (let i = 0; i < candles.length; i++) {
-        if (shp.conditions[i]) {
-          if (isBuy) buySignals[i] = true;
-          if (isSell) sellSignals[i] = true;
+        if (scriptResult.buySignals[i]) { buySignals[i] = true; hasDirectSignals = true; }
+        if (scriptResult.sellSignals[i]) { sellSignals[i] = true; hasDirectSignals = true; }
+      }
+    }
+
+    if (!hasDirectSignals && Array.isArray(scriptResult.shapes)) {
+      for (const shp of scriptResult.shapes) {
+        const isBuy = shp.location === 'belowbar' || (shp.text && shp.text.toUpperCase().includes('BUY'));
+        const isSell = shp.location === 'abovebar' || (shp.text && shp.text.toUpperCase().includes('SELL'));
+        if (Array.isArray(shp.conditions)) {
+          for (let i = 0; i < candles.length; i++) {
+            if (shp.conditions[i]) {
+              if (isBuy) buySignals[i] = true;
+              if (isSell) sellSignals[i] = true;
+            }
+          }
         }
       }
     }
@@ -2481,6 +2659,27 @@ const IndicatorsEngine = (function () {
     const netProfit = equity - initialCapital;
     const netProfitPct = (netProfit / initialCapital) * 100;
 
+    // Calculate Sharpe and Sortino Ratios from daily/bar returns
+    const returns = [];
+    for (let k = 1; k < equityCurve.length; k++) {
+      const prevEq = equityCurve[k - 1].equity || 1;
+      const curEq = equityCurve[k].equity || 1;
+      returns.push((curEq - prevEq) / prevEq);
+    }
+    const nRet = returns.length;
+    let sharpeRatio = 0;
+    let sortinoRatio = 0;
+    if (nRet > 1) {
+      const meanR = returns.reduce((a, b) => a + b, 0) / nRet;
+      const variance = returns.reduce((a, b) => a + Math.pow(b - meanR, 2), 0) / (nRet - 1);
+      const stdR = Math.sqrt(variance);
+      const downsideVariance = returns.reduce((a, b) => a + (b < 0 ? Math.pow(b, 2) : 0), 0) / (nRet - 1);
+      const downsideStd = Math.sqrt(downsideVariance);
+      const annFactor = Math.sqrt(Math.min(252, nRet));
+      if (stdR > 0) sharpeRatio = (meanR / stdR) * annFactor;
+      if (downsideStd > 0) sortinoRatio = (meanR / downsideStd) * annFactor;
+    }
+
     return {
       success: true,
       initialCapital,
@@ -2492,12 +2691,73 @@ const IndicatorsEngine = (function () {
       profitFactor: isFinite(profitFactor) ? Math.round(profitFactor * 100) / 100 : Infinity,
       maxDrawdown: Math.round(maxDrawdown * 100) / 100,
       maxDrawdownPct: Math.round(maxDrawdownPct * 10) / 10,
+      sharpeRatio: Math.round(sharpeRatio * 100) / 100,
+      sortinoRatio: Math.round(sortinoRatio * 100) / 100,
       winningTradesCount: winningTrades.length,
       losingTradesCount: losingTrades.length,
       trades,
       equityCurve,
       plots: scriptResult.plots,
       shapes: scriptResult.shapes
+    };
+  }
+
+  // --- 11. Grid Search Parameter Optimizer ---
+
+  function optimizeStrategy(code, candles, paramGrid = {}, options = {}) {
+    if (!candles || candles.length < 2) {
+      return { success: false, error: 'Not enough candle data for optimization' };
+    }
+
+    const keys = Object.keys(paramGrid);
+    if (keys.length === 0) {
+      return { success: false, error: 'Parameter grid is empty' };
+    }
+
+    // Cartesian product of parameter values
+    function cartesian(keyIdx = 0, current = {}) {
+      if (keyIdx === keys.length) return [Object.assign({}, current)];
+      const key = keys[keyIdx];
+      const values = Array.isArray(paramGrid[key]) ? paramGrid[key] : [paramGrid[key]];
+      const out = [];
+      for (const val of values) {
+        current[key] = val;
+        out.push(...cartesian(keyIdx + 1, current));
+      }
+      return out;
+    }
+
+    const combinations = cartesian();
+    const maxCombinations = Math.min(combinations.length, 64);
+    const results = [];
+
+    for (let c = 0; c < maxCombinations; c++) {
+      const params = combinations[c];
+      const runOpts = Object.assign({}, options, { params });
+      const bt = runStrategyBacktest(code, candles, runOpts);
+      if (bt.success) {
+        results.push({
+          params,
+          netProfit: bt.netProfit,
+          netProfitPct: bt.netProfitPct,
+          winRate: bt.winRate,
+          profitFactor: bt.profitFactor,
+          maxDrawdownPct: bt.maxDrawdownPct,
+          sharpeRatio: bt.sharpeRatio,
+          sortinoRatio: bt.sortinoRatio,
+          totalTrades: bt.totalTrades
+        });
+      }
+    }
+
+    // Sort by Net Profit descending
+    results.sort((a, b) => b.netProfit - a.netProfit);
+
+    return {
+      success: true,
+      totalRuns: results.length,
+      best: results[0] || null,
+      results
     };
   }
 
@@ -2532,6 +2792,7 @@ const IndicatorsEngine = (function () {
     computeVPVR,
     runCustomScript,
     runStrategyBacktest,
+    optimizeStrategy,
     // Custom Pine Indicators (Ported)
     calculateAdaptiveEFV,
     calculateFractalHarmonic,
@@ -2542,6 +2803,10 @@ const IndicatorsEngine = (function () {
     calculateGlobalM2,
     calculateUVOV,
     calculateHalvingProfit,
+    // Crypto Derivatives Financial Metrics
+    calculateFundingRate,
+    calculateOpenInterest,
+    calculateLongShortRatio,
     // Math & Indicator Helpers
     highest,
     lowest,

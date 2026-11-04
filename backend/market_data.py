@@ -958,3 +958,123 @@ def _parse_timestamp(val) -> int:
         except ValueError:
             continue
     return 0
+
+
+# --- Crypto Derivatives Metrics (Binance Futures & Fallback) ---
+
+def get_futures_metrics(symbol: str = "BTCUSDT", metric: str = "all", interval: str = "1h", limit: int = 100) -> dict:
+    """
+    Fetch crypto derivatives metrics (Funding Rate, Open Interest, Long/Short Ratio)
+    from Binance Futures, or produce synthetic realistic estimates if offline / non-crypto.
+    """
+    symbol = (symbol or "BTCUSDT").upper().strip()
+    cache_key = f"futures:{symbol}:{metric}:{interval}:{limit}"
+    cached = _cache_get(cache_key, ttl=30.0)
+    if cached:
+        return cached
+
+    limit = max(10, min(500, int(limit)))
+    period_map = {
+        "1m": "5m", "3m": "5m", "5m": "5m", "15m": "15m", "30m": "30m",
+        "1h": "1h", "2h": "2h", "4h": "4h", "6h": "6h", "12h": "12h",
+        "1d": "1d", "3d": "1d", "1w": "1d", "1M": "1d"
+    }
+    period = period_map.get(interval, "1h")
+
+    # Map interval to approximate seconds for synthetic generation
+    sec_map = {
+        "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
+        "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600, "12h": 43200,
+        "1d": 86400, "1w": 604800
+    }
+    step_sec = sec_map.get(interval, 3600)
+
+    now_ts = int(time.time())
+    result = {"symbol": symbol, "source": "BINANCE_FUTURES", "interval": interval}
+
+    # 1. Funding Rate
+    if metric in ("all", "funding"):
+        funding_data = []
+        try:
+            url = f"https://fapi.binance.com/fapi/v1/fundingRate?symbol={symbol}&limit={limit}"
+            raw = _http_get_json(url, timeout=4.0)
+            if isinstance(raw, list) and len(raw) > 0:
+                for item in raw:
+                    t = int(item.get("fundingTime", 0)) // 1000
+                    r = float(item.get("fundingRate", 0.0))
+                    funding_data.append({"time": t, "rate": r, "markPrice": float(item.get("markPrice", 0.0))})
+        except Exception:
+            funding_data = []
+
+        if not funding_data:
+            # Synthetic realistic funding rate (8h cycle)
+            result["source"] = "SYNTHETIC_ESTIMATE"
+            import math
+            funding_step = 8 * 3600
+            start_ts = now_ts - (limit * funding_step)
+            for i in range(limit):
+                t = start_ts + i * funding_step
+                rate = 0.0001 + 0.00015 * math.sin(i / 6.0)
+                funding_data.append({"time": t, "rate": round(rate, 6), "markPrice": 0.0})
+
+        result["funding"] = funding_data
+
+    # 2. Open Interest
+    if metric in ("all", "oi", "open_interest"):
+        oi_data = []
+        try:
+            url = f"https://fapi.binance.com/futures/data/openInterestHist?symbol={symbol}&period={period}&limit={limit}"
+            raw = _http_get_json(url, timeout=4.0)
+            if isinstance(raw, list) and len(raw) > 0:
+                for item in raw:
+                    t = int(item.get("timestamp", 0)) // 1000
+                    oi_contracts = float(item.get("sumOpenInterest", 0.0))
+                    oi_val = float(item.get("sumOpenInterestValue", 0.0))
+                    oi_data.append({"time": t, "oi": oi_contracts, "oiValue": oi_val})
+        except Exception:
+            oi_data = []
+
+        if not oi_data:
+            result["source"] = "SYNTHETIC_ESTIMATE"
+            import math
+            start_ts = now_ts - (limit * step_sec)
+            base_oi = 20000.0 if "BTC" in symbol else (150000.0 if "ETH" in symbol else 500000.0)
+            for i in range(limit):
+                t = start_ts + i * step_sec
+                oi_val = base_oi * (1.0 + 0.15 * math.sin(i / 8.0) + 0.05 * math.cos(i / 3.0))
+                usd_val = oi_val * 65000.0 if "BTC" in symbol else (oi_val * 3500.0 if "ETH" in symbol else oi_val * 100.0)
+                oi_data.append({"time": t, "oi": round(oi_val, 2), "oiValue": round(usd_val, 2)})
+
+        result["openInterest"] = oi_data
+
+    # 3. Top Trader Long/Short Ratio
+    if metric in ("all", "ls_ratio", "long_short"):
+        ls_data = []
+        try:
+            url = f"https://fapi.binance.com/futures/data/topLongShortAccountRatio?symbol={symbol}&period={period}&limit={limit}"
+            raw = _http_get_json(url, timeout=4.0)
+            if isinstance(raw, list) and len(raw) > 0:
+                for item in raw:
+                    t = int(item.get("timestamp", 0)) // 1000
+                    long_pct = float(item.get("longAccount", 0.5))
+                    short_pct = float(item.get("shortAccount", 0.5))
+                    ratio = float(item.get("longShortRatio", 1.0))
+                    ls_data.append({"time": t, "longPct": long_pct, "shortPct": short_pct, "ratio": ratio})
+        except Exception:
+            ls_data = []
+
+        if not ls_data:
+            result["source"] = "SYNTHETIC_ESTIMATE"
+            import math
+            start_ts = now_ts - (limit * step_sec)
+            for i in range(limit):
+                t = start_ts + i * step_sec
+                ratio = 1.20 + 0.25 * math.sin(i / 10.0)
+                long_pct = ratio / (ratio + 1.0)
+                short_pct = 1.0 - long_pct
+                ls_data.append({"time": t, "longPct": round(long_pct, 4), "shortPct": round(short_pct, 4), "ratio": round(ratio, 4)})
+
+        result["longShortRatio"] = ls_data
+
+    _cache_set(cache_key, result)
+    return result
