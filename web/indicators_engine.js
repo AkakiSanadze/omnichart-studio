@@ -2473,6 +2473,62 @@ const IndicatorsEngine = (function () {
     };
   }
 
+  // --- 11. Multi-Timeframe (MTF) Indicators Engine ---
+
+  function getTfSeconds(tf) {
+    const s = String(tf || '').trim().toLowerCase();
+    if (s === '1m') return 60;
+    if (s === '3m') return 180;
+    if (s === '5m') return 300;
+    if (s === '15m') return 900;
+    if (s === '30m') return 1800;
+    if (s === '45m') return 2700;
+    if (s === '1h') return 3600;
+    if (s === '2h') return 7200;
+    if (s === '3h') return 10800;
+    if (s === '4h') return 14400;
+    if (s === '6h') return 21600;
+    if (s === '12h') return 43200;
+    if (s === '1d') return 86400;
+    if (s === '3d') return 259200;
+    if (s === '5d') return 432000;
+    if (s === '1w') return 604800;
+    if (s === '2w') return 1209600;
+    if (s === '1m' || s === '1mo') return 2592000;
+    return 3600;
+  }
+
+  function alignHtfSeries(chartCandles, htfCandles, htfSeries, higherTF) {
+    if (!chartCandles || !chartCandles.length || !htfCandles || !htfCandles.length || !htfSeries || !htfSeries.length) {
+      return new Array(chartCandles ? chartCandles.length : 0).fill(null);
+    }
+    const tfDur = getTfSeconds(higherTF);
+    const res = new Array(chartCandles.length).fill(null);
+    let k = -1;
+    for (let j = 0; j < chartCandles.length; j++) {
+      const t = chartCandles[j].time;
+      while (k + 1 < htfCandles.length && (htfCandles[k + 1].time + tfDur) <= t) {
+        k++;
+      }
+      res[j] = (k >= 0 && k < htfSeries.length) ? htfSeries[k] : null;
+    }
+    return res;
+  }
+
+  function calculateMtfEma(chartCandles, htfCandles, period = 50, higherTF = '1h') {
+    if (!chartCandles || !chartCandles.length || !htfCandles || !htfCandles.length) return null;
+    const htfCloses = getCloses(htfCandles);
+    const htfEma = ema(htfCloses, period);
+    return alignHtfSeries(chartCandles, htfCandles, htfEma, higherTF);
+  }
+
+  function calculateMtfRsi(chartCandles, htfCandles, period = 14, higherTF = '1h') {
+    if (!chartCandles || !chartCandles.length || !htfCandles || !htfCandles.length) return null;
+    const htfCloses = getCloses(htfCandles);
+    const htfRsiVals = rsi(htfCloses, period);
+    return alignHtfSeries(chartCandles, htfCandles, htfRsiVals, higherTF);
+  }
+
   function runStrategyBacktest(code, candles, options = {}) {
     if (!candles || candles.length < 2) {
       return { success: false, error: 'Not enough candle data for backtesting (minimum 2 bars required)' };
@@ -2807,6 +2863,13 @@ const IndicatorsEngine = (function () {
     calculateFundingRate,
     calculateOpenInterest,
     calculateLongShortRatio,
+    // Multi-Timeframe (MTF) Indicators
+    calculateMtfEma,
+    calculateMtfRsi,
+    mtfEma: calculateMtfEma,
+    mtfRsi: calculateMtfRsi,
+    alignHtfSeries,
+    getTfSeconds,
     // Math & Indicator Helpers
     highest,
     lowest,

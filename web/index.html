@@ -332,6 +332,7 @@
             <button class="dock-tab-btn" data-dock="strategy-tester">🧪 Strategy Tester</button>
             <button class="dock-tab-btn" data-dock="market-screener">📊 Screener</button>
             <button class="dock-tab-btn" data-dock="trading-journal">📓 Journal</button>
+            <button class="dock-tab-btn" data-dock="portfolio">💼 პორტფელი</button>
           </div>
           <div class="dock-actions">
             <span class="dock-status" id="dock-status-msg">Ready</span>
@@ -706,6 +707,80 @@
               </div>
             </div>
           </div>
+
+          <!-- 6. Portfolio Dashboard Tab -->
+          <div class="dock-panel" id="panel-portfolio">
+            <div class="portfolio-layout">
+              <!-- Stats Row (4 Stat Cards) -->
+              <div class="portfolio-stats-grid">
+                <div class="stat-card">
+                  <div class="stat-label">მოგების მაჩვენებელი</div>
+                  <div id="portfolio-stat-winrate" class="stat-value">0%</div>
+                </div>
+                <div class="stat-card">
+                  <div class="stat-label">დახურული ტრეიდები</div>
+                  <div id="portfolio-stat-closed-count" class="stat-value">0</div>
+                </div>
+                <div class="stat-card">
+                  <div class="stat-label">საუკეთესო ტრეიდი</div>
+                  <div id="portfolio-stat-best" class="stat-value text-bull">$0.00</div>
+                </div>
+                <div class="stat-card">
+                  <div class="stat-label">ყველაზე ცუდი ტრეიდი</div>
+                  <div id="portfolio-stat-worst" class="stat-value text-bear">$0.00</div>
+                </div>
+              </div>
+
+              <!-- Equity Sparkline Card -->
+              <div class="portfolio-equity-card">
+                <div class="portfolio-equity-header">
+                  <span class="portfolio-equity-title">Realized Equity Curve</span>
+                  <span id="portfolio-sparkline-last-val" class="portfolio-equity-last-val"></span>
+                </div>
+                <div class="portfolio-sparkline-wrap">
+                  <canvas id="portfolio-equity-sparkline" height="80"></canvas>
+                  <div id="portfolio-equity-empty" class="portfolio-empty-state" style="display: none;">
+                    დახურული ტრეიდები არ არის
+                  </div>
+                </div>
+              </div>
+
+              <!-- Open Positions Section -->
+              <div class="portfolio-positions-section">
+                <div class="portfolio-section-header">
+                  <div class="portfolio-header-left">
+                    <h4 style="margin: 0; font-size: 0.95rem;">მიმდინარე პოზიციები</h4>
+                  </div>
+                  <div id="portfolio-totals-bar" class="portfolio-totals-bar">
+                    ჯამური P&L: $0.00 (+0.00%)
+                  </div>
+                </div>
+
+                <div class="table-scroll portfolio-table-scroll">
+                  <table class="data-table portfolio-table" id="table-portfolio-positions">
+                    <thead>
+                      <tr>
+                        <th>სიმბოლო</th>
+                        <th>მიმართულება</th>
+                        <th>მოცულობა</th>
+                        <th>შესვლა</th>
+                        <th>მიმდინარე</th>
+                        <th>P&L $</th>
+                        <th>P&L %</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tbody-portfolio-positions">
+                      <tr>
+                        <td colspan="7" class="text-center text-muted" style="padding: 1.5rem;">
+                          ღია პოზიციები არ არის
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
     </main>
@@ -896,10 +971,11 @@
           <button type="button" id="btn-clear-ind-search" class="btn-clear-search" title="გასუფთავება" style="display: none;">✕</button>
         </div>
         <div class="indicator-filter-chips">
-          <button type="button" class="chip-filter active" data-filter="all">ყველა (41)</button>
-          <button type="button" class="chip-filter" data-filter="overlay">გრაფიკის ფენები (20)</button>
-          <button type="button" class="chip-filter" data-filter="oscillator">ოსცილატორები (21)</button>
+          <button type="button" class="chip-filter active" data-filter="all">ყველა (43)</button>
+          <button type="button" class="chip-filter" data-filter="overlay">გრაფიკის ფენები (21)</button>
+          <button type="button" class="chip-filter" data-filter="oscillator">ოსცილატორები (22)</button>
           <button type="button" class="chip-filter" data-filter="custom">ქასტამ ინდიკატორები (9)</button>
+          <button type="button" class="chip-filter" data-filter="mtf">მრავალ-TF (2)</button>
         </div>
       </div>
 
@@ -912,8 +988,20 @@
                 <span class="col-icon">📈</span>
                 <h4>გრაფიკის ფენები (Main Chart Overlays)</h4>
               </div>
-              <span class="col-badge">20 ინდიკატორი</span>
+              <span class="col-badge">21 ინდიკატორი</span>
             </div>
+
+            <!-- MTF EMA -->
+            <label class="ind-card" data-category="overlay mtf" data-name="mtf ema multi timeframe exponential moving average მრავალ-tf">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-mtf-ema">
+                <div>
+                  <div class="ind-name">MTF EMA <span class="color-dot" style="background: #f59e0b;"></span></div>
+                  <div class="ind-desc">უმაღლესი ტაიმფრეიმის EMA მიმდინარე ჩარტზე (ტრენდის კონტექსტი)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Multi-TF</span>
+            </label>
 
             <!-- Bitcoin Halving Cycle Profit (Custom Pine) -->
             <label class="ind-card" data-category="overlay custom" data-name="bitcoin halving cycle profit halving btc 40w 80w 135w dca take profit ჰალვინგი ბიტკოინი">
@@ -1163,8 +1251,20 @@
                 <span class="col-icon">📊</span>
                 <h4>ქვედა პანელის ოსცილატორები (Sub-pane Oscillators)</h4>
               </div>
-              <span class="col-badge">21 ოსცილატორი</span>
+              <span class="col-badge">22 ოსცილატორი</span>
             </div>
+
+            <!-- MTF RSI -->
+            <label class="ind-card" data-category="oscillator mtf" data-name="mtf rsi multi timeframe relative strength index მრავალ-tf">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-mtf-rsi">
+                <div>
+                  <div class="ind-name">MTF RSI <span class="color-dot" style="background: #a78bfa;"></span></div>
+                  <div class="ind-desc">უმაღლესი ტაიმფრეიმის RSI ქვე-პანელში (გადაყიდვა/ყიდვის ზონები)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-oscillator">Multi-TF</span>
+            </label>
 
             <!-- 1. Adaptive EFV Indicator (Custom Pine) -->
             <label class="ind-card" data-category="oscillator custom" data-name="adaptive efv indicator adaptefv energy frequency vibration rsi mfi stoch cci">

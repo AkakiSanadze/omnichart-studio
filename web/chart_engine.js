@@ -1298,6 +1298,15 @@ class ChartPane {
     return this._indCache;
   }
 
+  _getMtfCandles(symbol, higherTF) {
+    if (typeof window !== 'undefined' && typeof window.getHigherTfCandlesSync === 'function') {
+      return window.getHigherTfCandlesSync(symbol, higherTF, () => {
+        this.render();
+      });
+    }
+    return null;
+  }
+
   _renderVPVR(candles, visRange, priceRange, areaH) {
     const vpvrKey = `${visRange.start}_${visRange.end}_${candles[visRange.start]?.time}_${candles[visRange.end]?.time}`;
     let vpvr = this._indCache && this._indCache.vpvrKey === vpvrKey ? this._indCache.vpvr : null;
@@ -1862,6 +1871,21 @@ class ChartPane {
         if (hp && hp.success) {
           this._renderCustomScriptOverlayData(hp, candles, visRange, priceRange, areaH);
         }
+      } else if (ind.type === 'MTF_EMA') {
+        const higherTF = params.higherTF || '1h';
+        const period = params.period || params.length || 50;
+        const htfCandles = this._getMtfCandles(this.options.symbol, higherTF);
+        if (htfCandles && htfCandles.length > 0) {
+          const mtfKey = `${indKey}_${htfCandles.length}_${htfCandles[htfCandles.length - 1].close}`;
+          let line = cache.overlays.get(mtfKey);
+          if (!line) {
+            line = IndicatorsEngine.calculateMtfEma(candles, htfCandles, period, higherTF);
+            cache.overlays.set(mtfKey, line);
+          }
+          if (line) {
+            this._drawLineSeries(line, visRange, priceRange, areaH, params.color || '#f59e0b', params.width || 2.0, false, 0, true);
+          }
+        }
       }
     }
   }
@@ -1949,7 +1973,7 @@ class ChartPane {
     ctx.restore();
   }
 
-  _drawLineSeries(series, visRange, priceRange, areaH, color, width = 1.5, dashed = false, shift = 0) {
+  _drawLineSeries(series, visRange, priceRange, areaH, color, width = 1.5, dashed = false, shift = 0, stepped = false) {
     if (!series) return;
     const ctx = this.ctx;
     ctx.save();
@@ -1959,6 +1983,7 @@ class ChartPane {
 
     ctx.beginPath();
     let started = false;
+    let prevY = 0;
     for (let i = visRange.start - shift; i <= visRange.end - shift; i++) {
       if (i < 0 || i >= series.length) continue;
       const val = series[i];
@@ -1972,8 +1997,12 @@ class ChartPane {
         ctx.moveTo(x, y);
         started = true;
       } else {
+        if (stepped) {
+          ctx.lineTo(x, prevY);
+        }
         ctx.lineTo(x, y);
       }
+      prevY = y;
     }
     ctx.stroke();
     ctx.restore();
@@ -2979,6 +3008,66 @@ class ChartPane {
           else { ctx.lineTo(x, y); }
         }
         ctx.stroke();
+        ctx.restore();
+      } else if (ind.type === 'MTF_RSI') {
+        const higherTF = ind.params?.higherTF || '1h';
+        const period = ind.params?.period || ind.params?.length || 14;
+        const htfCandles = this._getMtfCandles(this.options.symbol, higherTF);
+        let rsiVals = null;
+        if (htfCandles && htfCandles.length > 0) {
+          const mtfKey = `${indKey}_${htfCandles.length}_${htfCandles[htfCandles.length - 1].close}`;
+          rsiVals = cache.subpanes.get(mtfKey);
+          if (!rsiVals) {
+            rsiVals = IndicatorsEngine.calculateMtfRsi(candles, htfCandles, period, higherTF);
+            cache.subpanes.set(mtfKey, rsiVals);
+          }
+        }
+        const ob = ind.params?.overbought || 70;
+        const os = ind.params?.oversold || 30;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, topY, chartW, h);
+        ctx.clip();
+
+        // Reference Lines 70, 50, 30
+        const y70 = this._getSubpaneValY(ob, 0, 100, topY, botY, h, ind);
+        const y50 = this._getSubpaneValY(50, 0, 100, topY, botY, h, ind);
+        const y30 = this._getSubpaneValY(os, 0, 100, topY, botY, h, ind);
+
+        ctx.strokeStyle = theme.refLine || theme.gridColor || '#334155';
+        ctx.setLineDash([3, 3]);
+        this._drawRefHLine(y70, chartW);
+        this._drawRefHLine(y50, chartW);
+        this._drawRefHLine(y30, chartW);
+
+        ctx.fillStyle = 'rgba(167, 139, 250, 0.05)';
+        ctx.fillRect(0, Math.min(y70, y30), chartW, Math.abs(y30 - y70));
+
+        // Stepped MTF RSI Line
+        if (rsiVals && rsiVals.length > 0) {
+          ctx.strokeStyle = ind.params?.color || '#a78bfa';
+          ctx.lineWidth = ind.params?.width || 1.8;
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          let started = false;
+          let prevY = 0;
+          for (let i = visRange.start; i <= visRange.end; i++) {
+            const val = rsiVals[i];
+            if (val === null || isNaN(val)) continue;
+            const x = this.barIndexToX(i);
+            const y = this._getSubpaneValY(val, 0, 100, topY, botY, h, ind);
+            if (!started) {
+              ctx.moveTo(x, y);
+              started = true;
+            } else {
+              ctx.lineTo(x, prevY);
+              ctx.lineTo(x, y);
+            }
+            prevY = y;
+          }
+          ctx.stroke();
+        }
         ctx.restore();
       } else if (ind.type === 'MACD') {
         let res = cache.subpanes.get(indKey);
@@ -4004,9 +4093,20 @@ class ChartPane {
         const isHidden = !!ind.hidden;
         const params = ind.params || {};
         const color = ind.color || params.color || '#3b82f6';
-        const indName = ind.type === 'HALVING_PROFIT' ? 'Bitcoin Halving Profit Cycle' : String(ind.name || ind.title || ind.type || ind.id || 'Indicator').toUpperCase();
-        const paramLen = params.length || params.period || params.fast || ind.length || ind.period || ind.fast || '';
-        const label = (ind.type === 'HALVING_PROFIT') ? indName : (paramLen ? `${indName} (${paramLen})` : indName);
+        let label = '';
+        if (ind.type === 'MTF_EMA') {
+          const higherTF = params.higherTF || '1h';
+          const period = params.period || params.length || 50;
+          const htfCandles = this._getMtfCandles(this.options.symbol, higherTF);
+          const isLdg = !htfCandles || htfCandles.length === 0;
+          label = `MTF EMA(${period}, ${higherTF})${isLdg ? ' (loading…)' : ''}`;
+        } else if (ind.type === 'HALVING_PROFIT') {
+          label = 'Bitcoin Halving Profit Cycle';
+        } else {
+          const indName = String(ind.name || ind.title || ind.type || ind.id || 'Indicator').toUpperCase();
+          const paramLen = params.length || params.period || params.fast || ind.length || ind.period || ind.fast || '';
+          label = paramLen ? `${indName} (${paramLen})` : indName;
+        }
         html += `
           <div class="legend-ind-row ${isHidden ? 'ind-hidden' : ''}" data-id="${this._escapeHtml(String(ind.id || ind.name || ind.type))}">
             <span class="legend-ind-dot" style="background:${color}"></span>
@@ -4158,7 +4258,14 @@ class ChartPane {
         FUNDING_RATE: `Futures Funding Rate (8h)`,
         OPEN_INTEREST: `Futures Open Interest (OI)`,
         LS_RATIO: `Futures Long/Short Ratio`,
-        CUSTOM: String(ind.name || 'Custom Script')
+        CUSTOM: String(ind.name || 'Custom Script'),
+        MTF_RSI: (() => {
+          const higherTF = ind.params?.higherTF || '1h';
+          const period = ind.params?.period || ind.params?.length || 14;
+          const htfCandles = this._getMtfCandles(this.options.symbol, higherTF);
+          const isLdg = !htfCandles || htfCandles.length === 0;
+          return `MTF RSI(${period}, ${higherTF})${isLdg ? ' (loading…)' : ''}`;
+        })()
       };
       let label = customNames[ind.type] || (paramLen ? `${indName} (${paramLen})` : indName);
 
@@ -4176,6 +4283,20 @@ class ChartPane {
           }
           const v = rsiVals[hoverIdx];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(1)}` : '';
+        } else if (ind.type === 'MTF_RSI') {
+          const higherTF = ind.params?.higherTF || '1h';
+          const period = ind.params?.period || ind.params?.length || 14;
+          const htfCandles = this._getMtfCandles(this.options.symbol, higherTF);
+          if (htfCandles && htfCandles.length > 0) {
+            const mtfKey = `${indKey}_${htfCandles.length}_${htfCandles[htfCandles.length - 1].close}`;
+            let rsiVals = cache.subpanes.get(mtfKey);
+            if (!rsiVals) {
+              rsiVals = IndicatorsEngine.calculateMtfRsi(candles, htfCandles, period, higherTF);
+              cache.subpanes.set(mtfKey, rsiVals);
+            }
+            const v = rsiVals ? rsiVals[hoverIdx] : null;
+            valText = v !== null && !isNaN(v) ? `: ${v.toFixed(1)}` : '';
+          }
         } else if (ind.type === 'MACD') {
           let res = cache.subpanes.get(indKey);
           if (!res) {

@@ -2315,6 +2315,9 @@
         const p = state.panes[state.activeSlotIndex];
         if (p) loadPaneData(p, true);
       },
+      renderPortfolio: () => {
+        if (typeof renderPortfolioDashboard === 'function') renderPortfolioDashboard();
+      },
       applyAppTheme
     };
     if (window.OmniProFeatures && typeof window.OmniProFeatures.init === 'function') {
@@ -2844,46 +2847,113 @@
     }
   }
 
+  function getNextHigherTF(currentTF) {
+    const norm = (currentTF || '1h').toLowerCase();
+    const tfSecMap = {
+      '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800, '45m': 2700,
+      '1h': 3600, '2h': 7200, '3h': 10800, '4h': 14400, '6h': 21600, '12h': 43200,
+      '1d': 86400, '3d': 259200, '5d': 432000,
+      '1w': 604800, '2w': 1209600, '1m': 2592000, '1y': 31536000
+    };
+    const curSec = tfSecMap[norm] || 3600;
+    const list = [
+      { tf: '15m', sec: 900 },
+      { tf: '1h', sec: 3600 },
+      { tf: '4h', sec: 14400 },
+      { tf: '1D', sec: 86400 },
+      { tf: '1W', sec: 604800 }
+    ];
+    for (const item of list) {
+      if (item.sec > curSec) return item.tf;
+    }
+    return '1W';
+  }
+
+  async function fetchCandles(symbol, interval) {
+    let candles = [];
+    let source = '';
+    if (symbol.includes(':') || (symbol.includes('/') && !symbol.startsWith('^'))) {
+      const parts = symbol.includes(':') ? symbol.split(':') : symbol.split('/');
+      const s1 = parts[0].trim();
+      const s2 = parts[1].trim();
+      const [r1, r2] = await Promise.all([
+        apiFetch(`/api/klines?symbol=${encodeURIComponent(s1)}&interval=${interval}&limit=1000`).then(r => r.json()),
+        apiFetch(`/api/klines?symbol=${encodeURIComponent(s2)}&interval=${interval}&limit=1000`).then(r => r.json())
+      ]);
+      if (r1.candles && r2.candles) {
+        const map2 = new Map(r2.candles.map(c => [c.time, c]));
+        candles = [];
+        for (const c1 of r1.candles) {
+          const c2 = map2.get(c1.time);
+          if (c2 && c2.close > 0) {
+            candles.push({
+              time: c1.time,
+              open: c1.open / c2.open,
+              high: c1.high / c2.low,
+              low: c1.low / c2.high,
+              close: c1.close / c2.close,
+              volume: (c1.volume || 0) + (c2.volume || 0)
+            });
+          }
+        }
+        source = `RATIO (${s1}/${s2})`;
+      }
+    } else {
+      const resp = await apiFetch(`/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=1000`);
+      const data = await resp.json();
+      candles = data.candles || [];
+      source = data.source;
+    }
+    return { candles, source };
+  }
+
+  // Multi-Timeframe in-memory cache (Map with 60s TTL)
+  const mtfCandleCache = new Map();
+  const mtfPendingRequests = new Map();
+
+  function getHigherTfCandlesSync(symbol, higherTF, onLoaded) {
+    const key = `${symbol}_${higherTF}`;
+    const now = Date.now();
+    const entry = mtfCandleCache.get(key);
+    if (entry && (now - entry.time < 60000)) {
+      return entry.candles;
+    }
+
+    if (!mtfPendingRequests.has(key)) {
+      const listeners = new Set();
+      if (onLoaded) listeners.add(onLoaded);
+      mtfPendingRequests.set(key, listeners);
+
+      fetchCandles(symbol, higherTF).then(({ candles }) => {
+        mtfCandleCache.set(key, { candles: candles || [], time: Date.now() });
+        const callbacks = mtfPendingRequests.get(key);
+        mtfPendingRequests.delete(key);
+        if (callbacks) {
+          callbacks.forEach(cb => {
+            try { cb(); } catch (e) {}
+          });
+        }
+      }).catch(err => {
+        console.warn(`Higher-TF fetch failed for ${key}:`, err);
+        mtfCandleCache.set(key, { candles: [], time: Date.now() });
+        mtfPendingRequests.delete(key);
+      });
+    } else {
+      if (onLoaded) {
+        mtfPendingRequests.get(key).add(onLoaded);
+      }
+    }
+    return null;
+  }
+  window.getHigherTfCandlesSync = getHigherTfCandlesSync;
+
   async function loadPaneData(pane, resetView = false) {
     const symbol = pane.options.symbol;
     const interval = pane.options.interval;
 
     try {
       // 1. Fetch klines (with synthetic ratio pairs support e.g. ETHUSDT:BTCUSDT or ETH/BTC)
-      let candles = [];
-      let source = '';
-      if (symbol.includes(':') || (symbol.includes('/') && !symbol.startsWith('^'))) {
-        const parts = symbol.includes(':') ? symbol.split(':') : symbol.split('/');
-        const s1 = parts[0].trim();
-        const s2 = parts[1].trim();
-        const [r1, r2] = await Promise.all([
-          apiFetch(`/api/klines?symbol=${encodeURIComponent(s1)}&interval=${interval}&limit=1000`).then(r => r.json()),
-          apiFetch(`/api/klines?symbol=${encodeURIComponent(s2)}&interval=${interval}&limit=1000`).then(r => r.json())
-        ]);
-        if (r1.candles && r2.candles) {
-          const map2 = new Map(r2.candles.map(c => [c.time, c]));
-          candles = [];
-          for (const c1 of r1.candles) {
-            const c2 = map2.get(c1.time);
-            if (c2 && c2.close > 0) {
-              candles.push({
-                time: c1.time,
-                open: c1.open / c2.open,
-                high: c1.high / c2.low,
-                low: c1.low / c2.high,
-                close: c1.close / c2.close,
-                volume: (c1.volume || 0) + (c2.volume || 0)
-              });
-            }
-          }
-          source = `RATIO (${s1}/${s2})`;
-        }
-      } else {
-        const resp = await apiFetch(`/api/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=1000`);
-        const data = await resp.json();
-        candles = data.candles || [];
-        source = data.source;
-      }
+      const { candles, source } = await fetchCandles(symbol, interval);
 
       if (candles.length > 0) {
         pane.setCandles(candles, resetView);
@@ -2942,6 +3012,13 @@
             pane.render();
           }
         } catch (e) {}
+      }
+
+      // 4c. Pre-fetch higher-TF candles for any enabled MTF indicators
+      const mtfInds = (pane.indicators || []).filter(ind => ind && ind.enabled && (ind.type === 'MTF_EMA' || ind.type === 'MTF_RSI'));
+      for (const mtfInd of mtfInds) {
+        const higherTF = mtfInd.params?.higherTF || getNextHigherTF(interval);
+        getHigherTfCandlesSync(symbol, higherTF, () => pane.render());
       }
 
       // 5. Connect Binance Live WebSocket stream for crypto
@@ -3485,6 +3562,9 @@
         document.querySelectorAll('.dock-panel').forEach(p => p.classList.remove('active'));
         btn.classList.add('active');
         document.getElementById(`panel-${btn.dataset.dock}`).classList.add('active');
+        if (btn.dataset.dock === 'portfolio') {
+          renderPortfolioDashboard();
+        }
         if (dock.classList.contains('collapsed')) {
           dock.classList.remove('collapsed');
           toggleBtn.textContent = '▼';
@@ -4145,7 +4225,11 @@
       { id: 'ind-btc-confluence-pi', type: 'BTC_CONFLUENCE_PI', overlay: false, params: { rsiLength: 14, useWeeklyData: true, obLevel: 80, osLevel: 20 } },
       { id: 'ind-global-liquidity', type: 'GLOBAL_LIQUIDITY', overlay: false, params: { smaLength: 14, rocLength: 14 } },
       { id: 'ind-global-m2', type: 'GLOBAL_M2', overlay: false, params: { smaLength: 10 } },
-      { id: 'ind-uvov', type: 'UVOV', overlay: false, params: { length: 20, overBought: 70, overSold: 30 } }
+      { id: 'ind-uvov', type: 'UVOV', overlay: false, params: { length: 20, overBought: 70, overSold: 30 } },
+
+      // Multi-Timeframe Indicators (2)
+      { id: 'ind-mtf-ema', type: 'MTF_EMA', overlay: true, params: { period: 50, color: '#f59e0b', width: 2 } },
+      { id: 'ind-mtf-rsi', type: 'MTF_RSI', overlay: false, params: { period: 14, color: '#a78bfa', width: 1.8, overbought: 70, oversold: 30 } }
     ];
 
     function matchesIndicator(ind, mapping) {
@@ -4179,14 +4263,22 @@
             if (existing) {
               existing.enabled = el.checked;
             } else if (el.checked) {
+              const defHigherTF = getNextHigherTF(activePane.options.interval);
               activePane.indicators.push({
                 id: `${mapping.type.toLowerCase()}_${Date.now()}`,
                 mappingId: mapping.id,
                 type: mapping.type,
                 overlay: mapping.overlay,
                 enabled: true,
-                params: mapping.params ? Object.assign({}, mapping.params) : {}
+                params: Object.assign({
+                  higherTF: (mapping.type === 'MTF_EMA' || mapping.type === 'MTF_RSI') ? defHigherTF : undefined
+                }, mapping.params || {})
               });
+            }
+
+            if (el.checked && (mapping.type === 'MTF_EMA' || mapping.type === 'MTF_RSI')) {
+              const higherTF = getNextHigherTF(activePane.options.interval);
+              getHigherTfCandlesSync(activePane.options.symbol, higherTF, () => activePane.render());
             }
 
             if (el.checked && ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO'].includes(mapping.type)) {
@@ -4265,7 +4357,7 @@
 
       indCols.forEach(col => {
         const colCat = col.dataset.col || '';
-        const matchesCategory = (currentIndFilter === 'all' || currentIndFilter === 'custom') || (colCat === currentIndFilter);
+        const matchesCategory = (currentIndFilter === 'all' || currentIndFilter === 'custom' || currentIndFilter === 'mtf') || (colCat === currentIndFilter);
         const visibleCards = col.querySelectorAll('.ind-card');
         let hasVisible = false;
         visibleCards.forEach(c => {
@@ -5106,6 +5198,76 @@
           <input type="number" id="ind-set-halv-dca" class="form-input" min="50" max="300" value="${p.dcaWeeks || 135}">
         </div>
       `;
+    } else if (type === 'MTF_EMA') {
+      const curTf = p.higherTF || '1h';
+      fieldsHtml += `
+        <div class="field">
+          <label>Period (Length)</label>
+          <input type="number" id="ind-set-period" class="form-input" min="1" max="500" value="${p.period || 50}">
+        </div>
+        <div class="field">
+          <label>Higher Timeframe</label>
+          <select id="ind-set-highertf" class="form-select">
+            <option value="15m" ${curTf === '15m' ? 'selected' : ''}>15m</option>
+            <option value="1h" ${curTf === '1h' ? 'selected' : ''}>1h</option>
+            <option value="4h" ${curTf === '4h' ? 'selected' : ''}>4h</option>
+            <option value="1D" ${curTf === '1D' || curTf === '1d' ? 'selected' : ''}>1D</option>
+            <option value="1W" ${curTf === '1W' || curTf === '1w' ? 'selected' : ''}>1W</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Color</label>
+          <input type="color" id="ind-set-color" class="form-input" style="height: 36px; padding: 2px 4px;" value="${p.color || '#f59e0b'}">
+        </div>
+        <div class="field">
+          <label>Line Thickness</label>
+          <select id="ind-set-width" class="form-select">
+            <option value="1" ${(p.width || 2) === 1 ? 'selected' : ''}>1px (Thin)</option>
+            <option value="2" ${(p.width || 2) === 2 ? 'selected' : ''}>2px (Normal)</option>
+            <option value="3" ${(p.width || 2) === 3 ? 'selected' : ''}>3px (Bold)</option>
+            <option value="4" ${(p.width || 2) === 4 ? 'selected' : ''}>4px (Extra Bold)</option>
+          </select>
+        </div>
+      `;
+    } else if (type === 'MTF_RSI') {
+      const curTf = p.higherTF || '1h';
+      fieldsHtml += `
+        <div class="field">
+          <label>RSI Length (Period)</label>
+          <input type="number" id="ind-set-period" class="form-input" min="1" max="200" value="${p.period || 14}">
+        </div>
+        <div class="field">
+          <label>Higher Timeframe</label>
+          <select id="ind-set-highertf" class="form-select">
+            <option value="15m" ${curTf === '15m' ? 'selected' : ''}>15m</option>
+            <option value="1h" ${curTf === '1h' ? 'selected' : ''}>1h</option>
+            <option value="4h" ${curTf === '4h' ? 'selected' : ''}>4h</option>
+            <option value="1D" ${curTf === '1D' || curTf === '1d' ? 'selected' : ''}>1D</option>
+            <option value="1W" ${curTf === '1W' || curTf === '1w' ? 'selected' : ''}>1W</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Overbought Level</label>
+          <input type="number" id="ind-set-ob" class="form-input" min="50" max="95" value="${p.overbought || 70}">
+        </div>
+        <div class="field">
+          <label>Oversold Level</label>
+          <input type="number" id="ind-set-os" class="form-input" min="5" max="50" value="${p.oversold || 30}">
+        </div>
+        <div class="field">
+          <label>Color</label>
+          <input type="color" id="ind-set-color" class="form-input" style="height: 36px; padding: 2px 4px;" value="${p.color || '#a78bfa'}">
+        </div>
+        <div class="field">
+          <label>Line Thickness</label>
+          <select id="ind-set-width" class="form-select">
+            <option value="1" ${(p.width || 1.8) === 1 ? 'selected' : ''}>1px (Thin)</option>
+            <option value="2" ${(p.width || 1.8) === 2 ? 'selected' : ''}>2px (Normal)</option>
+            <option value="3" ${(p.width || 1.8) === 3 ? 'selected' : ''}>3px (Bold)</option>
+            <option value="4" ${(p.width || 1.8) === 4 ? 'selected' : ''}>4px (Extra Bold)</option>
+          </select>
+        </div>
+      `;
     } else {
       if (p.length !== undefined || ind.length !== undefined) {
         fieldsHtml += `
@@ -5258,6 +5420,30 @@
         if (!isNaN(st)) p.profitStartWeeks = st;
         if (!isNaN(en)) p.profitEndWeeks = en;
         if (!isNaN(dca)) p.dcaWeeks = dca;
+      } else if (type === 'MTF_EMA') {
+        const per = parseInt(dialog.querySelector('#ind-set-period')?.value);
+        const htf = dialog.querySelector('#ind-set-highertf')?.value;
+        const col = dialog.querySelector('#ind-set-color')?.value;
+        const w = parseInt(dialog.querySelector('#ind-set-width')?.value);
+        if (!isNaN(per)) p.period = per;
+        if (htf) p.higherTF = htf;
+        if (col) { p.color = col; ind.color = col; }
+        if (!isNaN(w)) { p.width = w; ind.width = w; ind.lineWidth = w; }
+        getHigherTfCandlesSync(targetPane.options.symbol, p.higherTF, () => targetPane.render());
+      } else if (type === 'MTF_RSI') {
+        const per = parseInt(dialog.querySelector('#ind-set-period')?.value);
+        const htf = dialog.querySelector('#ind-set-highertf')?.value;
+        const ob = parseInt(dialog.querySelector('#ind-set-ob')?.value);
+        const os = parseInt(dialog.querySelector('#ind-set-os')?.value);
+        const col = dialog.querySelector('#ind-set-color')?.value;
+        const w = parseInt(dialog.querySelector('#ind-set-width')?.value);
+        if (!isNaN(per)) p.period = per;
+        if (htf) p.higherTF = htf;
+        if (!isNaN(ob)) p.overbought = ob;
+        if (!isNaN(os)) p.oversold = os;
+        if (col) { p.color = col; ind.color = col; }
+        if (!isNaN(w)) { p.width = w; ind.width = w; ind.lineWidth = w; }
+        getHigherTfCandlesSync(targetPane.options.symbol, p.higherTF, () => targetPane.render());
       } else {
         const lenInput = dialog.querySelector('#ind-set-length');
         if (lenInput) {
@@ -5465,6 +5651,7 @@
     await loadOpenTrades();
     await loadPendingTrades();
     await loadClosedTrades();
+    renderPortfolioDashboard();
   }
 
   async function loadOpenTrades() {
@@ -5644,6 +5831,258 @@
       `;
       tbody.appendChild(tr);
     });
+  }
+
+  // --- Portfolio Dashboard Controller ---
+  function getTradeCurrentPrice(trade) {
+    if (!trade) return 0;
+    let curPrice = null;
+    const matchingPane = state.panes.find(p => p && p.options && p.options.symbol === trade.symbol && p.candles && p.candles.length > 0);
+    if (matchingPane) {
+      curPrice = matchingPane.candles[matchingPane.candles.length - 1].close;
+    }
+    if (!curPrice && state.watchlist) {
+      const wlItem = state.watchlist.find(w => w.symbol === trade.symbol);
+      if (wlItem && typeof wlItem.price === 'number') curPrice = wlItem.price;
+    }
+    if (!curPrice) curPrice = trade.entry_price || 0;
+    return curPrice;
+  }
+
+  function renderPortfolioSparkline(closedTrades) {
+    const canvas = document.getElementById('portfolio-equity-sparkline');
+    const emptyEl = document.getElementById('portfolio-equity-empty');
+    const lastValEl = document.getElementById('portfolio-sparkline-last-val');
+    if (!canvas || !emptyEl) return;
+
+    if (!closedTrades || closedTrades.length === 0) {
+      canvas.style.display = 'none';
+      emptyEl.style.display = 'flex';
+      if (lastValEl) lastValEl.textContent = '';
+      return;
+    }
+
+    canvas.style.display = 'block';
+    emptyEl.style.display = 'none';
+
+    // Chronological order: oldest closed first
+    const sorted = closedTrades.slice().sort((a, b) => {
+      const tA = new Date(a.closed_at || a.opened_at || 0).getTime();
+      const tB = new Date(b.closed_at || b.opened_at || 0).getTime();
+      return tA - tB;
+    });
+
+    let cum = 0;
+    const cumVals = [0];
+    for (const t of sorted) {
+      cum += Number(t.realized_pnl || 0);
+      cumVals.push(cum);
+    }
+
+    const rect = canvas.parentElement ? canvas.parentElement.getBoundingClientRect() : canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(200, Math.floor(rect.width || canvas.offsetWidth || 400));
+    const h = 80;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
+
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+
+    // Dark background
+    ctx.fillStyle = '#0b1120';
+    ctx.fillRect(0, 0, w, h);
+
+    const minVal = Math.min(...cumVals);
+    const maxVal = Math.max(...cumVals);
+    const padTop = 14;
+    const padBot = 14;
+    const drawH = h - padTop - padBot;
+    const range = Math.max(1, maxVal - minVal);
+
+    const getY = (val) => padTop + drawH - ((val - minVal) / range) * drawH;
+
+    // Zero baseline
+    const yZero = getY(0);
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(0, yZero);
+    ctx.lineTo(w, yZero);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Gradient fill under the green line
+    const grad = ctx.createLinearGradient(0, padTop, 0, h);
+    grad.addColorStop(0, 'rgba(16, 185, 129, 0.28)');
+    grad.addColorStop(1, 'rgba(16, 185, 129, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    for (let i = 0; i < cumVals.length; i++) {
+      const x = (i / (cumVals.length - 1)) * w;
+      const y = getY(cumVals[i]);
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(w, h);
+    ctx.closePath();
+    ctx.fill();
+
+    // Green line plot
+    ctx.strokeStyle = '#10b981';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < cumVals.length; i++) {
+      const x = (i / (cumVals.length - 1)) * w;
+      const y = getY(cumVals[i]);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // Last value label
+    const lastVal = cumVals[cumVals.length - 1];
+    const lastX = w;
+    const lastY = getY(lastVal);
+    const sign = lastVal >= 0 ? '+' : '-';
+    const lastValStr = `${sign}$${Math.abs(lastVal).toFixed(2)}`;
+
+    // Dot at the end of the line
+    ctx.fillStyle = '#10b981';
+    ctx.beginPath();
+    ctx.arc(lastX - 4, lastY, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Canvas label
+    ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = lastVal >= 0 ? '#10b981' : '#ef4444';
+    const textY = Math.max(12, Math.min(h - 4, lastY > h / 2 ? lastY - 6 : lastY + 14));
+    ctx.fillText(lastValStr, w - 12, textY);
+
+    if (lastValEl) {
+      lastValEl.textContent = lastValStr;
+      lastValEl.style.color = lastVal >= 0 ? '#10b981' : '#ef4444';
+    }
+  }
+
+  function renderPortfolioDashboard() {
+    const panel = document.getElementById('panel-portfolio');
+    if (!panel) return;
+
+    const openTrades = state.openTrades || [];
+    const closedTrades = state.closedTrades || [];
+
+    // 1. Stats Row (4 Stat Cards)
+    const winRateEl = document.getElementById('portfolio-stat-winrate');
+    const closedCountEl = document.getElementById('portfolio-stat-closed-count');
+    const bestEl = document.getElementById('portfolio-stat-best');
+    const worstEl = document.getElementById('portfolio-stat-worst');
+
+    const totalClosed = closedTrades.length;
+    if (totalClosed === 0) {
+      if (winRateEl) winRateEl.textContent = '0%';
+      if (closedCountEl) closedCountEl.textContent = '0';
+      if (bestEl) { bestEl.textContent = '$0.00'; bestEl.style.color = '#f8fafc'; }
+      if (worstEl) { worstEl.textContent = '$0.00'; worstEl.style.color = '#f8fafc'; }
+    } else {
+      const wins = closedTrades.filter(t => (t.realized_pnl || 0) > 0).length;
+      const winRate = ((wins / totalClosed) * 100).toFixed(1);
+      if (winRateEl) winRateEl.textContent = `${winRate}%`;
+      if (closedCountEl) closedCountEl.textContent = String(totalClosed);
+
+      const pnls = closedTrades.map(t => Number(t.realized_pnl || 0));
+      const bestPnl = Math.max(...pnls);
+      const worstPnl = Math.min(...pnls);
+
+      if (bestEl) {
+        bestEl.textContent = `${bestPnl >= 0 ? '+' : ''}$${bestPnl.toFixed(2)}`;
+        bestEl.style.color = bestPnl > 0 ? '#10b981' : '#f8fafc';
+      }
+      if (worstEl) {
+        worstEl.textContent = `${worstPnl <= 0 ? '-' : '+'}$${Math.abs(worstPnl).toFixed(2)}`;
+        worstEl.style.color = worstPnl < 0 ? '#ef4444' : '#f8fafc';
+      }
+    }
+
+    // 2. Equity Sparkline
+    renderPortfolioSparkline(closedTrades);
+
+    // 3. Open Positions Table & Totals Bar
+    const tbody = document.getElementById('tbody-portfolio-positions');
+    const totalsEl = document.getElementById('portfolio-totals-bar');
+
+    if (openTrades.length === 0) {
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted" style="padding: 1.5rem;">ღია პოზიციები არ არის</td></tr>`;
+      }
+      if (totalsEl) {
+        totalsEl.textContent = 'ჯამური P&L: $0.00 (+0.00%)';
+        totalsEl.className = 'portfolio-totals-bar';
+      }
+      return;
+    }
+
+    let totalPnl = 0;
+    let totalSizeUsd = 0;
+    let rowsHtml = '';
+
+    openTrades.forEach(t => {
+      const curPrice = getTradeCurrentPrice(t);
+      const isLong = (t.side || 'LONG').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
+      const entryPrice = Number(t.entry_price || 0);
+      const sizeUsd = Number(t.size_usd || 1000);
+      const qty = Number(t.qty || (entryPrice > 0 ? sizeUsd / entryPrice : 0));
+      const pnl = isLong ? (curPrice - entryPrice) * qty : (entryPrice - curPrice) * qty;
+      const pnlPct = sizeUsd > 0 ? ((pnl / sizeUsd) * 100) : 0;
+
+      totalPnl += pnl;
+      totalSizeUsd += sizeUsd;
+
+      const pnlColor = pnl >= 0 ? '#10b981' : '#ef4444';
+      const pnlSign = pnl >= 0 ? '+' : '';
+      const pctSign = pnlPct >= 0 ? '+' : '';
+      const dirCell = isLong ? '🟢 LONG' : '🔴 SHORT';
+      const volStr = `$${sizeUsd.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+
+      rowsHtml += `
+        <tr data-symbol="${escapeHtml(t.symbol)}" style="cursor: pointer;">
+          <td><b>${escapeHtml(t.symbol)}</b></td>
+          <td><span style="font-weight: 600;">${dirCell}</span></td>
+          <td>${volStr}</td>
+          <td>$${entryPrice.toFixed(2)}</td>
+          <td>$${curPrice.toFixed(2)}</td>
+          <td style="color: ${pnlColor}; font-weight: 700;">${pnlSign}$${pnl.toFixed(2)}</td>
+          <td style="color: ${pnlColor}; font-weight: 700;">${pctSign}${pnlPct.toFixed(2)}%</td>
+        </tr>
+      `;
+    });
+
+    if (tbody) {
+      tbody.innerHTML = rowsHtml;
+      tbody.querySelectorAll('tr[data-symbol]').forEach(tr => {
+        tr.addEventListener('click', () => {
+          const sym = tr.dataset.symbol;
+          if (sym) {
+            switchSymbol(sym);
+            const paperTabBtn = document.querySelector('.dock-tab-btn[data-dock="paper-trading"]');
+            if (paperTabBtn) paperTabBtn.click();
+          }
+        });
+      });
+    }
+
+    const totalPct = totalSizeUsd > 0 ? (totalPnl / totalSizeUsd) * 100 : 0;
+    const isTotalProfit = totalPnl >= 0;
+    if (totalsEl) {
+      const totSign = totalPnl >= 0 ? '+' : '';
+      const totPctSign = totalPct >= 0 ? '+' : '';
+      totalsEl.textContent = `ჯამური P&L: ${totSign}$${totalPnl.toFixed(2)} (${totPctSign}${totalPct.toFixed(2)}%)`;
+      totalsEl.className = `portfolio-totals-bar ${isTotalProfit ? 'bull' : 'bear'}`;
+    }
   }
 
   async function loadAlerts() {
@@ -5937,6 +6376,12 @@
           }
         }
       });
+    }
+
+    // 4. Update Portfolio Dashboard if active
+    const portPanel = document.getElementById('panel-portfolio');
+    if (portPanel && portPanel.classList.contains('active')) {
+      renderPortfolioDashboard();
     }
   }
 
@@ -6557,6 +7002,14 @@
       await loadTrades();
     }, 10000);
 
+    // Refresh non-active open position quotes every 30 seconds
+    setInterval(async () => {
+      if (state.openTrades && state.openTrades.length > 0) {
+        await loadWatchlist();
+        renderPortfolioDashboard();
+      }
+    }, 30000);
+
     // Refresh orderbook depth every 4 seconds for active symbol
     setInterval(async () => {
       const activePane = state.panes[state.activeSlotIndex];
@@ -6569,6 +7022,14 @@
         } catch (e) {}
       }
     }, 4000);
+
+    // Resize sparkline when window resizes
+    window.addEventListener('resize', () => {
+      const portPanel = document.getElementById('panel-portfolio');
+      if (portPanel && portPanel.classList.contains('active')) {
+        renderPortfolioSparkline(state.closedTrades || []);
+      }
+    });
   }
 
   // Start the application when DOM is ready

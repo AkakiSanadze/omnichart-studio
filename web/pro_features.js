@@ -734,6 +734,7 @@
         // Actions & Docks
         { title: '📊 Open Market Screener', category: 'Dock', icon: '📊', action: () => this.openDockTab('market-screener') },
         { title: '📓 Open Trading Journal', category: 'Dock', icon: '📓', action: () => this.openDockTab('trading-journal') },
+        { title: '💼 Open Portfolio Dashboard', category: 'Dock', icon: '💼', action: () => this.openDockTab('portfolio') },
         { title: '🧪 Run Strategy Backtest', category: 'Dock', icon: '🧪', action: () => { this.openDockTab('strategy-tester'); document.getElementById('btn-run-backtest')?.click(); } },
         { title: '💻 Open Pine Script Studio', category: 'Dock', icon: '💻', action: () => this.openDockTab('script-studio') },
         { title: '📈 Open Paper Trading Terminal', category: 'Dock', icon: '📈', action: () => this.openDockTab('paper-trading') },
@@ -861,6 +862,13 @@
       });
       if (dockName === 'trading-journal' && this.renderJournal) {
         this.renderJournal();
+      }
+      if (dockName === 'portfolio') {
+        if (typeof renderPortfolioDashboard === 'function') {
+          renderPortfolioDashboard();
+        } else if (window.OmniStudioApp && typeof window.OmniStudioApp.renderPortfolio === 'function') {
+          window.OmniStudioApp.renderPortfolio();
+        }
       }
     },
 
