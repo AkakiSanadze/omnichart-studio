@@ -2620,7 +2620,9 @@
     });
 
     renderTimeframeBar();
-    syncIndicatorModalWithActivePane();
+    if (typeof syncIndicatorModalFn === 'function') {
+      syncIndicatorModalFn();
+    }
   }
 
   function setupWorkspacesManager() {
@@ -2896,12 +2898,12 @@
 
         const liveBadge = document.getElementById('static-mode-badge');
         if (liveBadge) {
-          const isLiveCrypto = isCryptoSymbol(symbol) && data.source === 'BINANCE';
+          const isLiveCrypto = isCryptoSymbol(symbol) && source === 'BINANCE';
           if (isLiveCrypto) {
             liveBadge.className = 'static-mode-badge cloud-mode';
             liveBadge.innerHTML = '<span class="status-dot"></span> Live';
             liveBadge.title = 'პირდაპირი ეთერი (Live): WebSocket ნაკადი აქტიურია';
-          } else if (data.source === 'YAHOO_FALLBACK') {
+          } else if (source === 'YAHOO_FALLBACK') {
             liveBadge.className = 'static-mode-badge cloud-mode';
             liveBadge.innerHTML = '<span class="status-dot" style="background: #f59e0b;"></span> Fallback';
             liveBadge.title = 'Binance შეზღუდულია: გამოიყენება Yahoo Finance სარეზერვო ნაკადი';
@@ -3101,6 +3103,11 @@
 
   // --- Dropdown Management & Body Portaling for Mobile/PWA ---
   let syncIndicatorModalFn = null;
+  function syncIndicatorModalWithActivePane() {
+    if (typeof syncIndicatorModalFn === 'function') {
+      syncIndicatorModalFn();
+    }
+  }
 
   function closeAllDropdowns(exceptMenu = null) {
     document.querySelectorAll('.dropdown-menu').forEach(m => {
