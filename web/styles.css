@@ -2580,6 +2580,26 @@ body:not([data-theme="light"]) .tag-custom {
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
+
+  /* Modal ergonomics on touch screens */
+  .btn-close-dialog {
+    min-width: 40px;
+    min-height: 40px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: manipulation;
+  }
+  .modal-box,
+  .chip-filter,
+  .sr-item {
+    touch-action: manipulation;
+  }
+  .indicators-modal-body,
+  .modal-box {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
 }
 
 /* Mobile Phone Native Optimization (<= 600px) */

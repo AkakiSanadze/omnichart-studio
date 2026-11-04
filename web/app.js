@@ -3138,7 +3138,6 @@
   }
 
   function setupMobileTapReliability() {
-    const CONTAINERS = '.header-controls, .dock-header, .mobile-bottom-nav';
     const starts = new Map(); // touch identifier -> {x, y, t}
     document.addEventListener('touchstart', (e) => {
       const t = e.changedTouches && e.changedTouches[0];
@@ -3150,8 +3149,18 @@
       const s = starts.get(t.identifier);
       starts.delete(t.identifier);
       if (!s) return;
-      const btn = e.target && e.target.closest ? e.target.closest('button') : null;
-      if (!btn || !btn.closest(CONTAINERS)) return;
+      // never hijack native label toggling for text fields, but DO activate
+      // checkbox/radio controls wrapped in labels (their activation click can be
+      // swallowed by scrolling just like buttons)
+      let el = e.target && e.target.closest ? e.target.closest('button, input[type="checkbox"], input[type="radio"], [role="button"], .wl-item, .sr-item, .ind-card') : null;
+      if (!el || el.disabled) return;
+      const labelEl = el.closest('label');
+      if (labelEl) {
+        const ctrl = labelEl.control || (labelEl.htmlFor && document.getElementById(labelEl.htmlFor)) || null;
+        if (!ctrl || (ctrl.type !== 'checkbox' && ctrl.type !== 'radio')) return;
+        el = ctrl;
+      }
+      if (el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'radio') return;
       const dist = Math.hypot(t.clientX - s.x, t.clientY - s.y);
       const dt = Date.now() - s.t;
       if (dist < 12 && dt < 600) {
@@ -3159,7 +3168,7 @@
         // swallowed the synthesized click. preventDefault stops the browser's own
         // click, preventing a double toggle.
         e.preventDefault();
-        btn.click();
+        el.click();
       }
     }, { passive: false });
     // Close menus when the top toolbar is horizontally scrolled (fixed menus would drift)
