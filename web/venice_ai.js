@@ -173,11 +173,15 @@
     models: [...FALLBACK_MODELS],
     activeAbortController: null,
     isStreaming: false,
+    _initialized: false,
 
     init(app) {
-      this.app = app;
+      if (app) this.app = app;
+      if (this._initialized && this.app) return;
+      this._initialized = true;
       this.setupUI();
       this.loadSavedSettings();
+      this.renderModelsDropdown();
       this.fetchModels(false);
     },
 
@@ -271,6 +275,18 @@
                 desc: spec.description || ''
               };
             });
+
+            // Prioritize top recommended models
+            const priorityIds = ['gemini-3-8-flash', 'gemini-4-argon', 'gemini-3-7-flash', 'qwen-3-8-max', 'z-ai-glm-5-3', 'venice-uncensored-1-2'];
+            this.models.sort((a, b) => {
+              const idxA = priorityIds.indexOf(a.id);
+              const idxB = priorityIds.indexOf(b.id);
+              if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+              if (idxA !== -1) return -1;
+              if (idxB !== -1) return 1;
+              return (a.name || a.id).localeCompare(b.name || b.id);
+            });
+
             if (showToasts && this.app?.showToast) {
               this.app.showToast(`ჩაიტვირთა ${this.models.length} მოდელი Venice.ai-დან`, 'success');
             }
@@ -278,7 +294,9 @@
         }
       } catch (err) {
         console.warn('Venice.ai models fetch failed, using fallback list:', err);
-        this.models = [...FALLBACK_MODELS];
+        if (!this.models || this.models.length === 0) {
+          this.models = [...FALLBACK_MODELS];
+        }
       } finally {
         if (refreshBtn) refreshBtn.disabled = false;
         this.renderModelsDropdown();
@@ -288,6 +306,10 @@
     renderModelsDropdown() {
       const select = document.getElementById('venice-model-select');
       if (!select) return;
+
+      if (!this.models || this.models.length === 0) {
+        this.models = [...FALLBACK_MODELS];
+      }
 
       const savedModel = localStorage.getItem(STORAGE_KEY_MODEL) || 'gemini-3-8-flash';
       select.innerHTML = '';
@@ -493,13 +515,37 @@ ${recentCandles}
 
     // --- 4. Running AI Analysis with Streaming ---
     async runAnalysis(customPromptText = null, options = {}) {
-      const apiKey = this.getApiKey();
+      let apiKey = this.getApiKey();
+      const inputEl = document.getElementById('venice-api-key-input');
+      const typedKey = inputEl ? inputEl.value.trim() : '';
+
+      // Auto-save if key was typed/pasted in the input field without clicking save button
+      if (!apiKey && typedKey && !typedKey.includes('••••')) {
+        const mode = document.getElementById('venice-storage-mode')?.value || 'local';
+        this.saveApiKey(typedKey, mode);
+        apiKey = typedKey;
+        if (inputEl) inputEl.value = '';
+        if (this.app?.showToast) {
+          this.app.showToast('Venice API Key ავტომატურად შენახულია!', 'success', 2000);
+        }
+      } else if (typedKey && typedKey !== apiKey && !typedKey.includes('••••')) {
+        const mode = document.getElementById('venice-storage-mode')?.value || 'local';
+        this.saveApiKey(typedKey, mode);
+        apiKey = typedKey;
+        if (inputEl) inputEl.value = '';
+      }
+
       if (!apiKey) {
         if (this.app?.showToast) {
-          this.app.showToast('გთხოვთ, ჯერ შეიყვანოთ Venice.ai API Key', 'warn');
+          this.app.showToast('გთხოვთ, მიუთითოთ Venice.ai API Key მარცხენა პანელში (🔒 Venice.ai API Key)', 'warn', 4500);
         }
         this.openTab();
-        document.getElementById('venice-api-key-input')?.focus();
+        if (inputEl) {
+          inputEl.focus();
+          inputEl.classList.add('input-attention-pulse');
+          setTimeout(() => inputEl.classList.remove('input-attention-pulse'), 1600);
+          inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
         return;
       }
 
@@ -513,7 +559,10 @@ ${recentCandles}
       }
 
       const select = document.getElementById('venice-model-select');
-      const modelId = select?.value || localStorage.getItem(STORAGE_KEY_MODEL) || 'gemini-3-8-flash';
+      let modelId = select?.value || localStorage.getItem(STORAGE_KEY_MODEL) || 'gemini-3-8-flash';
+      if (!modelId || modelId === '') {
+        modelId = 'gemini-3-8-flash';
+      }
       localStorage.setItem(STORAGE_KEY_MODEL, modelId);
 
       const enableWebSearch = !!document.getElementById('ai-enable-websearch')?.checked;
@@ -592,11 +641,12 @@ ${recentCandles}
         };
 
         // Venice specific parameters namespace
+        const curModel = this.models.find(m => m.id === modelId);
         const veniceParams = {};
-        if (enableWebSearch) {
+        if (enableWebSearch && (!curModel || curModel.webSearch)) {
           veniceParams.enable_web_search = 'on';
         }
-        if (!enableReasoning) {
+        if (!enableReasoning && curModel && curModel.reasoning) {
           veniceParams.disable_thinking = true;
         }
         if (Object.keys(veniceParams).length > 0) {
@@ -619,6 +669,9 @@ ${recentCandles}
             const errJson = JSON.parse(errText);
             errText = errJson.error?.message || errJson.error || errText;
           } catch (e) {}
+          if (resp.status === 401) {
+            throw new Error(`Venice API შეცდომა (401 Unauthorized): API Key არასწორია. გთხოვთ შეამოწმოთ და ხელახლა შეიყვანოთ თქვენი გასაღები.`);
+          }
           throw new Error(`Venice API შეცდომა (${resp.status}): ${errText || resp.statusText}`);
         }
 
@@ -1045,6 +1098,21 @@ ${recentCandles}
           inputKey.value = '';
           this.fetchModels(true);
         });
+
+        inputKey.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            btnSaveKey.click();
+          }
+        });
+
+        inputKey.addEventListener('change', () => {
+          const key = inputKey.value.trim();
+          if (key && !key.includes('••••')) {
+            const mode = selectMode ? selectMode.value : 'local';
+            this.saveApiKey(key, mode);
+          }
+        });
       }
 
       // Toggle show/hide API key
@@ -1211,4 +1279,16 @@ ${recentCandles}
   };
 
   window.OmniVeniceAI = OmniVeniceAI;
+
+  // Auto-init on DOM readiness or when app is loaded
+  function autoInitVenice() {
+    if (OmniVeniceAI._initialized) return;
+    OmniVeniceAI.init(window.OmniStudioApp || null);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', autoInitVenice);
+  } else {
+    autoInitVenice();
+  }
 })();

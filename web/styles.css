@@ -1018,8 +1018,8 @@ body.dark-terminal {
 .bottom-dock {
   background: var(--bg-card);
   border-top: 1px solid var(--border-color);
-  height: 280px;
-  max-height: min(280px, calc(100vh - 80px));
+  height: 340px;
+  max-height: min(340px, calc(100vh - 80px));
   display: flex;
   flex-direction: column;
   transition: height 0.2s ease;
@@ -1027,9 +1027,22 @@ body.dark-terminal {
   flex-shrink: 0;
 }
 
+.bottom-dock.maximized {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 100% !important;
+  max-height: 100% !important;
+  z-index: 60;
+  box-shadow: 0 -4px 25px rgba(0, 0, 0, 0.5);
+}
+
 @media (max-height: 520px) {
   .bottom-dock {
-    height: 190px;
+    height: 220px;
     max-height: calc(100vh - 60px);
   }
 }
@@ -3979,22 +3992,34 @@ html, body {
   box-shadow: 0 0 14px rgba(168, 85, 247, 0.3);
 }
 
+#panel-ai-studio {
+  overflow: hidden !important;
+  padding: 6px 8px;
+  height: 100%;
+}
+
 .ai-studio-layout {
   display: flex;
   gap: 12px;
+  width: 100%;
   height: 100%;
-  min-height: 290px;
-  max-height: 480px;
-  padding: 4px;
+  min-height: 0;
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
 }
 
 .ai-controls-sidebar {
   width: 330px;
-  min-width: 300px;
+  min-width: 290px;
+  height: 100%;
   display: flex;
   flex-direction: column;
   gap: 8px;
   overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 6px;
+  padding-bottom: 24px;
 }
 
 .ai-card {
@@ -4002,6 +4027,7 @@ html, body {
   border: 1px solid var(--border-color, #334155);
   border-radius: 6px;
   padding: 8px 10px;
+  flex-shrink: 0;
 }
 
 .ai-card-header {
@@ -4103,6 +4129,8 @@ html, body {
 
 .ai-workspace-main {
   flex: 1;
+  min-width: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -4110,6 +4138,7 @@ html, body {
 }
 
 .ai-input-bar {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -4135,6 +4164,7 @@ html, body {
 }
 
 .ai-actions-bar {
+  flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -4156,11 +4186,13 @@ html, body {
 
 .ai-response-container {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   background: rgba(11, 14, 20, 0.6);
   border: 1px solid var(--border-color, #334155);
   border-radius: 6px;
-  padding: 12px 14px;
+  padding: 12px 14px 28px 14px;
   font-size: 0.85rem;
   line-height: 1.6;
 }
@@ -4170,10 +4202,10 @@ html, body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  height: 100%;
+  min-height: 100%;
   color: #94a3b8;
   text-align: center;
-  padding: 2rem 1rem;
+  padding: 1.5rem 1rem;
 }
 .ai-empty-state h4 {
   margin: 0 0 6px 0;
@@ -4222,6 +4254,14 @@ html, body {
   padding: 8px 12px;
   border-radius: 6px;
   font-size: 0.8rem;
+}
+
+@keyframes keyPulse {
+  0%, 100% { border-color: var(--border-color); box-shadow: none; }
+  50% { border-color: #f59e0b; box-shadow: 0 0 10px rgba(245, 158, 11, 0.4); }
+}
+.input-attention-pulse {
+  animation: keyPulse 0.5s ease 3;
 }
 
 @media (max-width: 900px) {

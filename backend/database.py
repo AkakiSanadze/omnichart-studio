@@ -125,17 +125,19 @@ DEFAULT_WATCHLIST = [
     ("AVAXUSDT", "Avalanche / USDT", "CRYPTO", "BINANCE", 8),
     ("LINKUSDT", "Chainlink / USDT", "CRYPTO", "BINANCE", 9),
     ("SUIUSDT", "Sui / USDT", "CRYPTO", "BINANCE", 10),
-    ("SPY", "S&P 500 ETF", "STOCKS", "YAHOO", 11),
-    ("QQQ", "Nasdaq 100 ETF", "STOCKS", "YAHOO", 12),
-    ("NVDA", "NVIDIA Corp", "STOCKS", "YAHOO", 13),
-    ("AAPL", "Apple Inc", "STOCKS", "YAHOO", 14),
-    ("TSLA", "Tesla Inc", "STOCKS", "YAHOO", 15),
-    ("MSFT", "Microsoft Corp", "STOCKS", "YAHOO", 16),
-    ("EURUSD=X", "EUR / USD", "FOREX", "YAHOO", 17),
-    ("GBPUSD=X", "GBP / USD", "FOREX", "YAHOO", 18),
-    ("USDJPY=X", "USD / JPY", "FOREX", "YAHOO", 19),
-    ("GC=F", "Gold Futures", "COMMODITIES", "YAHOO", 20),
-    ("CL=F", "Crude Oil WTI", "COMMODITIES", "YAHOO", 21)
+    ("VVVUSDT", "Venice Token / USDT", "CRYPTO", "BYBIT", 11),
+    ("DIEMUSDT", "Diem / USD", "CRYPTO", "COINGECKO", 12),
+    ("SPY", "S&P 500 ETF", "STOCKS", "YAHOO", 13),
+    ("QQQ", "Nasdaq 100 ETF", "STOCKS", "YAHOO", 14),
+    ("NVDA", "NVIDIA Corp", "STOCKS", "YAHOO", 15),
+    ("AAPL", "Apple Inc", "STOCKS", "YAHOO", 16),
+    ("TSLA", "Tesla Inc", "STOCKS", "YAHOO", 17),
+    ("MSFT", "Microsoft Corp", "STOCKS", "YAHOO", 18),
+    ("EURUSD=X", "EUR / USD", "FOREX", "YAHOO", 19),
+    ("GBPUSD=X", "GBP / USD", "FOREX", "YAHOO", 20),
+    ("USDJPY=X", "USD / JPY", "FOREX", "YAHOO", 21),
+    ("GC=F", "Gold Futures", "COMMODITIES", "YAHOO", 22),
+    ("CL=F", "Crude Oil WTI", "COMMODITIES", "YAHOO", 23)
 ]
 
 DEFAULT_SCRIPTS = [
@@ -657,7 +659,7 @@ def init_db(db_path: str = None) -> None:
                 ("Multi-Timeframe Quad (2x2)", json.dumps(DEFAULT_THEME), json.dumps(DEFAULT_PANES), now)
             )
 
-        # Seed watchlist if empty
+        # Seed watchlist if empty or ensure new default cryptos (VVVUSDT, DIEMUSDT) are present
         wl_count = conn.execute("SELECT COUNT(*) FROM watchlist").fetchone()[0]
         if wl_count == 0:
             conn.executemany(
@@ -667,6 +669,18 @@ def init_db(db_path: str = None) -> None:
                 """,
                 DEFAULT_WATCHLIST
             )
+        else:
+            for item in [
+                ("VVVUSDT", "Venice Token / USDT", "CRYPTO", "BYBIT", 11),
+                ("DIEMUSDT", "Diem / USD", "CRYPTO", "COINGECKO", 12),
+            ]:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    item
+                )
 
         # Seed starter custom scripts / ensure default custom scripts exist
         for sc in DEFAULT_SCRIPTS:

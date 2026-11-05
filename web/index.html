@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=13">
+  <link rel="stylesheet" href="styles.css?v=26">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -360,6 +360,7 @@
           </div>
           <div class="dock-actions">
             <span class="dock-status" id="dock-status-msg">Ready</span>
+            <button class="btn btn-icon" id="btn-maximize-bottom-dock" title="გადიდება / Fullscreen (⛶)">⛶</button>
             <button class="btn btn-icon" id="btn-toggle-bottom-dock" title="Expand/Collapse Dock">▼</button>
           </div>
         </div>
@@ -877,12 +878,12 @@
                     <span>🔒 Venice.ai API Key</span>
                     <span id="venice-key-status" class="subtext">შემოწმება...</span>
                   </div>
-                  <div class="ai-input-group" style="display: flex; gap: 6px;">
-                    <input type="password" id="venice-api-key-input" class="form-input" placeholder="vapi_... (Venice Key)" autocomplete="off" style="flex: 1;">
+                  <form id="form-venice-key" onsubmit="event.preventDefault(); document.getElementById('btn-save-venice-key')?.click();" class="ai-input-group" style="display: flex; gap: 6px;">
+                    <input type="password" id="venice-api-key-input" name="venice_api_key" class="form-input" placeholder="vapi_... (Venice Key)" autocomplete="off" style="flex: 1;">
                     <button type="button" class="btn btn-toolbar btn-xs" id="btn-toggle-venice-key" title="გასაღების ჩვენება/დამალვა">👁</button>
-                    <button type="button" class="btn btn-primary btn-xs" id="btn-save-venice-key" title="შენახვა">💾</button>
+                    <button type="submit" class="btn btn-primary btn-xs" id="btn-save-venice-key" title="შენახვა">💾</button>
                     <button type="button" class="btn btn-danger-soft btn-xs" id="btn-clear-venice-key" title="წაშლა">🗑</button>
-                  </div>
+                  </form>
                   <div class="ai-settings-row" style="display: flex; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 0.75rem;">
                     <label for="venice-storage-mode" style="color: var(--text-muted);">შენახვა:</label>
                     <select id="venice-storage-mode" class="form-select form-select-xs" style="font-size: 0.75rem; padding: 2px 4px;">
@@ -921,7 +922,7 @@
                 </div>
 
                 <!-- Pro Prompt Templates & Custom Prompts -->
-                <div class="ai-card" style="flex: 1; overflow-y: auto;">
+                <div class="ai-card">
                   <div class="ai-card-header">
                     <span>⚡ პროფესიონალური პრომპტები</span>
                     <button type="button" class="btn btn-toolbar btn-xs" id="btn-add-custom-prompt" title="ახალი პრომპტის შენახვა">+ საკუთარი</button>
@@ -1939,11 +1940,11 @@
         <button type="button" class="btn-close-dialog" data-close="dialog-sync" title="დახურვა">✕</button>
       </div>
       <div class="modal-body" style="padding: 1rem; display: flex; flex-direction: column; gap: 0.75rem;">
-        <div class="field" style="display: flex; flex-direction: column; gap: 4px;">
+        <form id="form-sync-token" onsubmit="event.preventDefault();" class="field" style="display: flex; flex-direction: column; gap: 4px;">
           <label for="sync-token-input" style="font-size: 0.8rem; font-weight: 600;">GitHub Personal Access Token</label>
-          <input type="password" id="sync-token-input" class="form-input" placeholder="ghp_... (settings/tokens)" autocomplete="off">
+          <input type="password" id="sync-token-input" name="github_token" class="form-input" placeholder="ghp_... (settings/tokens)" autocomplete="off">
           <span style="font-size: 0.72rem; color: var(--text-muted);">ტოკენი ინახება მხოლოდ ამ მოწყობილობაზე</span>
-        </div>
+        </form>
         <div style="display: flex; gap: 8px;">
           <button type="button" class="btn btn-primary" id="btn-sync-push" style="flex: 1; font-size: 0.8rem; padding: 6px 10px;">ატვირთვა ღრუბელში</button>
           <button type="button" class="btn btn-secondary" id="btn-sync-pull" style="flex: 1; font-size: 0.8rem; padding: 6px 10px;">ჩამოტვირთვა ღრუბლიდან</button>
@@ -1972,10 +1973,10 @@
   </div>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=17"></script>
-  <script src="chart_engine.js?v=17"></script>
-  <script src="app.js?v=17"></script>
-  <script src="pro_features.js?v=17"></script>
-  <script src="venice_ai.js?v=18"></script>
+  <script src="indicators_engine.js?v=26"></script>
+  <script src="chart_engine.js?v=26"></script>
+  <script src="app.js?v=26"></script>
+  <script src="pro_features.js?v=26"></script>
+  <script src="venice_ai.js?v=26"></script>
 </body>
 </html>

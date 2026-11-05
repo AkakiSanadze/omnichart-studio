@@ -2404,6 +2404,9 @@
     if (window.OmniProFeatures && typeof window.OmniProFeatures.init === 'function') {
       window.OmniProFeatures.init(window.OmniStudioApp);
     }
+    if (window.OmniVeniceAI && typeof window.OmniVeniceAI.init === 'function') {
+      window.OmniVeniceAI.init(window.OmniStudioApp);
+    }
 
     // Resize on window change
     window.addEventListener('resize', () => {
@@ -3953,16 +3956,14 @@
     const symbol = pane.options.symbol.toLowerCase();
     const interval = pane.options.interval;
 
-    // Close previous stream for this pane slot
-    if (state.activeWebSockets[pane.options.paneIndex]) {
-      const prevWs = state.activeWebSockets[pane.options.paneIndex];
-      prevWs._isManualClose = true;
-      if (prevWs._reconnectTimer) clearTimeout(prevWs._reconnectTimer);
-      prevWs.close();
-      delete state.activeWebSockets[pane.options.paneIndex];
-    }
-
     if (!isCryptoSymbol(symbol)) {
+      if (state.activeWebSockets[pane.options.paneIndex]) {
+        const prevWs = state.activeWebSockets[pane.options.paneIndex];
+        prevWs._isManualClose = true;
+        if (prevWs._reconnectTimer) clearTimeout(prevWs._reconnectTimer);
+        try { prevWs.close(); } catch (e) {}
+        delete state.activeWebSockets[pane.options.paneIndex];
+      }
       return; // Not a Binance crypto symbol (Stocks / Forex / Custom)
     }
 
@@ -3982,8 +3983,29 @@
     const wsInterval = BINANCE_WS_STREAM_MAP[interval] || '1h';
     const streamKey = `${symbol}@kline_${wsInterval}`;
 
+    // If stream is already active and healthy for this pane & symbol, keep it
+    const existingWs = state.activeWebSockets[pane.options.paneIndex];
+    if (existingWs && existingWs._streamKey === streamKey && (existingWs.readyState === WebSocket.OPEN || existingWs.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+
+    // Close previous stream safely without triggering "closed before established" console error
+    if (existingWs) {
+      existingWs._isManualClose = true;
+      if (existingWs._reconnectTimer) clearTimeout(existingWs._reconnectTimer);
+      if (existingWs.readyState === WebSocket.CONNECTING) {
+        existingWs.onopen = () => {
+          try { existingWs.close(); } catch (e) {}
+        };
+      } else if (existingWs.readyState === WebSocket.OPEN) {
+        try { existingWs.close(); } catch (e) {}
+      }
+      delete state.activeWebSockets[pane.options.paneIndex];
+    }
+
     try {
       const ws = new WebSocket(`wss://stream.binance.com:9443/ws/${streamKey}`);
+      ws._streamKey = streamKey;
       ws._isManualClose = false;
       ws._retryCount = pane._wsRetryCount || 0;
 
@@ -4501,11 +4523,38 @@
   function setupBottomDock() {
     const dock = document.getElementById('bottom-dock');
     const toggleBtn = document.getElementById('btn-toggle-bottom-dock');
+    const maximizeBtn = document.getElementById('btn-maximize-bottom-dock');
+
+    if (maximizeBtn) {
+      maximizeBtn.addEventListener('click', () => {
+        if (dock.classList.contains('collapsed')) {
+          dock.classList.remove('collapsed');
+          toggleBtn.textContent = '▼';
+        }
+        dock.classList.toggle('maximized');
+        const isMax = dock.classList.contains('maximized');
+        maximizeBtn.textContent = isMax ? '❐' : '⛶';
+        maximizeBtn.title = isMax ? 'ჩვეულებრივი ზომა (Restore)' : 'გადიდება / Fullscreen (⛶)';
+        setTimeout(() => state.panes.forEach(p => p && p.resize()), 210);
+      });
+    }
 
     toggleBtn.addEventListener('click', () => {
+      if (dock.classList.contains('maximized')) {
+        dock.classList.remove('maximized');
+        if (maximizeBtn) {
+          maximizeBtn.textContent = '⛶';
+          maximizeBtn.title = 'გადიდება / Fullscreen (⛶)';
+        }
+      }
       dock.classList.toggle('collapsed');
       toggleBtn.textContent = dock.classList.contains('collapsed') ? '▲' : '▼';
       setTimeout(() => state.panes.forEach(p => p && p.resize()), 210);
+    });
+
+    document.querySelector('.dock-header')?.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button') || e.target.closest('.dock-tab-btn')) return;
+      maximizeBtn?.click();
     });
 
     // Tabs switching
