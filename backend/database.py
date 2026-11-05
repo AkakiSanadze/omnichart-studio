@@ -828,6 +828,8 @@ def get_drawings(symbol: str = None, db_path: str = None) -> list:
                 "interval": r["interval"],
                 "paneIndex": r["pane_index"],
                 "toolType": r["tool_type"],
+                "type": r["tool_type"],
+                "label": (json.loads(r["style_json"] or "{}")).get("label", ""),
                 "points": json.loads(r["points_json"] or "[]"),
                 "style": json.loads(r["style_json"] or "{}"),
                 "createdAt": r["created_at"]
@@ -846,9 +848,14 @@ def save_drawing(drawing: dict, db_path: str = None) -> dict:
         symbol = (drawing.get("symbol") or "BTCUSDT").upper()
         interval = drawing.get("interval") or "ALL"
         pane_index = int(drawing.get("paneIndex") or 0)
-        tool_type = drawing.get("toolType") or "trendline"
+        tool_type = drawing.get("toolType") or drawing.get("type") or "trendline"
         points_json = json.dumps(drawing.get("points") or [])
-        style_json = json.dumps(drawing.get("style") or {})
+        style = dict(drawing.get("style") or {})
+        if "label" in drawing and "label" not in style:
+            style["label"] = drawing["label"]
+        if "color" in drawing and "color" not in style:
+            style["color"] = drawing["color"]
+        style_json = json.dumps(style)
 
         conn.execute(
             """

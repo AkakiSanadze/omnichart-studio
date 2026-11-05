@@ -84,6 +84,11 @@
         <span class="icon">ƒx</span> Indicators
       </button>
 
+      <!-- Venice AI Studio Trigger -->
+      <button id="btn-open-ai-studio" class="btn btn-toolbar btn-ai-glow" title="Venice AI ანალიზი (Alt+A)">
+        <span class="icon">✨</span> AI ანალიზი
+      </button>
+
       <div class="toolbar-divider"></div>
 
       <!-- Sessions / Workspaces Manager -->
@@ -351,6 +356,7 @@
             <button class="dock-tab-btn" data-dock="calendar">📅 კალენდარი</button>
             <button class="dock-tab-btn" data-dock="trading-journal">📓 Journal</button>
             <button class="dock-tab-btn" data-dock="portfolio">💼 პორტფელი</button>
+            <button class="dock-tab-btn" data-dock="ai-studio">🤖 AI Studio</button>
           </div>
           <div class="dock-actions">
             <span class="dock-status" id="dock-status-msg">Ready</span>
@@ -855,6 +861,100 @@
                       </tr>
                     </tbody>
                   </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 8. Venice AI Studio Tab -->
+          <div class="dock-panel" id="panel-ai-studio">
+            <div class="ai-studio-layout">
+              <!-- Left Sidebar: AI Controls & Presets -->
+              <div class="ai-controls-sidebar">
+                <!-- API Key Section -->
+                <div class="ai-card">
+                  <div class="ai-card-header">
+                    <span>🔒 Venice.ai API Key</span>
+                    <span id="venice-key-status" class="subtext">შემოწმება...</span>
+                  </div>
+                  <div class="ai-input-group" style="display: flex; gap: 6px;">
+                    <input type="password" id="venice-api-key-input" class="form-input" placeholder="vapi_... (Venice Key)" autocomplete="off" style="flex: 1;">
+                    <button type="button" class="btn btn-toolbar btn-xs" id="btn-toggle-venice-key" title="გასაღების ჩვენება/დამალვა">👁</button>
+                    <button type="button" class="btn btn-primary btn-xs" id="btn-save-venice-key" title="შენახვა">💾</button>
+                    <button type="button" class="btn btn-danger-soft btn-xs" id="btn-clear-venice-key" title="წაშლა">🗑</button>
+                  </div>
+                  <div class="ai-settings-row" style="display: flex; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 0.75rem;">
+                    <label for="venice-storage-mode" style="color: var(--text-muted);">შენახვა:</label>
+                    <select id="venice-storage-mode" class="form-select form-select-xs" style="font-size: 0.75rem; padding: 2px 4px;">
+                      <option value="local" selected>ამ მოწყობილობაზე</option>
+                      <option value="session">მხოლოდ ამ სესიაში</option>
+                    </select>
+                  </div>
+                  <div style="font-size: 0.68rem; color: var(--text-muted); margin-top: 4px;">
+                    🛡️ გასაღები ინახება მხოლოდ ლოკალურად და არასოდეს სინქრონდება ღრუბელში.
+                  </div>
+                </div>
+
+                <!-- Model Selection & Flags -->
+                <div class="ai-card">
+                  <div class="ai-card-header">
+                    <span>🧠 მოდელი</span>
+                    <button type="button" class="btn btn-ghost btn-xs" id="btn-refresh-venice-models" title="მოდელების განახლება">🔄 განახლება</button>
+                  </div>
+                  <select id="venice-model-select" class="form-select form-select-sm" style="width: 100%; margin-bottom: 6px; font-size: 0.8rem;"></select>
+                  <div id="venice-model-badges" class="ai-badges-row" style="margin-bottom: 8px;"></div>
+                  
+                  <div class="ai-options-grid">
+                    <label class="checkbox-inline" title="ჩარტის სქრინშოტის გაგზავნა მოდელთან">
+                      <input type="checkbox" id="ai-include-vision" checked>
+                      <span>📷 ჩარტის Vision (სქრინშოტი)</span>
+                    </label>
+                    <label class="checkbox-inline" title="ღრმა აზროვნება">
+                      <input type="checkbox" id="ai-enable-reasoning" checked>
+                      <span>🧠 Reasoning</span>
+                    </label>
+                    <label class="checkbox-inline" title="ინტერნეტში ცოცხალი ძებნა (Venice Web)">
+                      <input type="checkbox" id="ai-enable-websearch">
+                      <span>🌐 Web Search</span>
+                    </label>
+                  </div>
+                </div>
+
+                <!-- Pro Prompt Templates & Custom Prompts -->
+                <div class="ai-card" style="flex: 1; overflow-y: auto;">
+                  <div class="ai-card-header">
+                    <span>⚡ პროფესიონალური პრომპტები</span>
+                    <button type="button" class="btn btn-toolbar btn-xs" id="btn-add-custom-prompt" title="ახალი პრომპტის შენახვა">+ საკუთარი</button>
+                  </div>
+                  <div id="ai-builtin-prompts-list" class="ai-chips-container"></div>
+                  <div style="font-size: 0.75rem; font-weight: 600; color: var(--text-muted); margin: 8px 0 4px 0;">⭐ ჩემი შაბლონები:</div>
+                  <div id="ai-custom-prompts-list" class="ai-chips-container"></div>
+                </div>
+              </div>
+
+              <!-- Right Area: Input, Controls, Output & Actions -->
+              <div class="ai-workspace-main">
+                <!-- Prompt Input Bar -->
+                <div class="ai-input-bar">
+                  <textarea id="ai-prompt-input" class="form-textarea ai-prompt-textarea" rows="3" placeholder="დასვით შეკითხვა ან აირჩიეთ პრომპტ-შაბლონი მარცხნიდან..."></textarea>
+                  <div class="ai-action-buttons">
+                    <button type="button" class="btn btn-primary" id="btn-run-ai-analysis">🚀 ანალიზის გაშვება</button>
+                    <button type="button" class="btn btn-danger-soft" id="btn-stop-ai-analysis" style="display: none;">⏹ გაჩერება</button>
+                    <button type="button" class="btn btn-toolbar btn-sm" id="btn-clear-ai-output" title="პასუხის გასუფთავება">🧹 გასუფთავება</button>
+                  </div>
+                </div>
+
+                <!-- 1-Click Action Buttons Bar (Appears when AI identifies S/R levels, trade setups or scripts) -->
+                <div id="ai-actions-bar" class="ai-actions-bar" style="display: none;"></div>
+
+                <!-- Response Stream View -->
+                <div id="ai-response-container" class="ai-response-container">
+                  <div class="ai-empty-state">
+                    <div style="font-size: 2.2rem; margin-bottom: 8px;">✨</div>
+                    <h4>OmniChart AI Studio (Powered by Venice.ai)</h4>
+                    <p>აირჩიეთ პრომპტ-შაბლონი მარცხნიდან (ან ჩაწერეთ კითხვა) და დააჭირეთ „🚀 ანალიზის გაშვება“-ს.<br>
+                    AI ავტომატურად გაანალიზებს აქტიური ჩარტის OHLCV სანთლებს, ინდიკატორებს, Orderbook კედლებსა და ვიზუალურ სურათს.</p>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1876,5 +1976,6 @@
   <script src="chart_engine.js?v=17"></script>
   <script src="app.js?v=17"></script>
   <script src="pro_features.js?v=17"></script>
+  <script src="venice_ai.js?v=18"></script>
 </body>
 </html>

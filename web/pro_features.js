@@ -811,6 +811,8 @@
         { title: 'Redo Drawing (Ctrl+Y)', category: 'Action', icon: '↷', action: () => this.app.state?.panes[this.app.state.activeSlotIndex]?.redo() },
 
         // Actions & Docks
+        { title: '🤖 Open Venice AI Studio', category: 'Dock', icon: '🤖', action: () => this.openDockTab('ai-studio') },
+        { title: '✨ Run Venice AI Analysis (Alt+A)', category: 'Action', icon: '✨', action: () => { this.openDockTab('ai-studio'); window.OmniVeniceAI?.runAnalysis?.(); } },
         { title: '📊 Open Market Screener', category: 'Dock', icon: '📊', action: () => this.openDockTab('market-screener') },
         { title: '📓 Open Trading Journal', category: 'Dock', icon: '📓', action: () => this.openDockTab('trading-journal') },
         { title: '💼 Open Portfolio Dashboard', category: 'Dock', icon: '💼', action: () => this.openDockTab('portfolio') },
@@ -948,6 +950,9 @@
         } else if (window.OmniStudioApp && typeof window.OmniStudioApp.renderPortfolio === 'function') {
           window.OmniStudioApp.renderPortfolio();
         }
+      }
+      if (dockName === 'ai-studio' && window.OmniVeniceAI?.onTabOpened) {
+        window.OmniVeniceAI.onTabOpened();
       }
     },
 

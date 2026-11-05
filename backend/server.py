@@ -10,6 +10,8 @@ import mimetypes
 import os
 import re
 import sys
+import threading
+import time
 from http import HTTPStatus
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 from socketserver import ThreadingMixIn
@@ -45,6 +47,12 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 
 PORT = 8788
 WEB_DIR = os.path.join(BASE_DIR, "web")
+
+# --- Live Hermes Agent Command Bridge State ---
+_AGENT_LOCK = threading.Lock()
+_AGENT_CMD_QUEUE = []
+_AGENT_LIVE_STATE = {}
+_AGENT_CMD_COUNTER = 0
 
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
@@ -238,6 +246,28 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 res = get_futures_metrics(symbol=symbol, metric=metric, interval=interval, limit=limit)
                 return self._send_json(res)
 
+            elif path == "/api/agent/poll":
+                with _AGENT_LOCK:
+                    cmds = list(_AGENT_CMD_QUEUE)
+                    _AGENT_CMD_QUEUE.clear()
+                return self._send_json({"ok": True, "commands": cmds})
+
+            elif path == "/api/agent/state":
+                with _AGENT_LOCK:
+                    live = dict(_AGENT_LIVE_STATE)
+                ws = get_workspaces()
+                active_ws = next((w for w in ws if w.get("isActive")), ws[0] if ws else None)
+                open_trades = get_paper_trades(status="OPEN")
+                alerts = get_alerts()
+                return self._send_json({
+                    "ok": True,
+                    "serverPort": PORT,
+                    "activeWorkspace": active_ws,
+                    "openTrades": open_trades,
+                    "alerts": alerts,
+                    "liveBrowser": live if live else None
+                })
+
             # Static Files (index.html, styles.css, js files)
             return super().do_GET()
 
@@ -348,6 +378,31 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             elif path == "/api/restore":
                 res = import_full_backup(body)
                 return self._send_json(res)
+
+            elif path == "/api/agent/command":
+                global _AGENT_CMD_COUNTER
+                action = body.get("action")
+                if not action:
+                    return self._send_json({"error": "Missing action field"}, status=HTTPStatus.BAD_REQUEST)
+                with _AGENT_LOCK:
+                    _AGENT_CMD_COUNTER += 1
+                    cmd_id = f"cmd_{_AGENT_CMD_COUNTER}_{int(time.time()*1000)}"
+                    cmd_item = {
+                        "id": cmd_id,
+                        "action": action,
+                        "params": body.get("params", {}),
+                        "timestamp": int(time.time() * 1000)
+                    }
+                    _AGENT_CMD_QUEUE.append(cmd_item)
+                    if len(_AGENT_CMD_QUEUE) > 100:
+                        _AGENT_CMD_QUEUE.pop(0)
+                return self._send_json({"ok": True, "commandId": cmd_id, "queued": len(_AGENT_CMD_QUEUE)})
+
+            elif path == "/api/agent/state":
+                with _AGENT_LOCK:
+                    _AGENT_LIVE_STATE.clear()
+                    _AGENT_LIVE_STATE.update(body)
+                return self._send_json({"ok": True})
 
             return self._send_json({"error": f"Endpoint not found: {path}"}, status=HTTPStatus.NOT_FOUND)
 

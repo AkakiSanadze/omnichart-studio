@@ -2361,6 +2361,7 @@
     setupTypeOnChart();
     setupMobileSwipeToDismiss();
     setupCloudSync();
+    setupHermesAgentBridge();
     ensureBinanceTickersLoaded();
 
     // Load initial data from local SQLite backend or localStorage in Static mode
@@ -3025,7 +3026,7 @@
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
         if (!key) continue;
-        if (key === 'ocs.sync_token') continue;
+        if (key === 'ocs.sync_token' || key.includes('venice') || key.includes('api_key')) continue;
         if (key.startsWith('ocs.') || key === 'omnichart_theme') {
           payload[key] = localStorage.getItem(key);
         }
@@ -3179,7 +3180,7 @@
 
       if (data.payload && typeof data.payload === 'object') {
         for (const [key, val] of Object.entries(data.payload)) {
-          if (key === 'ocs.sync_token') continue;
+          if (key === 'ocs.sync_token' || key.includes('venice') || key.includes('api_key')) continue;
           const strVal = typeof val === 'string' ? val : JSON.stringify(val);
           localStorage.setItem(key, strVal);
         }
@@ -3387,6 +3388,175 @@
         console.warn('Auto-sync silent push error:', e);
       }
     }, 5 * 60 * 1000);
+  }
+
+  // --- Live Hermes Agent Bridge (Terminal CLI to Live Browser) ---
+  function setupHermesAgentBridge() {
+    if (STATIC_MODE) return; // Only active when backend server is running
+
+    let isPolling = false;
+
+    async function pushAgentState() {
+      try {
+        const activePane = state.panes[state.activeSlotIndex];
+        const lastCandle = activePane?.candles?.[activePane.candles.length - 1];
+        const liveSnapshot = {
+          symbol: activePane?.options?.symbol || 'BTCUSDT',
+          interval: activePane?.options?.interval || '1h',
+          chartType: activePane?.options?.chartType || 'candles',
+          lastPrice: lastCandle ? lastCandle.close : null,
+          layout: state.layout,
+          activeSlotIndex: state.activeSlotIndex,
+          panesCount: state.panes.length,
+          openTradesCount: (state.openTrades || []).length,
+          alertsCount: (state.alerts || []).length,
+          timestamp: Date.now()
+        };
+
+        await apiFetch('/api/agent/state', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(liveSnapshot)
+        });
+      } catch (e) {
+        // silent fail
+      }
+    }
+
+    async function pollAgentCommands() {
+      if (isPolling) return;
+      isPolling = true;
+      try {
+        const resp = await apiFetch('/api/agent/poll');
+        if (resp.ok) {
+          const data = await resp.json();
+          const commands = data.commands || [];
+          for (const cmd of commands) {
+            await executeAgentCommand(cmd);
+          }
+          if (commands.length > 0) {
+            await pushAgentState();
+          }
+        }
+      } catch (err) {
+        // silent catch
+      } finally {
+        isPolling = false;
+      }
+    }
+
+    async function executeAgentCommand(cmd) {
+      if (!cmd || !cmd.action) return;
+      const action = String(cmd.action).toUpperCase().trim();
+      const p = cmd.params || {};
+
+      try {
+        if (action === 'SWITCH_SYMBOL') {
+          const sym = (p.symbol || 'BTCUSDT').toUpperCase().trim();
+          const tf = p.interval || p.tf;
+          const slot = p.pane !== undefined ? parseInt(p.pane) : state.activeSlotIndex;
+          const targetPane = state.panes[slot] || state.panes[state.activeSlotIndex];
+          if (targetPane) {
+            if (tf) targetPane.options.interval = tf;
+            targetPane.options.symbol = sym;
+            await loadPaneData(targetPane, true);
+            showToast(`🤖 Hermes: ჩარტი -> ${sym} (${targetPane.options.interval})`, 'info', 2500);
+          }
+        } else if (action === 'SET_LAYOUT') {
+          const l = p.layout || '1x1';
+          if (typeof setLayout === 'function') {
+            setLayout(l);
+            showToast(`🤖 Hermes: განლაგება -> ${l}`, 'info', 2000);
+          }
+        } else if (action === 'SET_CHART_TYPE') {
+          const ct = p.chartType || p.type || 'candles';
+          const targetPane = state.panes[state.activeSlotIndex];
+          if (targetPane) {
+            targetPane.options.chartType = ct;
+            const lbl = document.getElementById('lbl-chart-type');
+            if (lbl) lbl.textContent = ct.toUpperCase();
+            targetPane.render();
+            showToast(`🤖 Hermes: სტილი -> ${ct.toUpperCase()}`, 'info', 2000);
+          }
+        } else if (action === 'TOGGLE_INDICATOR') {
+          const targetType = (p.type || '').toUpperCase().trim();
+          const enable = p.enable !== undefined ? !!p.enable : true;
+          const targetPane = state.panes[state.activeSlotIndex];
+          if (targetPane && targetType) {
+            let ind = (targetPane.indicators || []).find(i => i.type.toUpperCase() === targetType);
+            if (ind) {
+              ind.enabled = enable;
+            } else if (enable) {
+              ind = { id: `ind_${Date.now()}`, type: targetType, overlay: p.overlay !== false, enabled: true, params: p.params || {} };
+              targetPane.indicators.push(ind);
+            }
+            targetPane.render();
+            showToast(`🤖 Hermes: ინდიკატორი ${targetType} -> ${enable ? 'ჩაირთო' : 'გამოირთო'}`, 'info', 2500);
+          }
+        } else if (action === 'ADD_DRAWING') {
+          const targetPane = state.panes[state.activeSlotIndex];
+          if (targetPane && p.drawing) {
+            const drw = p.drawing;
+            if (!drw.id) drw.id = `drw_agent_${Date.now()}`;
+            if (!drw.symbol) drw.symbol = targetPane.options.symbol;
+            targetPane.drawings.push(drw);
+            targetPane.render();
+            await apiFetch('/api/drawings', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(drw)
+            });
+            showToast(`🤖 Hermes: ნახაზი დაემატა (${drw.type})`, 'info', 2000);
+          }
+        } else if (action === 'CLEAR_DRAWINGS') {
+          const targetPane = state.panes[state.activeSlotIndex];
+          const sym = (p.symbol || targetPane?.options?.symbol || 'BTCUSDT').toUpperCase();
+          if (targetPane && targetPane.options.symbol === sym) {
+            targetPane.drawings = [];
+            targetPane.render();
+          }
+          await apiFetch(`/api/drawings?symbol=${encodeURIComponent(sym)}`, { method: 'DELETE' });
+          showToast(`🤖 Hermes: ნახაზები გასუფთავდა (${sym})`, 'info', 2000);
+        } else if (action === 'OPEN_DOCK_TAB') {
+          const tab = p.tab || p.dock || 'ai-studio';
+          if (window.OmniProFeatures?.openDockTab) {
+            window.OmniProFeatures.openDockTab(tab);
+          } else {
+            const dock = document.getElementById('bottom-dock');
+            if (dock) dock.classList.remove('collapsed');
+            document.querySelectorAll('.dock-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.dock === tab));
+            document.querySelectorAll('.dock-panel').forEach(panel => panel.classList.toggle('active', panel.id === `panel-${tab}`));
+          }
+          showToast(`🤖 Hermes: გაიხსნა ტაბი ${tab}`, 'info', 2000);
+        } else if (action === 'RUN_BACKTEST') {
+          if (window.OmniProFeatures?.openDockTab) {
+            window.OmniProFeatures.openDockTab('strategy-tester');
+          }
+          const btnRunBt = document.getElementById('btn-run-backtest');
+          if (btnRunBt) btnRunBt.click();
+        } else if (action === 'RUN_AI_ANALYSIS') {
+          if (window.OmniVeniceAI) {
+            window.OmniVeniceAI.openTab();
+            window.OmniVeniceAI.runAnalysis(p.prompt || null);
+          }
+        } else if (action === 'RELOAD_ALL') {
+          await loadWatchlist();
+          await loadTrades();
+          await loadAlerts();
+          await loadWorkspaces();
+          const targetPane = state.panes[state.activeSlotIndex];
+          if (targetPane) await loadPaneData(targetPane, true);
+        }
+      } catch (cmdErr) {
+        console.error('executeAgentCommand error:', cmdErr);
+      }
+    }
+
+    // Initial state push
+    setTimeout(pushAgentState, 2000);
+
+    // Polling interval (every 1500ms)
+    setInterval(pollAgentCommands, 1500);
   }
 
   // --- Web Push Alerts Engine (Phase E) ---
@@ -4350,6 +4520,9 @@
         }
         if (btn.dataset.dock === 'calendar') {
           loadAndRenderCalendar();
+        }
+        if (btn.dataset.dock === 'ai-studio') {
+          window.OmniVeniceAI?.onTabOpened?.();
         }
         if (dock.classList.contains('collapsed')) {
           dock.classList.remove('collapsed');

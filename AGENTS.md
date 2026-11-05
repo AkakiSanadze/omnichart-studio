@@ -1,0 +1,122 @@
+# 🤖 Hermes Agent & Autonomous Coding Agent Guide for OmniChart Studio
+
+**OmniChart Studio** is an ultra-private, 100% local, high-performance TradingView Pro analogue built with Vanilla JavaScript, HTML5 Canvas, and a Python 3.12 stdlib multi-threaded backend.
+
+As an agent (Hermes or any CLI/autonomous AI coding agent), you have **100% full-stack access and control** over the entire studio via:
+1. **The `./omnichart` CLI tool** (`backend/cli.py`) for direct database and terminal execution.
+2. **The Live Browser Command Bridge** (`/api/agent/command` & `/api/agent/state`), which allows you to command a user's open browser in real time.
+3. **Venice.ai Integration** for private AI reasoning, multimodal vision, web-search, and automated chart drawing.
+
+---
+
+## ⚡ Quick CLI Cheat-Sheet (`./omnichart`)
+
+The `./omnichart` runner requires **zero external packages** and works whether the backend server is running or offline (direct SQLite fallback).
+
+### 1. Workspace & Live State Inspection
+```bash
+# Human-readable state (Active Workspace, Panes, Live Browser, Open Trades, Alerts)
+./omnichart state
+
+# JSON output for machine parsing
+./omnichart state --json
+```
+
+### 2. Live Market Data & Technical Analysis
+```bash
+# Full technical confluence analysis (RSI, EMA 20/50/200, MACD, SuperTrend, Bloodbath & Tattoo Sentiment)
+./omnichart market analyze BTCUSDT --tf 1h
+./omnichart market analyze SOLUSDT --tf 15m --json
+
+# Read latest OHLCV candles
+./omnichart market klines BTCUSDT --tf 4h --limit 50
+
+# Inspect Orderbook depth (Whale walls, Spread, Imbalance)
+./omnichart market orderbook BTCUSDT --limit 25
+
+# List real-time watchlist tickers & 24h performance
+./omnichart market tickers
+```
+
+### 3. Live Browser Chart Manipulation
+When the user has OmniChart Studio open in their browser (`http://127.0.0.1:8788`), your CLI commands update the live UI within **1.5 seconds**:
+```bash
+# Switch active chart symbol and timeframe
+./omnichart chart switch SOLUSDT --tf 15m
+./omnichart chart switch ETHUSDT --tf 1D --pane 0
+
+# Change screen split layout (1x1 single, 1x2 vertical, 2x1 horizontal, 2x2 quad)
+./omnichart chart layout 2x2
+./omnichart chart layout 1x1
+
+# Change candle style (candles, heikin, renko, linebreak, line, area)
+./omnichart chart style heikin
+
+# Toggle indicators on active pane
+./omnichart chart indicator SENTIMENT_EXTREME --on
+./omnichart chart indicator RSI --off
+./omnichart chart indicator GAUSSIAN --on
+
+# Draw S/R levels or setups directly onto the chart canvas
+./omnichart chart draw horizontal --symbol BTCUSDT --price 94500 --label "Major Support" --color "#10b981"
+./omnichart chart draw horizontal --symbol BTCUSDT --price 98200 --label "Target TP1" --color "#ef4444"
+
+# Clear all drawings for a symbol
+./omnichart chart clear-drawings --symbol BTCUSDT
+
+# Open any bottom dock panel (script-studio, paper-trading, strategy-tester, market-screener, calendar, trading-journal, portfolio, ai-studio)
+./omnichart chart tab ai-studio
+./omnichart chart tab paper-trading
+```
+
+### 4. Paper Trading Terminal Automation
+```bash
+# View open positions or trade history
+./omnichart trade list --status OPEN
+./omnichart trade list --status CLOSED --json
+
+# Open a new paper trade (Market or Limit with SL and TP)
+./omnichart trade open --symbol BTCUSDT --side BUY --size 1000 --entry 80200 --sl 78500 --tp 84000
+./omnichart trade open --symbol SOLUSDT --side SELL --size 500 --order-type MARKET
+
+# Close an open trade by ID
+./omnichart trade close --id 1 --exit-price 82500 --reason "Take Profit Hit"
+
+# Update Stop Loss / Take Profit on active position
+./omnichart trade update --id 1 --sl 79500 --tp 86000
+
+# Add analytical trading journal notes
+./omnichart trade journal --id 1 --tag Breakout --notes "Entered on 1h Bullish SuperTrend flip"
+```
+
+### 5. Smart Price Alerts
+```bash
+# List all active alerts
+./omnichart alert list
+
+# Add new alert (PRICE_CROSS, CROSS_ABOVE, CROSS_BELOW, RSI_ABOVE, etc.)
+./omnichart alert add --symbol BTCUSDT --condition PRICE_CROSS --price 85000 --message "BTC 85k Breakout"
+
+# Delete alert by ID
+./omnichart alert delete --id 1
+```
+
+### 6. Venice.ai AI Studio Integration
+```bash
+# List available Venice models
+./omnichart ai models
+
+# Run AI technical analysis from terminal (with optional auto-drawing of S/R levels onto chart!)
+export VENICE_API_KEY="vapi_..."
+./omnichart ai analyze BTCUSDT --tf 1h --model gemini-3-8-flash --draw
+
+# Trigger AI analysis directly inside the open browser UI
+./omnichart ai analyze BTCUSDT --browser
+```
+
+---
+
+## 🔒 Security & Architecture Rules for Agents
+- **Local API Key Isolation**: Venice API keys reside **only** on the user's client machine (`__venice_local_api_key` in `localStorage` or `sessionStorage`). They are **never** included in cloud backups, GitHub Gist sync payloads, or committed repository files.
+- **Python stdlib only**: Any additions to `backend/` must use standard Python 3.12 libraries. No third-party pip dependencies required to start the app or run tests.
+- **Browser State Synchronization**: Whenever a command is issued via `./omnichart chart ...`, the bridge persists state to SQLite *and* queues a command for the browser poller (`/api/agent/poll`). If no browser is currently open, the change is safely saved to the database for the next page load.
