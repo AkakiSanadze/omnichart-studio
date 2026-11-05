@@ -301,7 +301,9 @@ def cmd_market(args: argparse.Namespace):
             for t in res:
                 chg = t.get("changePct") or 0.0
                 sign = "+" if chg >= 0 else ""
-                print(f"  {t['symbol']:<12} ${t.get('price', 0):<10} {sign}{chg:.2f}% ({t.get('source', '')})")
+                p = t.get("price")
+                p_str = f"${p:<10.4f}" if isinstance(p, (int, float)) else f"${str(p or 0.0):<10}"
+                print(f"  {t['symbol']:<12} {p_str} {sign}{chg:.2f}% ({t.get('source', '')})")
 
     elif action == "analyze":
         tf = args.tf or "1h"

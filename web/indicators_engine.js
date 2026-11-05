@@ -3115,6 +3115,13 @@ const IndicatorsEngine = (function () {
     calculateMtfRsi,
     mtfEma: calculateMtfEma,
     mtfRsi: calculateMtfRsi,
+    calculateRSI: rsi,
+    calculateMACD: macd,
+    calculateEMA: ema,
+    calculateSMA: sma,
+    calculateBollingerBands: bollingerBands,
+    calculateSuperTrend: supertrend,
+    calculateGaussianChannel: gaussianChannel,
     alignHtfSeries,
     getTfSeconds,
     // Math & Indicator Helpers

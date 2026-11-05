@@ -231,17 +231,19 @@
     { symbol: "AVAXUSDT", display_name: "Avalanche / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 8 },
     { symbol: "LINKUSDT", display_name: "Chainlink / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 9 },
     { symbol: "SUIUSDT", display_name: "Sui / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 10 },
-    { symbol: "SPY", display_name: "S&P 500 ETF", category: "STOCKS", source: "YAHOO", sort_order: 11 },
-    { symbol: "QQQ", display_name: "Nasdaq 100 ETF", category: "STOCKS", source: "YAHOO", sort_order: 12 },
-    { symbol: "NVDA", display_name: "NVIDIA Corp", category: "STOCKS", source: "YAHOO", sort_order: 13 },
-    { symbol: "AAPL", display_name: "Apple Inc", category: "STOCKS", source: "YAHOO", sort_order: 14 },
-    { symbol: "TSLA", display_name: "Tesla Inc", category: "STOCKS", source: "YAHOO", sort_order: 15 },
-    { symbol: "MSFT", display_name: "Microsoft Corp", category: "STOCKS", source: "YAHOO", sort_order: 16 },
-    { symbol: "EURUSD=X", display_name: "EUR / USD", category: "FOREX", source: "YAHOO", sort_order: 17 },
-    { symbol: "GBPUSD=X", display_name: "GBP / USD", category: "FOREX", source: "YAHOO", sort_order: 18 },
-    { symbol: "USDJPY=X", display_name: "USD / JPY", category: "FOREX", source: "YAHOO", sort_order: 19 },
-    { symbol: "GC=F", display_name: "Gold Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 20 },
-    { symbol: "CL=F", display_name: "Crude Oil WTI", category: "COMMODITIES", source: "YAHOO", sort_order: 21 }
+    { symbol: "VVVUSDT", display_name: "Venice Token / USDT", category: "CRYPTO", source: "BYBIT", sort_order: 11 },
+    { symbol: "DIEMUSDT", display_name: "Diem / USD", category: "CRYPTO", source: "COINGECKO", sort_order: 12 },
+    { symbol: "SPY", display_name: "S&P 500 ETF", category: "STOCKS", source: "YAHOO", sort_order: 13 },
+    { symbol: "QQQ", display_name: "Nasdaq 100 ETF", category: "STOCKS", source: "YAHOO", sort_order: 14 },
+    { symbol: "NVDA", display_name: "NVIDIA Corp", category: "STOCKS", source: "YAHOO", sort_order: 15 },
+    { symbol: "AAPL", display_name: "Apple Inc", category: "STOCKS", source: "YAHOO", sort_order: 16 },
+    { symbol: "TSLA", display_name: "Tesla Inc", category: "STOCKS", source: "YAHOO", sort_order: 17 },
+    { symbol: "MSFT", display_name: "Microsoft Corp", category: "STOCKS", source: "YAHOO", sort_order: 18 },
+    { symbol: "EURUSD=X", display_name: "EUR / USD", category: "FOREX", source: "YAHOO", sort_order: 19 },
+    { symbol: "GBPUSD=X", display_name: "GBP / USD", category: "FOREX", source: "YAHOO", sort_order: 20 },
+    { symbol: "USDJPY=X", display_name: "USD / JPY", category: "FOREX", source: "YAHOO", sort_order: 21 },
+    { symbol: "GC=F", display_name: "Gold Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 22 },
+    { symbol: "CL=F", display_name: "Crude Oil WTI", category: "COMMODITIES", source: "YAHOO", sort_order: 23 }
   ];
 
   const DEFAULT_STATIC_SCRIPTS = [
@@ -700,7 +702,7 @@
   function isCryptoSymbol(sym) {
     if (!sym) return false;
     const s = sym.toUpperCase().trim();
-    return s.endsWith('USDT') || s.endsWith('USDC') || s.endsWith('BUSD') || s.endsWith('BTC') || s.endsWith('FDUSD');
+    return s.endsWith('USDT') || s.endsWith('USDC') || s.endsWith('BUSD') || s.endsWith('BTC') || s.endsWith('FDUSD') || ['VVV', 'DIEM', 'VENICE', 'DIEMUSD'].includes(s);
   }
 
   const BINANCE_INTERVAL_MAP = {
@@ -1172,9 +1174,12 @@
 
       if (path === '/api/tickers' && method === 'GET') {
         const wl = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
-        const cryptoItems = wl.filter(item => isCryptoSymbol(item.symbol) || item.source === 'BINANCE');
-        const nonCryptoItems = wl.filter(item => !isCryptoSymbol(item.symbol) && item.source !== 'BINANCE');
+        const nonBinanceCryptoSet = new Set(['VVVUSDT', 'VVV', 'VENICE', 'DIEMUSDT', 'DIEM', 'DIEMUSD']);
+        const cryptoItems = wl.filter(item => (isCryptoSymbol(item.symbol) || item.source === 'BINANCE') && !nonBinanceCryptoSet.has(item.symbol));
+        const specialCryptoItems = wl.filter(item => nonBinanceCryptoSet.has(item.symbol));
+        const nonCryptoItems = wl.filter(item => !isCryptoSymbol(item.symbol) && item.source !== 'BINANCE' && !nonBinanceCryptoSet.has(item.symbol));
         const binanceMap = {};
+        const specialMap = {};
         const yahooMap = {};
 
         if (cryptoItems.length > 0) {
@@ -1205,6 +1210,49 @@
           }
         }
 
+        if (specialCryptoItems.length > 0) {
+          for (const item of specialCryptoItems) {
+            if (['VVVUSDT', 'VVV', 'VENICE'].includes(item.symbol)) {
+              try {
+                const bResp = await _nativeFetch('https://api.bybit.com/v5/market/tickers?category=spot&symbol=VVVUSDT');
+                if (bResp.ok) {
+                  const bData = await bResp.json();
+                  const t = (bData.result && bData.result.list && bData.result.list[0]);
+                  if (t) {
+                    specialMap[item.symbol] = {
+                      price: parseFloat(t.lastPrice || 0),
+                      changePct: parseFloat(t.price24hPcnt || 0) * 100,
+                      high24h: parseFloat(t.highPrice24h || 0),
+                      low24h: parseFloat(t.lowPrice24h || 0),
+                      volume24h: parseFloat(t.turnover24h || 0)
+                    };
+                  }
+                }
+              } catch (_) {}
+            } else if (['DIEMUSDT', 'DIEM', 'DIEMUSD'].includes(item.symbol)) {
+              try {
+                const dResp = await _nativeFetch('https://api.dexscreener.com/latest/dex/tokens/0xf4d97f2da56e8c3098f3a8d538db630a2606a024');
+                if (dResp.ok) {
+                  const dData = await dResp.json();
+                  const pairs = dData.pairs || [];
+                  if (pairs.length > 0) {
+                    const best = pairs.reduce((prev, cur) => (parseFloat(cur.liquidity && cur.liquidity.usd || 0) > parseFloat(prev.liquidity && prev.liquidity.usd || 0) ? cur : prev), pairs[0]);
+                    const p = parseFloat(best.priceUsd || 0);
+                    const chg = parseFloat(best.priceChange && best.priceChange.h24 || 0);
+                    specialMap[item.symbol] = {
+                      price: p,
+                      changePct: chg,
+                      high24h: p * (1 + Math.abs(chg) / 200),
+                      low24h: p * (1 - Math.abs(chg) / 200),
+                      volume24h: parseFloat(best.volume && best.volume.h24 || 0)
+                    };
+                  }
+                }
+              } catch (_) {}
+            }
+          }
+        }
+
         if (nonCryptoItems.length > 0) {
           try {
             const symbolsStr = nonCryptoItems.map(i => i.symbol).join(',');
@@ -1231,6 +1279,9 @@
           const sym = item.symbol;
           if (binanceMap[sym]) {
             return { ...item, ...binanceMap[sym] };
+          }
+          if (specialMap[sym]) {
+            return { ...item, ...specialMap[sym] };
           }
           if (yahooMap[sym]) {
             return { ...item, ...yahooMap[sym] };
@@ -3871,11 +3922,11 @@
 
         const liveBadge = document.getElementById('static-mode-badge');
         if (liveBadge) {
-          const isLiveCrypto = isCryptoSymbol(symbol) && source === 'BINANCE';
+          const isLiveCrypto = isCryptoSymbol(symbol) && ['BINANCE', 'BYBIT', 'GECKOTERMINAL', 'COINGECKO'].includes(source);
           if (isLiveCrypto) {
             liveBadge.className = 'static-mode-badge cloud-mode';
             liveBadge.innerHTML = '<span class="status-dot"></span> Live';
-            liveBadge.title = 'პირდაპირი ეთერი (Live): WebSocket ნაკადი აქტიურია';
+            liveBadge.title = `${source} პირდაპირი ნაკადი აქტიურია`;
           } else if (source === 'YAHOO_FALLBACK') {
             liveBadge.className = 'static-mode-badge cloud-mode';
             liveBadge.innerHTML = '<span class="status-dot" style="background: #f59e0b;"></span> Fallback';
@@ -6032,6 +6083,35 @@
           .slice(0, 30);
         matches = matches.concat(bMatches);
       }
+    }
+
+    // Curated suggestions for Venice Token & Diem
+    const SPECIAL_SEARCH_TOKENS = [
+      {
+        symbol: 'VVVUSDT',
+        displayName: 'Venice Token / USDT (Bybit / Base DEX)',
+        source: 'BYBIT',
+        category: 'CRYPTO',
+        aliases: ['VVV', 'VENICE', 'VENICE-TOKEN']
+      },
+      {
+        symbol: 'DIEMUSDT',
+        displayName: 'Diem / USD (Base DEX / CoinGecko)',
+        source: 'COINGECKO',
+        category: 'CRYPTO',
+        aliases: ['DIEM', 'DIEMUSD', 'DIEM-TOKEN']
+      }
+    ];
+
+    if (q && (catFilter === 'ALL' || catFilter === 'CRYPTO')) {
+      SPECIAL_SEARCH_TOKENS.forEach(st => {
+        const match = st.symbol.toLowerCase().includes(q) ||
+                      st.displayName.toLowerCase().includes(q) ||
+                      st.aliases.some(a => a.toLowerCase().includes(q));
+        if (match && !matches.some(m => m.symbol.toUpperCase() === st.symbol)) {
+          matches.unshift(st);
+        }
+      });
     }
 
     // 3. Fallback direct match if user typed a specific symbol not yet in results

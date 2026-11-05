@@ -402,52 +402,96 @@
       // Indicators Evaluation
       const indicatorsSummary = [];
       const inds = activePane.indicators || [];
+      const closes = candles.map(c => c.close);
+
       inds.forEach(ind => {
         if (!ind.enabled) return;
         const type = ind.type;
 
-        if (type === 'RSI' && typeof IndicatorsEngine !== 'undefined') {
-          const rsiArr = IndicatorsEngine.calculateRSI(candles.map(c => c.close), ind.params?.length || 14);
-          const lastRsi = rsiArr[rsiArr.length - 1];
-          if (lastRsi !== null && lastRsi !== undefined) {
-            indicatorsSummary.push(`RSI(14): ${lastRsi.toFixed(1)} ${lastRsi >= 70 ? '⚠️ Overbought' : lastRsi <= 30 ? '🟢 Oversold' : ''}`);
+        try {
+          if (type === 'RSI' && typeof IndicatorsEngine !== 'undefined') {
+            const rsiFn = IndicatorsEngine.rsi || IndicatorsEngine.calculateRSI;
+            if (rsiFn) {
+              const rsiArr = rsiFn.call(IndicatorsEngine, closes, ind.params?.length || 14);
+              const lastRsi = rsiArr[rsiArr.length - 1];
+              if (lastRsi !== null && lastRsi !== undefined) {
+                indicatorsSummary.push(`RSI(14): ${lastRsi.toFixed(1)} ${lastRsi >= 70 ? '⚠️ Overbought' : lastRsi <= 30 ? '🟢 Oversold' : ''}`);
+              }
+            }
+          } else if (type === 'MACD' && typeof IndicatorsEngine !== 'undefined') {
+            const macdFn = IndicatorsEngine.macd || IndicatorsEngine.calculateMACD;
+            if (macdFn) {
+              const m = macdFn.call(IndicatorsEngine, closes, ind.params?.fast || 12, ind.params?.slow || 26, ind.params?.signal || 9);
+              const lastM = m.macd[m.macd.length - 1];
+              const lastS = m.signal[m.signal.length - 1];
+              const lastH = m.histogram[m.histogram.length - 1];
+              if (lastM !== undefined && lastS !== undefined) {
+                indicatorsSummary.push(`MACD: line=${lastM.toFixed(2)}, signal=${lastS.toFixed(2)}, hist=${lastH?.toFixed(2)} (${lastH >= 0 ? '🟢 Bullish' : '🔴 Bearish'})`);
+              }
+            }
+          } else if (type === 'EMA' && typeof IndicatorsEngine !== 'undefined') {
+            const emaFn = IndicatorsEngine.ema || IndicatorsEngine.calculateEMA;
+            if (emaFn) {
+              const len = ind.params?.length || 20;
+              const emaArr = emaFn.call(IndicatorsEngine, closes, len);
+              const lastEma = emaArr[emaArr.length - 1];
+              if (lastEma) indicatorsSummary.push(`EMA(${len}): $${lastEma.toFixed(2)} (${curPrice >= lastEma ? 'Above' : 'Below'})`);
+            }
+          } else if (type === 'SMA' && typeof IndicatorsEngine !== 'undefined') {
+            const smaFn = IndicatorsEngine.sma || IndicatorsEngine.calculateSMA;
+            if (smaFn) {
+              const len = ind.params?.length || 20;
+              const smaArr = smaFn.call(IndicatorsEngine, closes, len);
+              const lastSma = smaArr[smaArr.length - 1];
+              if (lastSma) indicatorsSummary.push(`SMA(${len}): $${lastSma.toFixed(2)} (${curPrice >= lastSma ? 'Above' : 'Below'})`);
+            }
+          } else if (type === 'SUPERTREND' && typeof IndicatorsEngine !== 'undefined') {
+            const stFn = IndicatorsEngine.supertrend || IndicatorsEngine.calculateSuperTrend;
+            if (stFn) {
+              const st = stFn.call(IndicatorsEngine, candles, ind.params?.atrPeriod || 10, ind.params?.factor || 3.0);
+              const lastSt = st.trend[st.trend.length - 1];
+              const lastDir = st.direction[st.direction.length - 1];
+              if (lastSt) indicatorsSummary.push(`SuperTrend: $${lastSt.toFixed(2)} (${lastDir === 1 ? '🟢 Bull' : '🔴 Bear'})`);
+            }
+          } else if (type === 'SENTIMENT_EXTREME' && typeof IndicatorsEngine !== 'undefined') {
+            const sentFn = IndicatorsEngine.calculateSentimentExtreme;
+            if (sentFn) {
+              const sent = sentFn.call(IndicatorsEngine, candles);
+              const lastScore = sent.oscillator[sent.oscillator.length - 1];
+              if (lastScore !== undefined) {
+                indicatorsSummary.push(`Bloodbath & Tattoo Sentiment Index: ${lastScore.toFixed(1)}/100 (${lastScore <= 15 ? '🩸 EXTREME PANIC / BLOODBATH BUY' : lastScore >= 85 ? '💀 EUPHORIA / TATTOO SELL' : 'Neutral Zone'})`);
+              }
+            }
+          } else if (type === 'BB' && typeof IndicatorsEngine !== 'undefined') {
+            const bbFn = IndicatorsEngine.bollingerBands || IndicatorsEngine.calculateBollingerBands;
+            if (bbFn) {
+              const bb = bbFn.call(IndicatorsEngine, closes, ind.params?.length || 20, ind.params?.mult || 2.0);
+              const u = bb.upper[bb.upper.length - 1];
+              const m = bb.middle[bb.middle.length - 1];
+              const l = bb.lower[bb.lower.length - 1];
+              if (u && l) indicatorsSummary.push(`Bollinger Bands(20,2): Upper=$${u.toFixed(2)}, Mid=$${m.toFixed(2)}, Lower=$${l.toFixed(2)}`);
+            }
+          } else if (type === 'GAUSSIAN' && typeof IndicatorsEngine !== 'undefined') {
+            const gcFn = IndicatorsEngine.gaussianChannel || IndicatorsEngine.calculateGaussianChannel;
+            if (gcFn) {
+              const g = gcFn.call(IndicatorsEngine, candles, ind.params?.period || 144, ind.params?.poles || 4, ind.params?.mult || 1.414);
+              const top = g.upper[g.upper.length - 1];
+              const mid = g.middle ? g.middle[g.middle.length - 1] : (g.filtered ? g.filtered[g.filtered.length - 1] : null);
+              const bot = g.lower[g.lower.length - 1];
+              const dir = g.direction ? g.direction[g.direction.length - 1] : 1;
+              if (top && bot) indicatorsSummary.push(`Gaussian Channel(144, 4): Top=$${top.toFixed(2)}, Mid=$${mid ? mid.toFixed(2) : '-'}, Bot=$${bot.toFixed(2)} (${dir === 1 ? '🟢 Bullish' : '🔴 Bearish'})`);
+            }
+          } else if (type === 'STOCH_RSI' && typeof IndicatorsEngine !== 'undefined') {
+            const srsiFn = IndicatorsEngine.stochRsi;
+            if (srsiFn) {
+              const srsi = srsiFn.call(IndicatorsEngine, closes, ind.params?.rsiPeriod || 14, ind.params?.stochPeriod || 14, ind.params?.kSmooth || 3, ind.params?.dSmooth || 3);
+              const lastK = srsi.k[srsi.k.length - 1];
+              const lastD = srsi.d[srsi.d.length - 1];
+              if (lastK !== undefined) indicatorsSummary.push(`Stoch RSI: K=${lastK.toFixed(1)}, D=${lastD?.toFixed(1)}`);
+            }
           }
-        } else if (type === 'MACD' && typeof IndicatorsEngine !== 'undefined') {
-          const m = IndicatorsEngine.calculateMACD(candles.map(c => c.close), 12, 26, 9);
-          const lastM = m.macd[m.macd.length - 1];
-          const lastS = m.signal[m.signal.length - 1];
-          const lastH = m.histogram[m.histogram.length - 1];
-          if (lastM !== undefined && lastS !== undefined) {
-            indicatorsSummary.push(`MACD: line=${lastM.toFixed(2)}, signal=${lastS.toFixed(2)}, hist=${lastH?.toFixed(2)} (${lastH >= 0 ? '🟢 Bullish' : '🔴 Bearish'})`);
-          }
-        } else if (type === 'EMA' && typeof IndicatorsEngine !== 'undefined') {
-          const len = ind.params?.length || 20;
-          const emaArr = IndicatorsEngine.calculateEMA(candles.map(c => c.close), len);
-          const lastEma = emaArr[emaArr.length - 1];
-          if (lastEma) indicatorsSummary.push(`EMA(${len}): $${lastEma.toFixed(2)} (${curPrice >= lastEma ? 'Above' : 'Below'})`);
-        } else if (type === 'SUPERTREND' && typeof IndicatorsEngine !== 'undefined') {
-          const st = IndicatorsEngine.calculateSuperTrend(candles, ind.params?.atrPeriod || 10, ind.params?.factor || 3.0);
-          const lastSt = st.trend[st.trend.length - 1];
-          const lastDir = st.direction[st.direction.length - 1];
-          if (lastSt) indicatorsSummary.push(`SuperTrend: $${lastSt.toFixed(2)} (${lastDir === 1 ? '🟢 Bull' : '🔴 Bear'})`);
-        } else if (type === 'SENTIMENT_EXTREME' && typeof IndicatorsEngine !== 'undefined') {
-          const sent = IndicatorsEngine.calculateSentimentExtreme(candles);
-          const lastScore = sent.oscillator[sent.oscillator.length - 1];
-          if (lastScore !== undefined) {
-            indicatorsSummary.push(`Bloodbath & Tattoo Sentiment Index: ${lastScore.toFixed(1)}/100 (${lastScore <= 15 ? '🩸 EXTREME PANIC / BLOODBATH BUY' : lastScore >= 85 ? '💀 EUPHORIA / TATTOO SELL' : 'Neutral Zone'})`);
-          }
-        } else if (type === 'BB' && typeof IndicatorsEngine !== 'undefined') {
-          const bb = IndicatorsEngine.calculateBollingerBands(candles.map(c => c.close), ind.params?.length || 20, ind.params?.mult || 2.0);
-          const u = bb.upper[bb.upper.length - 1];
-          const m = bb.middle[bb.middle.length - 1];
-          const l = bb.lower[bb.lower.length - 1];
-          if (u && l) indicatorsSummary.push(`Bollinger Bands(20,2): Upper=$${u.toFixed(2)}, Mid=$${m.toFixed(2)}, Lower=$${l.toFixed(2)}`);
-        } else if (type === 'GAUSSIAN' && typeof IndicatorsEngine !== 'undefined') {
-          const g = IndicatorsEngine.calculateGaussianChannel(candles.map(c => c.close), ind.params?.period || 144, ind.params?.poles || 4, ind.params?.mult || 1.414);
-          const top = g.upper[g.upper.length - 1];
-          const mid = g.filtered[g.filtered.length - 1];
-          const bot = g.lower[g.lower.length - 1];
-          if (top && bot) indicatorsSummary.push(`Gaussian Channel: Top=$${top.toFixed(2)}, Mid=$${mid.toFixed(2)}, Bottom=$${bot.toFixed(2)}`);
+        } catch (indErr) {
+          console.warn(`Indicator evaluation warning (${type}):`, indErr);
         }
       });
 

@@ -123,6 +123,46 @@ class TestVeniceAndHermesCLI(unittest.TestCase):
         self.assertIn("key.includes('venice')", content)
         self.assertIn("key.includes('api_key')", content)
 
+    def test_07_venice_token_and_diem_support(self):
+        from backend.market_data import get_klines, get_watchlist_tickers, is_crypto_symbol
+        from backend.database import get_watchlist
+
+        # 1. Watchlist inclusion
+        wl = get_watchlist()
+        symbols = [item["symbol"] for item in wl]
+        self.assertIn("VVVUSDT", symbols)
+        self.assertIn("DIEMUSDT", symbols)
+
+        # 2. Crypto detection
+        self.assertTrue(is_crypto_symbol("VVV"))
+        self.assertTrue(is_crypto_symbol("VVVUSDT"))
+        self.assertTrue(is_crypto_symbol("DIEM"))
+        self.assertTrue(is_crypto_symbol("DIEMUSDT"))
+
+        # 3. Klines fetching
+        k_vvv = get_klines("VVVUSDT", "1h", 10)
+        self.assertIn(k_vvv["source"], ("BYBIT", "GECKOTERMINAL", "COINGECKO"))
+        self.assertGreater(len(k_vvv.get("candles", [])), 0)
+
+        k_diem = get_klines("DIEMUSDT", "1h", 10)
+        self.assertIn(k_diem["source"], ("GECKOTERMINAL", "COINGECKO"))
+        self.assertGreater(len(k_diem.get("candles", [])), 0)
+
+        # 4. CLI market analyze for VVV and DIEM
+        cmd_vvv = [sys.executable, os.path.join(BASE_DIR, "backend", "cli.py"), "market", "analyze", "VVVUSDT", "--tf", "1h", "--json"]
+        res_vvv = subprocess.run(cmd_vvv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(res_vvv.returncode, 0)
+        data_vvv = json.loads(res_vvv.stdout)
+        self.assertEqual(data_vvv["symbol"], "VVVUSDT")
+        self.assertIn("price", data_vvv)
+
+        cmd_diem = [sys.executable, os.path.join(BASE_DIR, "backend", "cli.py"), "market", "analyze", "DIEMUSDT", "--tf", "1h", "--json"]
+        res_diem = subprocess.run(cmd_diem, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(res_diem.returncode, 0)
+        data_diem = json.loads(res_diem.stdout)
+        self.assertEqual(data_diem["symbol"], "DIEMUSDT")
+        self.assertIn("price", data_diem)
+
 
 if __name__ == "__main__":
     unittest.main()

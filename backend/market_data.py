@@ -65,9 +65,44 @@ def _cache_set(key: str, data):
     return data
 
 
+KNOWN_DEX_TOKENS = {
+    "DIEMUSDT": {
+        "coingecko_id": "diem",
+        "symbol": "DIEMUSDT",
+        "display_name": "Diem / USD",
+        "network": "base",
+        "pool_address": "0xf69cd40bc4c661d0dbabb3d74b4f2a228ad63270",
+        "token_address": "0xf4d97f2da56e8c3098f3a8d538db630a2606a024",
+        "source": "GECKOTERMINAL"
+    },
+    "VVVUSDT": {
+        "coingecko_id": "venice-token",
+        "symbol": "VVVUSDT",
+        "display_name": "Venice Token / USDT",
+        "network": "base",
+        "pool_address": "0xdebaebe5b2729f7d62072b2ea40472d78d2c1626",
+        "token_address": "0xacfe6019ed1a7dc6f7b508c02d1b04ec88cc21bf",
+        "source": "BYBIT"
+    }
+}
+
+SYMBOL_ALIASES = {
+    "VVV": "VVVUSDT",
+    "VENICE": "VVVUSDT",
+    "DIEM": "DIEMUSDT",
+    "DIEMUSD": "DIEMUSDT",
+}
+
+NON_BINANCE_CRYPTOS = {"VVVUSDT", "VVV", "VENICE", "DIEMUSDT", "DIEM", "DIEMUSD"}
+
+
 def is_crypto_symbol(symbol: str) -> bool:
     sym = symbol.upper().strip()
     if sym.endswith(("USDT", "USDC", "BUSD", "BTC", "FDUSD")):
+        return True
+    if sym in ("BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX", "LINK", "SUI", "VVV", "DIEM", "VENICE"):
+        return True
+    if sym in SYMBOL_ALIASES or sym in KNOWN_DEX_TOKENS:
         return True
     return False
 
@@ -559,6 +594,78 @@ def fetch_yahoo_klines(symbol: str, interval: str = "1h", limit: int = 500) -> l
     return candles[-int(limit):]
 
 
+def fetch_geckoterminal_klines(network: str, pool_address: str, interval: str = "1h", limit: int = 500) -> list:
+    """Fetch real OHLCV candles from CoinGecko / GeckoTerminal DEX API."""
+    tf_map = {
+        "1m": ("minute", 1), "3m": ("minute", 1), "5m": ("minute", 5), "15m": ("minute", 15),
+        "30m": ("minute", 15), "45m": ("minute", 15),
+        "1h": ("hour", 1), "2h": ("hour", 1), "3h": ("hour", 1), "4h": ("hour", 4),
+        "6h": ("hour", 1), "12h": ("hour", 12),
+        "1d": ("day", 1), "1D": ("day", 1), "3d": ("day", 1), "5d": ("day", 1),
+        "1w": ("day", 1), "1W": ("day", 1), "2w": ("day", 1), "2W": ("day", 1),
+        "1M": ("day", 1), "3M": ("day", 1), "6M": ("day", 1), "1y": ("day", 1), "1Y": ("day", 1)
+    }
+    timeframe, agg = tf_map.get(interval, ("hour", 1))
+    cache_key = f"gt_klines:{network}:{pool_address}:{timeframe}:{agg}:{limit}"
+    cached = _cache_get(cache_key, 12.0)
+    if cached:
+        return cached
+
+    req_limit = min(max(20, int(limit) * 2), 1000)
+    url = f"https://api.geckoterminal.com/api/v2/networks/{network}/pools/{pool_address}/ohlcv/{timeframe}?aggregate={agg}&limit={req_limit}"
+    res = _http_get_json(url, timeout=7.0)
+    bars = res.get("data", {}).get("attributes", {}).get("ohlcv_list", [])
+    candles = []
+    for b in reversed(bars):
+        candles.append({
+            "time": int(b[0]),
+            "open": float(b[1]),
+            "high": float(b[2]),
+            "low": float(b[3]),
+            "close": float(b[4]),
+            "volume": round(float(b[5]), 2)
+        })
+    candles = aggregate_candles(candles, interval)
+    candles = candles[-int(limit):]
+    if candles:
+        _cache_set(cache_key, candles)
+    return candles
+
+
+def fetch_coingecko_klines(coin_id: str, interval: str = "1h", limit: int = 500) -> list:
+    """Fallback OHLC fetcher directly from CoinGecko Coins OHLC API."""
+    if interval in ("1m", "3m", "5m", "15m", "30m"):
+        days = 1
+    elif interval in ("45m", "1h", "2h", "3h", "4h"):
+        days = 7
+    elif interval in ("6h", "12h", "1d", "1D"):
+        days = 30
+    elif interval in ("3d", "5d", "1w", "1W"):
+        days = 90
+    else:
+        days = 365
+
+    cache_key = f"cg_klines:{coin_id}:{days}"
+    cached = _cache_get(cache_key, 30.0)
+    if not cached:
+        url = f"https://api.coingecko.com/api/v3/coins/{coin_id}/ohlc?vs_currency=usd&days={days}"
+        raw = _http_get_json(url, timeout=7.0)
+        candles = []
+        for row in raw:
+            candles.append({
+                "time": int(row[0]) // 1000,
+                "open": float(row[1]),
+                "high": float(row[2]),
+                "low": float(row[3]),
+                "close": float(row[4]),
+                "volume": 100.0
+            })
+        cached = _cache_set(cache_key, candles)
+
+    candles = aggregate_candles(cached, interval)
+    return candles[-int(limit):]
+
+
 def generate_synthetic_klines(symbol: str, interval: str = "1h", limit: int = 300) -> list:
     """Offline fallback generator so the chart always works even without internet."""
     step_map = {
@@ -596,7 +703,8 @@ def generate_synthetic_klines(symbol: str, interval: str = "1h", limit: int = 30
 
 
 def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: int = None, db_path: str = None) -> dict:
-    sym = symbol.upper().strip()
+    raw_sym = symbol.upper().strip()
+    sym = SYMBOL_ALIASES.get(raw_sym, raw_sym)
     tf = interval.strip() if interval else "1h"
 
     # 1. Check custom dataset in SQLite first
@@ -617,7 +725,51 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: in
     if cached:
         return cached
 
-    # 2. Crypto vs Traditional Asset routing
+    # 2. Check DEX & Special Crypto Tokens (DIEM, VVV, etc.)
+    if sym in KNOWN_DEX_TOKENS and KNOWN_DEX_TOKENS[sym]["source"] == "GECKOTERMINAL":
+        cfg = KNOWN_DEX_TOKENS[sym]
+        try:
+            candles = fetch_geckoterminal_klines(cfg["network"], cfg["pool_address"], tf, limit)
+            if candles:
+                if end_time:
+                    candles = [c for c in candles if c["time"] <= int(end_time)]
+                return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "GECKOTERMINAL", "candles": candles[-int(limit):]})
+        except Exception:
+            pass
+        try:
+            candles = fetch_coingecko_klines(cfg["coingecko_id"], tf, limit)
+            if candles:
+                if end_time:
+                    candles = [c for c in candles if c["time"] <= int(end_time)]
+                return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "COINGECKO", "candles": candles[-int(limit):]})
+        except Exception:
+            pass
+
+    if sym == "VVVUSDT":
+        try:
+            candles = fetch_bybit_klines(sym, tf, limit, end_time=end_time)
+            if candles:
+                return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BYBIT", "candles": candles})
+        except Exception:
+            pass
+        try:
+            candles = fetch_geckoterminal_klines("base", "0xdebaebe5b2729f7d62072b2ea40472d78d2c1626", tf, limit)
+            if candles:
+                if end_time:
+                    candles = [c for c in candles if c["time"] <= int(end_time)]
+                return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "GECKOTERMINAL", "candles": candles[-int(limit):]})
+        except Exception:
+            pass
+        try:
+            candles = fetch_coingecko_klines("venice-token", tf, limit)
+            if candles:
+                if end_time:
+                    candles = [c for c in candles if c["time"] <= int(end_time)]
+                return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "COINGECKO", "candles": candles[-int(limit):]})
+        except Exception:
+            pass
+
+    # 3. Crypto vs Traditional Asset routing
     if is_crypto_symbol(sym):
         try:
             candles = fetch_binance_klines(sym, tf, limit, end_time=end_time)
@@ -768,18 +920,68 @@ def _fetch_yahoo_single_quote(symbol: str) -> dict:
         return {"symbol": sym, "price": None, "changePct": None, "high24h": None, "low24h": None, "volume24h": None}
 
 
+def _fetch_bybit_single_quote(symbol: str = "VVVUSDT") -> dict:
+    sym = symbol.upper().strip()
+    try:
+        url = f"https://api.bybit.com/v5/market/tickers?category=spot&symbol={urllib.parse.quote(sym)}"
+        data = _http_get_json(url, timeout=5.0)
+        items = data.get("result", {}).get("list", [])
+        if items:
+            t = items[0]
+            last_p = float(t.get("lastPrice") or 0.0)
+            chg_pct = float(t.get("price24hPcnt") or 0.0) * 100.0
+            return {
+                "symbol": sym,
+                "price": last_p,
+                "changePct": round(chg_pct, 2),
+                "high24h": float(t.get("highPrice24h") or 0.0),
+                "low24h": float(t.get("lowPrice24h") or 0.0),
+                "volume24h": float(t.get("turnover24h") or 0.0)
+            }
+    except Exception:
+        pass
+    return {"symbol": sym, "price": None, "changePct": None, "high24h": None, "low24h": None, "volume24h": None}
+
+
+def _fetch_dex_single_quote(token_addr: str, symbol: str) -> dict:
+    sym = symbol.upper().strip()
+    try:
+        url = f"https://api.dexscreener.com/latest/dex/tokens/{token_addr}"
+        data = _http_get_json(url, timeout=5.0)
+        pairs = data.get("pairs") or []
+        if pairs:
+            best_pair = max(pairs, key=lambda p: float(p.get("liquidity", {}).get("usd") or 0.0))
+            price = float(best_pair.get("priceUsd") or 0.0)
+            chg = float(best_pair.get("priceChange", {}).get("h24") or 0.0)
+            vol = float(best_pair.get("volume", {}).get("h24") or 0.0)
+            return {
+                "symbol": sym,
+                "price": price,
+                "changePct": round(chg, 2),
+                "high24h": round(price * (1.0 + abs(chg) / 200.0), 4),
+                "low24h": round(price * (1.0 - abs(chg) / 200.0), 4),
+                "volume24h": vol
+            }
+    except Exception:
+        pass
+    return {"symbol": sym, "price": None, "changePct": None, "high24h": None, "low24h": None, "volume24h": None}
+
+
 def get_watchlist_tickers(db_path: str = None) -> list:
     cached = _cache_get("watchlist_tickers", _CACHE_TTL["tickers"])
     if cached:
         return cached
 
     wl = get_watchlist(db_path=db_path)
-    crypto_syms = [item["symbol"] for item in wl if item["source"] == "BINANCE" or is_crypto_symbol(item["symbol"])]
+    binance_crypto_syms = [
+        item["symbol"] for item in wl
+        if (item["source"] == "BINANCE" or is_crypto_symbol(item["symbol"])) and item["symbol"] not in NON_BINANCE_CRYPTOS
+    ]
     binance_map = {}
 
-    if crypto_syms:
+    if binance_crypto_syms:
         try:
-            url = f"https://api.binance.com/api/v3/ticker/24hr?symbols={urllib.parse.quote(json.dumps(crypto_syms))}"
+            url = f"https://api.binance.com/api/v3/ticker/24hr?symbols={urllib.parse.quote(json.dumps(binance_crypto_syms, separators=(',', ':')))}"
             tickers_data = _http_get_json(url, timeout=5.0)
             if isinstance(tickers_data, list):
                 for t in tickers_data:
@@ -795,9 +997,25 @@ def get_watchlist_tickers(db_path: str = None) -> list:
         except Exception:
             pass
 
-    # For non-crypto or symbols not found on Binance, fetch Yahoo Finance quote
+    # For special / DEX cryptos (VVVUSDT, DIEMUSDT, etc.)
+    dex_crypto_map = {}
+    for item in wl:
+        sym = item["symbol"]
+        if sym in ("VVVUSDT", "VVV", "VENICE"):
+            q = _fetch_bybit_single_quote("VVVUSDT")
+            if q and q.get("price") is not None:
+                dex_crypto_map[sym] = q
+        elif sym in ("DIEMUSDT", "DIEM", "DIEMUSD"):
+            q = _fetch_dex_single_quote("0xf4d97f2da56e8c3098f3a8d538db630a2606a024", sym)
+            if q and q.get("price") is not None:
+                dex_crypto_map[sym] = q
+
+    # For non-crypto or symbols not found on Binance/DEX, fetch Yahoo Finance quote
     yahoo_map = {}
-    other_syms = [item["symbol"] for item in wl if item["symbol"] not in binance_map and not item["source"].startswith("CUSTOM")]
+    other_syms = [
+        item["symbol"] for item in wl
+        if item["symbol"] not in binance_map and item["symbol"] not in dex_crypto_map and not item["source"].startswith("CUSTOM")
+    ]
     if other_syms:
         try:
             with ThreadPoolExecutor(max_workers=min(8, len(other_syms))) as executor:
@@ -813,6 +1031,12 @@ def get_watchlist_tickers(db_path: str = None) -> list:
         sym = item["symbol"]
         if sym in binance_map:
             info = binance_map[sym]
+            results.append({
+                **item,
+                **info
+            })
+        elif sym in dex_crypto_map:
+            info = dex_crypto_map[sym]
             results.append({
                 **item,
                 **info
@@ -847,6 +1071,8 @@ def get_watchlist_tickers(db_path: str = None) -> list:
                     "low24h": None,
                     "volume24h": None
                 })
+
+    return _cache_set("watchlist_tickers", results)
 
     return _cache_set("watchlist_tickers", results)
 
