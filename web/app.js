@@ -2386,13 +2386,15 @@
               }
               if (bestIdx >= 0) {
                 const x = otherPane.barIndexToX(bestIdx);
+                const otherMainH = otherPane._getMainAreaH ? otherPane._getMainAreaH() : otherPane.getChartArea().h;
                 otherPane.crosshair = {
                   active: ch.active,
                   x: x,
                   y: ch.y,
                   barIndex: bestIdx,
-                  price: otherPane.yToPrice(ch.y, otherPane.getPriceRange(otherPane.getVisibleRange()), otherPane.getChartArea().h),
-                  time: otherCandles[bestIdx].time
+                  price: otherPane.yToPrice(ch.y, otherPane.getPriceRange(otherPane.getVisibleRange()), otherMainH),
+                  time: otherCandles[bestIdx].time,
+                  snapped: ch.snapped
                 };
                 otherPane.render();
               }
@@ -2401,20 +2403,55 @@
         });
       };
 
-      // Auto save drawings to backend SQLite
-      pane.onDrawingsUpdated = async (drawings) => {
-        const last = drawings[drawings.length - 1];
-        if (last) {
-          try {
+      // Auto save drawings to backend SQLite / localStorage
+      let _drawingSyncTimeout = null;
+      pane.onDrawingsUpdated = async (drawings, meta) => {
+        const sym = (pane.options.symbol || 'BTCUSDT').toUpperCase();
+        try {
+          if (meta && meta.action === 'delete' && meta.id) {
+            await apiFetch(`/api/drawings?id=${encodeURIComponent(meta.id)}`, { method: 'DELETE' });
+            return;
+          }
+          if (meta && meta.action === 'clear') {
+            await apiFetch(`/api/drawings?symbol=${encodeURIComponent(meta.symbol || sym)}`, { method: 'DELETE' });
+            return;
+          }
+          if (meta && (meta.action === 'add' || meta.action === 'update') && meta.drawing) {
             await apiFetch('/api/drawings', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(last)
+              body: JSON.stringify(meta.drawing)
             });
-            showToast(`Drawing saved (${last.toolType})`, 'success');
-          } catch (err) {
-            console.error('Failed to save drawing:', err);
+            return;
           }
+
+          // Debounced batch sync for undo / redo / multiple items
+          if (_drawingSyncTimeout) clearTimeout(_drawingSyncTimeout);
+          _drawingSyncTimeout = setTimeout(async () => {
+            try {
+              const res = await apiFetch(`/api/drawings?symbol=${encodeURIComponent(sym)}`);
+              const remoteList = await res.json();
+              if (Array.isArray(remoteList)) {
+                const currentIds = new Set(drawings.map(d => d.id));
+                for (const r of remoteList) {
+                  if (!currentIds.has(r.id)) {
+                    await apiFetch(`/api/drawings?id=${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+                  }
+                }
+              }
+              for (const d of drawings) {
+                await apiFetch('/api/drawings', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(d)
+                });
+              }
+            } catch (err) {
+              console.warn('Batch drawing sync error:', err);
+            }
+          }, 350);
+        } catch (err) {
+          console.error('Failed to update drawing:', err);
         }
       };
 
@@ -2479,9 +2516,11 @@
 
       // Reset left toolbar tool when drawing completed
       pane.onToolReset = () => {
-        document.querySelectorAll('#drawing-toolbar .tool-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('#drawing-toolbar .tool-btn[data-tool]').forEach(b => b.classList.remove('active'));
         const cursorBtn = document.querySelector('#drawing-toolbar .tool-btn[data-tool="cursor"]');
         if (cursorBtn) cursorBtn.classList.add('active');
+        const btnMagnet = document.getElementById('btn-magnet-toggle');
+        if (btnMagnet) btnMagnet.classList.toggle('active', !!pane.options.magnetMode);
       };
 
       // Reset replay controls when exitReplay called
@@ -2535,6 +2574,12 @@
       renderTimeframeBar();
       document.getElementById('lbl-chart-type').textContent = activePane.options.chartType.toUpperCase();
       document.getElementById('order-symbol').value = activePane.options.symbol;
+
+      const btnMagnet = document.getElementById('btn-magnet-toggle');
+      if (btnMagnet) btnMagnet.classList.toggle('active', !!activePane.options.magnetMode);
+      document.querySelectorAll('#drawing-toolbar .tool-btn[data-tool]').forEach(b => {
+        b.classList.toggle('active', b.dataset.tool === (activePane.activeTool || 'cursor'));
+      });
     }
   }
 
@@ -4075,9 +4120,12 @@
     btnMagnet.addEventListener('click', () => {
       const activePane = state.panes[state.activeSlotIndex];
       if (activePane) {
-        activePane.options.magnetMode = !activePane.options.magnetMode;
-        btnMagnet.classList.toggle('active', activePane.options.magnetMode);
-        showToast(`Magnet mode ${activePane.options.magnetMode ? 'ENABLED' : 'DISABLED'}`);
+        const nextState = !activePane.options.magnetMode;
+        state.panes.forEach(p => {
+          if (p) p.options.magnetMode = nextState;
+        });
+        btnMagnet.classList.toggle('active', nextState);
+        showToast(`Magnet mode ${nextState ? 'ENABLED (Snap to OHLC)' : 'DISABLED'}`, 'info', 1200);
       }
     });
 
@@ -4151,12 +4199,22 @@
     toolbar.querySelectorAll('.tool-btn[data-tool]').forEach(btn => {
       btn.addEventListener('click', () => {
         const tool = btn.dataset.tool;
-        toolbar.querySelectorAll('.tool-btn').forEach(b => b.classList.remove('active'));
+        toolbar.querySelectorAll('.tool-btn[data-tool]').forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
 
         const activePane = state.panes[state.activeSlotIndex];
         if (activePane) {
           activePane.activeTool = tool;
+        }
+
+        // On mobile view, auto-close toolbar and backdrop so user can draw immediately
+        if (window.innerWidth <= 900) {
+          toolbar.classList.remove('mobile-open');
+          const backdrop = document.getElementById('mobile-sheet-backdrop');
+          if (backdrop) backdrop.classList.remove('active');
+          document.querySelectorAll('.mb-nav-item').forEach(b => {
+            b.classList.toggle('active', b.dataset.nav === 'chart');
+          });
         }
       });
     });
@@ -7536,27 +7594,29 @@
       }
 
       // Ctrl+Z: Undo last drawing
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && activePane) {
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && !e.shiftKey && activePane) {
         e.preventDefault();
-        if (activePane.drawings.length > 0) {
-          const removed = activePane.drawings.pop();
-          activePane.selectedDrawing = null;
-          apiFetch(`/api/drawings?id=${encodeURIComponent(removed.id)}`, { method: 'DELETE' }).catch(() => {});
-          activePane.render();
-          showToast(`Undid drawing: ${removed.toolType}`, 'info', 1200);
-        }
+        const ok = activePane.undo();
+        if (ok) showToast('Drawing reverted (Undo ↶)', 'info', 1200);
+        else showToast('Nothing to undo', 'info', 1000);
+        return;
+      }
+
+      // Ctrl+Y or Ctrl+Shift+Z: Redo last drawing
+      if ((((e.ctrlKey || e.metaKey) && (e.key === 'y' || e.key === 'Y')) ||
+           ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'z' || e.key === 'Z'))) && activePane) {
+        e.preventDefault();
+        const ok = activePane.redo();
+        if (ok) showToast('Drawing restored (Redo ↷)', 'info', 1200);
+        else showToast('Nothing to redo', 'info', 1000);
         return;
       }
 
       // Delete or Backspace: delete selected drawing
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (activePane && activePane.selectedDrawing) {
-          e.preventDefault();
-          const delId = activePane.selectedDrawing.id;
-          activePane.deleteSelectedDrawing();
-          apiFetch(`/api/drawings?id=${encodeURIComponent(delId)}`, { method: 'DELETE' }).catch(() => {});
-          showToast('Drawing removed', 'info');
-        }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && activePane && activePane.selectedDrawing) {
+        e.preventDefault();
+        const ok = activePane.deleteSelectedDrawing();
+        if (ok) showToast('Drawing removed', 'info');
         return;
       }
 
@@ -7689,35 +7749,43 @@
           btn.classList.add('active');
 
           if (nav === 'markets') {
-            if (drawingToolbar) drawingToolbar.classList.remove('mobile-open');
-            if (bottomDock) { bottomDock.classList.remove('mobile-open'); bottomDock.classList.add('collapsed'); }
-            if (sidebar) sidebar.classList.toggle('mobile-open');
-            if (backdrop) backdrop.classList.add('active');
+            const willOpen = !sidebar?.classList.contains('mobile-open');
+            closeAllMobileSheets();
+            if (willOpen && sidebar) {
+              btn.classList.add('active');
+              sidebar.classList.add('mobile-open');
+              if (backdrop) backdrop.classList.add('active');
+            }
           } else if (nav === 'draw') {
-            if (sidebar) sidebar.classList.remove('mobile-open');
-            if (bottomDock) { bottomDock.classList.remove('mobile-open'); bottomDock.classList.add('collapsed'); }
-            if (drawingToolbar) drawingToolbar.classList.toggle('mobile-open');
-            if (backdrop) backdrop.classList.add('active');
+            const willOpen = !drawingToolbar?.classList.contains('mobile-open');
+            closeAllMobileSheets();
+            if (willOpen && drawingToolbar) {
+              btn.classList.add('active');
+              drawingToolbar.classList.add('mobile-open');
+              if (backdrop) backdrop.classList.add('active');
+            }
           } else if (nav === 'trade') {
-            if (sidebar) sidebar.classList.remove('mobile-open');
-            if (drawingToolbar) drawingToolbar.classList.remove('mobile-open');
-            if (bottomDock) {
+            const willOpen = bottomDock?.classList.contains('collapsed') || !bottomDock?.classList.contains('mobile-open') || !document.getElementById('panel-paper-trading')?.classList.contains('active');
+            closeAllMobileSheets();
+            if (willOpen && bottomDock) {
+              btn.classList.add('active');
               bottomDock.classList.remove('collapsed');
               bottomDock.classList.add('mobile-open');
               document.querySelectorAll('.dock-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.dock === 'paper-trading'));
               document.querySelectorAll('.dock-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-paper-trading'));
+              if (backdrop) backdrop.classList.add('active');
             }
-            if (backdrop) backdrop.classList.add('active');
           } else if (nav === 'studio') {
-            if (sidebar) sidebar.classList.remove('mobile-open');
-            if (drawingToolbar) drawingToolbar.classList.remove('mobile-open');
-            if (bottomDock) {
+            const willOpen = bottomDock?.classList.contains('collapsed') || !bottomDock?.classList.contains('mobile-open') || !document.getElementById('panel-strategy-tester')?.classList.contains('active');
+            closeAllMobileSheets();
+            if (willOpen && bottomDock) {
+              btn.classList.add('active');
               bottomDock.classList.remove('collapsed');
               bottomDock.classList.add('mobile-open');
               document.querySelectorAll('.dock-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.dock === 'strategy-tester'));
               document.querySelectorAll('.dock-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-strategy-tester'));
+              if (backdrop) backdrop.classList.add('active');
             }
-            if (backdrop) backdrop.classList.add('active');
           }
         });
       });

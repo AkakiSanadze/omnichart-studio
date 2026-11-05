@@ -844,7 +844,7 @@
       const activePane = this.app.state?.panes[this.app.state.activeSlotIndex];
       if (activePane) {
         activePane.activeTool = tool;
-        document.querySelectorAll('#drawing-toolbar .tool-btn').forEach(b => {
+        document.querySelectorAll('#drawing-toolbar .tool-btn[data-tool]').forEach(b => {
           b.classList.toggle('active', b.dataset.tool === tool);
         });
         this.app.showToast(`Selected tool: ${tool}`, 'info');

@@ -856,25 +856,128 @@ class ChartPane {
     return num.toFixed(dec);
   }
 
-  _findDrawingAt(x, y) {
+  _getMainAreaH() {
     const chartArea = this.getChartArea();
+    const subpanes = (this.indicators || []).filter(ind => ind && ind.enabled !== false && ind.overlay === false && !ind.hidden);
+    if (!subpanes || subpanes.length === 0) {
+      return chartArea.h;
+    }
+    const defaultSubH = Math.max(45, Math.floor(chartArea.h * 0.16));
+    const maxSubTotal = Math.floor(chartArea.h * 0.55);
+    let requestedTotal = 0;
+    const heights = subpanes.map(ind => {
+      const h = (typeof ind.paneHeight === 'number' && ind.paneHeight >= 35) ? ind.paneHeight : defaultSubH;
+      requestedTotal += h;
+      return h;
+    });
+    let actualHeights = heights;
+    if (requestedTotal > maxSubTotal) {
+      const scale = maxSubTotal / requestedTotal;
+      actualHeights = heights.map(h => Math.max(35, Math.floor(h * scale)));
+    }
+    const totalActualSubH = actualHeights.reduce((sum, h) => sum + h, 0);
+    return Math.max(35, chartArea.h - totalActualSubH);
+  }
+
+  _resolveChartPoint(x, y, options = {}) {
+    const mainH = this._getMainAreaH();
     const visRange = this.getVisibleRange();
     const priceRange = this.getPriceRange(visRange);
-    const threshold = 8;
+    const clampedY = Math.max(0, Math.min(mainH, y));
+    const rawBarIdx = this.xToBarIndex(x);
+    const rawPrice = this.yToPrice(clampedY, priceRange, mainH);
+    const candles = this.getActiveCandles();
+    const rawTime = (candles && candles[rawBarIdx]) ? candles[rawBarIdx].time : this.barIndexToTime(rawBarIdx);
+
+    if (!this.options.magnetMode || !candles || candles.length === 0) {
+      return {
+        x,
+        y: clampedY,
+        barIndex: rawBarIdx,
+        price: rawPrice,
+        time: rawTime,
+        snapped: false
+      };
+    }
+
+    // Magnet mode 2D pixel snap to candle OHLC
+    const isTouch = !!this._isTouchingCanvas;
+    const snapDistance = options.snapDistance || (this.options.magnetStrong ? 140 : (isTouch ? 50 : 38));
+    const checkBars = [rawBarIdx - 1, rawBarIdx, rawBarIdx + 1];
+    let bestSnap = null;
+    let minDist = Infinity;
+
+    for (const bIdx of checkBars) {
+      if (bIdx < 0 || bIdx >= candles.length) continue;
+      const c = candles[bIdx];
+      if (!c) continue;
+      const bx = this.barIndexToX(bIdx);
+      const points = [
+        { type: 'H', price: c.high },
+        { type: 'L', price: c.low },
+        { type: 'O', price: c.open },
+        { type: 'C', price: c.close }
+      ];
+
+      for (const pt of points) {
+        if (pt.price === undefined || pt.price === null || isNaN(pt.price)) continue;
+        const by = this.priceToY(pt.price, priceRange, mainH);
+        const dist = Math.hypot(bx - x, by - clampedY);
+        if (dist < minDist) {
+          minDist = dist;
+          bestSnap = {
+            x: bx,
+            y: by,
+            barIndex: bIdx,
+            price: pt.price,
+            time: c.time || this.barIndexToTime(bIdx),
+            snapped: true,
+            snapType: pt.type,
+            dist
+          };
+        }
+      }
+    }
+
+    if (bestSnap && minDist <= snapDistance) {
+      return bestSnap;
+    }
+
+    return {
+      x,
+      y: clampedY,
+      barIndex: rawBarIdx,
+      price: rawPrice,
+      time: rawTime,
+      snapped: false
+    };
+  }
+
+  _findDrawingAt(x, y) {
+    const mainH = this._getMainAreaH();
+    const visRange = this.getVisibleRange();
+    const priceRange = this.getPriceRange(visRange);
+    const isTouch = !!this._isTouchingCanvas;
+    const threshold = isTouch ? 14 : 8;
 
     for (let i = this.drawings.length - 1; i >= 0; i--) {
       const d = this.drawings[i];
       if (d.symbol && d.symbol !== this.options.symbol) continue;
       const pts = (d.points || []).map(p => ({
         x: this.barIndexToX(this.resolvePointBarIndex(p)),
-        y: this.priceToY(p.price, priceRange, chartArea.h)
+        y: this.priceToY(p.price, priceRange, mainH)
       }));
 
       // Check handle points
-      for (let h = 0; h < pts.length; h++) {
+      const handlesToCheck = (d.toolType === 'brush' && pts.length > 2)
+        ? [0, pts.length - 1]
+        : pts.map((_, idx) => idx);
+
+      for (const h of handlesToCheck) {
+        if (!pts[h]) continue;
         const dx = pts[h].x - x;
         const dy = pts[h].y - y;
-        if (dx * dx + dy * dy <= threshold * threshold) {
+        if (dx * dx + dy * dy <= (threshold + 2) * (threshold + 2)) {
           return { drawing: d, handleIndex: h };
         }
       }
@@ -884,6 +987,14 @@ class ChartPane {
         if (pts.length >= 2) {
           if (this._distanceToSegment(x, y, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= threshold) {
             return { drawing: d, handleIndex: -1 };
+          }
+          if (d.toolType === 'ray') {
+            const dx = pts[1].x - pts[0].x;
+            const dy = pts[1].y - pts[0].y;
+            const factor = 40;
+            if (this._distanceToSegment(x, y, pts[0].x, pts[0].y, pts[0].x + dx * factor, pts[0].y + dy * factor) <= threshold) {
+              return { drawing: d, handleIndex: -1 };
+            }
           }
         }
       } else if (d.toolType === 'horizontal' && pts.length >= 1) {
@@ -895,19 +1006,32 @@ class ChartPane {
           return { drawing: d, handleIndex: -1 };
         }
       } else if ((d.toolType === 'rect' || d.toolType === 'fib' || d.toolType === 'long' || d.toolType === 'short') && pts.length >= 2) {
-        const minX = Math.min(...pts.map(pt => pt.x)) - 5;
-        const maxX = Math.max(...pts.map(pt => pt.x)) + 5;
-        const minY = Math.min(...pts.map(pt => pt.y)) - 5;
-        const maxY = Math.max(...pts.map(pt => pt.y)) + 5;
+        const minX = Math.min(...pts.map(pt => pt.x)) - 6;
+        const maxX = Math.max(...pts.map(pt => pt.x)) + 6;
+        const minY = Math.min(...pts.map(pt => pt.y)) - 6;
+        const maxY = Math.max(...pts.map(pt => pt.y)) + 6;
         if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
           return { drawing: d, handleIndex: -1 };
         }
       } else if (d.toolType === 'channel' && pts.length >= 2) {
         const p0 = pts[0], p1 = pts[1];
         const p2 = pts[2] || { x: p0.x, y: p0.y + 35 };
-        const dy = p2.y - p0.y;
+        const dx10 = p1.x - p0.x;
+        const slope = Math.abs(dx10) > 0.001 ? (p1.y - p0.y) / dx10 : 0;
+        const baseYAtP2 = p0.y + slope * (p2.x - p0.x);
+        const dy = p2.y - baseYAtP2;
+
         if (this._distanceToSegment(x, y, p0.x, p0.y, p1.x, p1.y) <= threshold ||
-            this._distanceToSegment(x, y, p0.x, p0.y + dy, p1.x, p1.y + dy) <= threshold) {
+            this._distanceToSegment(x, y, p0.x, p0.y + dy, p1.x, p1.y + dy) <= threshold ||
+            this._distanceToSegment(x, y, p0.x, p0.y + dy / 2, p1.x, p1.y + dy / 2) <= threshold) {
+          return { drawing: d, handleIndex: -1 };
+        }
+        // Channel polygon hit
+        const minX = Math.min(p0.x, p1.x) - 4;
+        const maxX = Math.max(p0.x, p1.x) + 4;
+        const minY = Math.min(p0.y, p1.y, p0.y + dy, p1.y + dy) - 4;
+        const maxY = Math.max(p0.y, p1.y, p0.y + dy, p1.y + dy) + 4;
+        if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
           return { drawing: d, handleIndex: -1 };
         }
       } else if (d.toolType === 'fibext' && pts.length >= 2) {
@@ -915,6 +1039,30 @@ class ChartPane {
           return { drawing: d, handleIndex: -1 };
         }
         if (pts.length >= 3 && this._distanceToSegment(x, y, pts[1].x, pts[1].y, pts[2].x, pts[2].y) <= threshold) {
+          return { drawing: d, handleIndex: -1 };
+        }
+        // Check extension levels
+        const swing = (d.points[1]?.price || 0) - (d.points[0]?.price || 0);
+        const p2Price = d.points[2] ? d.points[2].price : (d.points[1]?.price || 0);
+        const extLevels = [0.0, 0.618, 1.0, 1.618, 2.618, 3.618];
+        const startX = pts[2] ? pts[2].x : pts[1].x;
+        const endX = Math.max(this.getChartArea().w, startX + 100);
+        for (const ratio of extLevels) {
+          const lvlY = this.priceToY(p2Price + swing * ratio, priceRange, mainH);
+          if (x >= startX && x <= endX && Math.abs(lvlY - y) <= threshold) {
+            return { drawing: d, handleIndex: -1 };
+          }
+        }
+      } else if (d.toolType === 'brush' && pts.length > 1) {
+        for (let j = 0; j < pts.length - 1; j++) {
+          if (this._distanceToSegment(x, y, pts[j].x, pts[j].y, pts[j + 1].x, pts[j + 1].y) <= threshold + 2) {
+            return { drawing: d, handleIndex: -1 };
+          }
+        }
+      } else if (d.toolType === 'text' && pts.length >= 1) {
+        const textW = (d.text || '').length * 8 + 14;
+        const textH = 18;
+        if (x >= pts[0].x - 6 && x <= pts[0].x + textW && y >= pts[0].y - textH && y <= pts[0].y + 6) {
           return { drawing: d, handleIndex: -1 };
         }
       } else if (d.toolType === 'avwap' && pts.length >= 1) {
@@ -2220,13 +2368,21 @@ class ChartPane {
 
   _renderDrawings(priceRange, areaH, candles) {
     const ctx = this.ctx;
+    const chartArea = this.getChartArea();
     const allDrawings = [...this.drawings];
     if (this.currentDrawing) allDrawings.push(this.currentDrawing);
+
+    ctx.save();
+    // Clip drawings strictly to the main chart area so they don't bleed into subpanes
+    ctx.beginPath();
+    ctx.rect(0, 0, chartArea.w, areaH);
+    ctx.clip();
 
     for (const d of allDrawings) {
       if (d.symbol && d.symbol !== this.options.symbol) continue;
       this._drawSingleTool(d, priceRange, areaH, candles);
     }
+    ctx.restore();
   }
 
   _drawSingleTool(d, priceRange, areaH, candles) {
@@ -2240,7 +2396,7 @@ class ChartPane {
     ctx.strokeStyle = color;
     ctx.lineWidth = lineWidth;
     ctx.fillStyle = color;
-    if (style.dashed) ctx.setLineDash([5, 4]);
+    if (style.dashed || style.dash) ctx.setLineDash([5, 4]);
 
     const pts = (d.points || []).map(p => {
       const bIdx = this.resolvePointBarIndex(p);
@@ -2363,7 +2519,10 @@ class ChartPane {
     } else if (d.toolType === 'channel' && pts.length >= 2) {
       const p0 = pts[0], p1 = pts[1];
       const p2 = pts[2] || { x: p0.x, y: p0.y + 35 };
-      const dy = p2.y - p0.y;
+      const dx10 = p1.x - p0.x;
+      const slope = Math.abs(dx10) > 0.001 ? (p1.y - p0.y) / dx10 : 0;
+      const baseYAtP2 = p0.y + slope * (p2.x - p0.x);
+      const dy = p2.y - baseYAtP2;
 
       // Base line
       ctx.beginPath();
@@ -2470,7 +2629,10 @@ class ChartPane {
       ctx.fillStyle = '#ffffff';
       ctx.strokeStyle = '#2563eb';
       ctx.lineWidth = 2.0;
-      for (const p of pts) {
+      const handlesToDraw = (d.toolType === 'brush' && pts.length > 2)
+        ? [pts[0], pts[pts.length - 1]]
+        : pts;
+      for (const p of handlesToDraw) {
         ctx.beginPath();
         ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2);
         ctx.fill();
@@ -3928,6 +4090,20 @@ class ChartPane {
       ctx.lineTo(chartArea.w, ch.y);
       ctx.stroke();
 
+      // Magnet snap indicator dot
+      if (ch.snapped && ch.x >= 0 && ch.x <= chartArea.w) {
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.8;
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.45)';
+        ctx.beginPath();
+        ctx.arc(ch.x, ch.y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // Price Tag on Scale
       ctx.fillStyle = theme.crosshairTagBg || '#1e293b';
       ctx.fillRect(chartArea.w, ch.y - 10, chartArea.priceScaleW, 20);
@@ -4493,10 +4669,11 @@ class ChartPane {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         if (!this.selectedDrawing) return;
+        this.pushDrawingSnapshot();
         const color = btn.getAttribute('data-color');
         if (!this.selectedDrawing.style) this.selectedDrawing.style = {};
         this.selectedDrawing.style.color = color;
-        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
         this.render();
       });
     });
@@ -4505,12 +4682,13 @@ class ChartPane {
     widthBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (!this.selectedDrawing) return;
+      this.pushDrawingSnapshot();
       if (!this.selectedDrawing.style) this.selectedDrawing.style = {};
       const current = Math.round(this.selectedDrawing.style.lineWidth || 1.8);
       const next = current === 1 ? 2 : current === 2 ? 3 : current === 3 ? 4 : 1;
       this.selectedDrawing.style.lineWidth = next;
       widthBtn.textContent = `${next}px`;
-      if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+      if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
       this.render();
     });
 
@@ -4518,10 +4696,13 @@ class ChartPane {
     dashBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (!this.selectedDrawing) return;
+      this.pushDrawingSnapshot();
       if (!this.selectedDrawing.style) this.selectedDrawing.style = {};
-      this.selectedDrawing.style.dash = !this.selectedDrawing.style.dash;
-      dashBtn.classList.toggle('active', !!this.selectedDrawing.style.dash);
-      if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+      const isDashed = !(this.selectedDrawing.style.dashed || this.selectedDrawing.style.dash);
+      this.selectedDrawing.style.dashed = isDashed;
+      this.selectedDrawing.style.dash = isDashed;
+      dashBtn.classList.toggle('active', isDashed);
+      if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
       this.render();
     });
 
@@ -4529,10 +4710,11 @@ class ChartPane {
     lockBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (!this.selectedDrawing) return;
+      this.pushDrawingSnapshot();
       this.selectedDrawing.locked = !this.selectedDrawing.locked;
       lockBtn.textContent = this.selectedDrawing.locked ? '🔒' : '🔓';
       lockBtn.title = this.selectedDrawing.locked ? 'Unlock Drawing' : 'Lock Drawing';
-      if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+      if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
       this.render();
     });
 
@@ -4547,8 +4729,9 @@ class ChartPane {
       if (!this.selectedDrawing || this.selectedDrawing.toolType !== 'text') return;
       const newText = prompt('Edit annotation text:', this.selectedDrawing.text || '');
       if (newText !== null && newText.trim() !== '') {
+        this.pushDrawingSnapshot();
         this.selectedDrawing.text = newText;
-        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
         this.render();
       }
     });
@@ -4583,7 +4766,8 @@ class ChartPane {
 
     const dashBtn = this.floatingToolbar.querySelector('.fdb-dash-btn');
     if (dashBtn) {
-      dashBtn.classList.toggle('active', !!d.style?.dash);
+      const isDashed = !!(d.style?.dashed || d.style?.dash);
+      dashBtn.classList.toggle('active', isDashed);
     }
 
     const editBtn = this.floatingToolbar.querySelector('.fdb-edit-btn');
@@ -4594,11 +4778,12 @@ class ChartPane {
     const chartArea = this.getChartArea();
     const visRange = this.getVisibleRange();
     const priceRange = this.getPriceRange(visRange);
+    const mainH = this._getMainAreaH();
     let minX = Infinity, maxX = -Infinity, minY = Infinity;
     if (d.points && d.points.length > 0) {
       for (const p of d.points) {
         const x = this.barIndexToX(this.resolvePointBarIndex(p));
-        const y = this.priceToY(p.price, priceRange, chartArea.h);
+        const y = this.priceToY(p.price, priceRange, mainH);
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
@@ -4610,8 +4795,10 @@ class ChartPane {
     }
 
     const centerX = (minX + maxX) / 2;
-    const targetX = Math.max(160, Math.min(chartArea.w - 160, centerX));
-    const targetY = Math.max(40, minY - 48);
+    const toolbarW = this.floatingToolbar.offsetWidth || 260;
+    const halfW = toolbarW / 2;
+    const targetX = Math.max(halfW + 8, Math.min(chartArea.w - halfW - 8, centerX));
+    const targetY = Math.max(50, minY - 48);
 
     this.floatingToolbar.style.left = `${targetX}px`;
     this.floatingToolbar.style.top = `${targetY}px`;
@@ -4631,7 +4818,7 @@ class ChartPane {
     this._redoStack.push(JSON.parse(JSON.stringify(this.drawings || [])));
     this.drawings = this._undoStack.pop();
     this.selectedDrawing = null;
-    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'undo' });
     this.render();
     return true;
   }
@@ -4642,7 +4829,7 @@ class ChartPane {
     this._undoStack.push(JSON.parse(JSON.stringify(this.drawings || [])));
     this.drawings = this._redoStack.pop();
     this.selectedDrawing = null;
-    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'redo' });
     this.render();
     return true;
   }
@@ -4661,7 +4848,7 @@ class ChartPane {
     }
     this.drawings.push(clone);
     this.selectedDrawing = clone;
-    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'add', drawing: clone });
     this.render();
     return clone;
   }
@@ -4679,7 +4866,8 @@ class ChartPane {
       const chartArea = this.getChartArea();
       const visRange = this.getVisibleRange();
       const priceRange = this.getPriceRange(visRange);
-      const price = this.yToPrice(y, priceRange, chartArea.h);
+      const mainH = this._getMainAreaH();
+      const price = this.yToPrice(y, priceRange, mainH);
       const hit = this._findDrawingAt(x, y);
 
       let itemsHtml = ``;
@@ -4750,7 +4938,7 @@ class ChartPane {
         this.pushDrawingSnapshot();
         this.drawings = this.drawings.filter(d => d.symbol !== this.options.symbol);
         this.selectedDrawing = null;
-        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'clear', symbol: this.options.symbol });
         this.render();
       }
 
@@ -4924,15 +5112,14 @@ class ChartPane {
 
     // 4. Drawing Tool in progress
     if (this.activeTool !== 'cursor') {
+      const pt = this._resolveChartPoint(x, y);
       if (this.waitingForThirdClick && this.currentDrawing && (this.currentDrawing.toolType === 'channel' || this.currentDrawing.toolType === 'fibext')) {
-        const barIdx = this.xToBarIndex(x);
-        const price = this.yToPrice(y, priceRange, chartArea.h);
-        const curTime = this.barIndexToTime(barIdx);
-        this.currentDrawing.points[2] = { barIndex: barIdx, price, time: curTime };
+        this.currentDrawing.points[2] = { barIndex: pt.barIndex, price: pt.price, time: pt.time };
+        const finished = this.currentDrawing;
         this.pushDrawingSnapshot();
-        this.drawings.push(this.currentDrawing);
-        this.selectedDrawing = this.currentDrawing;
-        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+        this.drawings.push(finished);
+        this.selectedDrawing = finished;
+        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'add', drawing: finished });
         this.currentDrawing = null;
         this.waitingForThirdClick = false;
         this.waitingForSecondClick = false;
@@ -4942,21 +5129,20 @@ class ChartPane {
         return;
       }
       if (this.waitingForSecondClick && this.currentDrawing) {
-        const barIdx = this.xToBarIndex(x);
-        const price = this.yToPrice(y, priceRange, chartArea.h);
-        const curTime = this.barIndexToTime(barIdx);
-        this.currentDrawing.points[1] = { barIndex: barIdx, price, time: curTime };
+        this.currentDrawing.points[1] = { barIndex: pt.barIndex, price: pt.price, time: pt.time };
         if (this.currentDrawing.toolType === 'channel' || this.currentDrawing.toolType === 'fibext') {
-          this.currentDrawing.points[2] = { barIndex: barIdx, price, time: curTime };
+          const priceSpan = Math.abs(priceRange.max - priceRange.min) * 0.08 || 50;
+          this.currentDrawing.points[2] = { barIndex: pt.barIndex, price: pt.price + priceSpan, time: pt.time };
           this.waitingForSecondClick = false;
           this.waitingForThirdClick = true;
           this.render();
           return;
         }
+        const finished = this.currentDrawing;
         this.pushDrawingSnapshot();
-        this.drawings.push(this.currentDrawing);
-        this.selectedDrawing = this.currentDrawing;
-        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+        this.drawings.push(finished);
+        this.selectedDrawing = finished;
+        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'add', drawing: finished });
         this.currentDrawing = null;
         this.waitingForSecondClick = false;
         this.activeTool = 'cursor';
@@ -4976,12 +5162,13 @@ class ChartPane {
         this.pushDrawingSnapshot();
         this.draggedHandle = hit.handleIndex;
         this.isDraggingDrawing = true;
+        const mainH = this._getMainAreaH();
         this.dragStart = {
           x,
           y,
           startPoints: JSON.parse(JSON.stringify(hit.drawing.points || [])),
           startBarIdx: this.xToBarIndex(x),
-          startPrice: this.yToPrice(y, priceRange, chartArea.h)
+          startPrice: this.yToPrice(y, priceRange, mainH)
         };
       }
       this.render();
@@ -5086,7 +5273,8 @@ class ChartPane {
 
     // Dragging TP / SL Level
     if (this.draggedTradeLevel) {
-      const curPrice = this.yToPrice(y, priceRange, chartArea.h);
+      const mainH = this._getMainAreaH();
+      const curPrice = this.yToPrice(y, priceRange, mainH);
       if (this.draggedTradeLevel.type === 'tp') {
         this.draggedTradeLevel.trade.tp_price = Math.round(curPrice * 100) / 100;
       } else {
@@ -5098,13 +5286,15 @@ class ChartPane {
 
     // Dragging Drawing Handle or Whole Drawing
     if (this.isDraggingDrawing && this.selectedDrawing && !this.selectedDrawing.locked) {
-      const curBarIdx = this.xToBarIndex(x);
-      const curPrice = this.yToPrice(y, priceRange, chartArea.h);
+      const mainH = this._getMainAreaH();
       if (this.draggedHandle >= 0 && this.selectedDrawing.points[this.draggedHandle]) {
-        this.selectedDrawing.points[this.draggedHandle].barIndex = curBarIdx;
-        this.selectedDrawing.points[this.draggedHandle].time = this.barIndexToTime(curBarIdx);
-        this.selectedDrawing.points[this.draggedHandle].price = curPrice;
+        const pt = this._resolveChartPoint(x, y);
+        this.selectedDrawing.points[this.draggedHandle].barIndex = pt.barIndex;
+        this.selectedDrawing.points[this.draggedHandle].time = pt.time;
+        this.selectedDrawing.points[this.draggedHandle].price = pt.price;
       } else if (this.dragStart && this.dragStart.startPoints) {
+        const curBarIdx = this.xToBarIndex(x);
+        const curPrice = this.yToPrice(y, priceRange, mainH);
         const deltaBar = curBarIdx - this.dragStart.startBarIdx;
         const deltaPrice = curPrice - this.dragStart.startPrice;
         for (let i = 0; i < this.selectedDrawing.points.length; i++) {
@@ -5157,25 +5347,34 @@ class ChartPane {
 
     // Active tool interactive preview
     if (this.currentDrawing && this.currentDrawing.points.length >= 1) {
-      const barIdx = this.xToBarIndex(x);
-      const price = this.yToPrice(y, priceRange, chartArea.h);
-      const curTime = this.barIndexToTime(barIdx);
+      const mainH = this._getMainAreaH();
+      const pt = this._resolveChartPoint(x, y);
       if (this.waitingForThirdClick && (this.currentDrawing.toolType === 'channel' || this.currentDrawing.toolType === 'fibext')) {
-        this.currentDrawing.points[2] = { barIndex: barIdx, price, time: curTime };
+        this.currentDrawing.points[2] = { barIndex: pt.barIndex, price: pt.price, time: pt.time };
       } else if (this.currentDrawing.toolType === 'brush') {
         const pts = this.currentDrawing.points;
         const lastPt = pts[pts.length - 1];
         const lastX = this.barIndexToX(this.resolvePointBarIndex(lastPt));
-        const lastY = this.priceToY(lastPt.price, priceRange, chartArea.h);
+        const lastY = this.priceToY(lastPt.price, priceRange, mainH);
         if (Math.hypot(x - lastX, y - lastY) >= 3) {
-          this.currentDrawing.points.push({ barIndex: barIdx, price, time: curTime });
+          this.currentDrawing.points.push({ barIndex: pt.barIndex, price: pt.price, time: pt.time });
         }
       } else {
-        this.currentDrawing.points[1] = { barIndex: barIdx, price, time: curTime };
+        this.currentDrawing.points[1] = { barIndex: pt.barIndex, price: pt.price, time: pt.time };
         if (this.currentDrawing.toolType === 'channel' || this.currentDrawing.toolType === 'fibext') {
-          this.currentDrawing.points[2] = { barIndex: barIdx, price, time: curTime };
+          this.currentDrawing.points[2] = { barIndex: pt.barIndex, price: pt.price, time: pt.time };
         }
       }
+      // Keep crosshair active and snapped while drawing preview
+      this.crosshair = {
+        active: true,
+        x: pt.snapped ? pt.x : x,
+        y: pt.snapped ? pt.y : y,
+        barIndex: pt.barIndex,
+        price: pt.price,
+        time: pt.time,
+        snapped: pt.snapped
+      };
       this.render();
       return;
     }
@@ -5202,32 +5401,16 @@ class ChartPane {
 
     // Normal Crosshair update
     if (x >= 0 && x <= chartArea.w && y >= 0 && y <= this.height) {
-      const barIdx = this.xToBarIndex(x);
-      let targetPrice = this.yToPrice(y, priceRange, chartArea.h);
-      let targetTime = candles[barIdx]?.time || 0;
-
-      // Magnet mode snap
-      if (this.options.magnetMode && candles[barIdx]) {
-        const c = candles[barIdx];
-        const levels = [c.open, c.high, c.low, c.close];
-        let closest = levels[0];
-        let minDist = Math.abs(closest - targetPrice);
-        for (const l of levels) {
-          if (Math.abs(l - targetPrice) < minDist) {
-            minDist = Math.abs(l - targetPrice);
-            closest = l;
-          }
-        }
-        targetPrice = closest;
-      }
+      const pt = this._resolveChartPoint(x, y);
 
       this.crosshair = {
         active: true,
-        x,
-        y,
-        barIndex: barIdx,
-        price: targetPrice,
-        time: targetTime
+        x: pt.snapped ? pt.x : x,
+        y: pt.snapped ? pt.y : y,
+        barIndex: pt.barIndex,
+        price: pt.price,
+        time: pt.time,
+        snapped: pt.snapped
       };
 
       if (this.onCrosshairSync) {
@@ -5279,7 +5462,9 @@ class ChartPane {
     if (this.isDraggingDrawing) {
       this.isDraggingDrawing = false;
       this.draggedHandle = null;
-      if (this.onDrawingsUpdated) {
+      if (this.onDrawingsUpdated && this.selectedDrawing) {
+        this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
+      } else if (this.onDrawingsUpdated) {
         this.onDrawingsUpdated(this.drawings);
       }
       this.render();
@@ -5287,18 +5472,40 @@ class ChartPane {
     }
 
     if (this.currentDrawing && this.currentDrawing.points.length >= 2) {
-      if (this.waitingForThirdClick) {
-        return;
-      }
       const p0 = this.currentDrawing.points[0];
       const p1 = this.currentDrawing.points[1];
       const x0 = this.barIndexToX(this.resolvePointBarIndex(p0));
-      const chartArea = this.getChartArea();
       const visRange = this.getVisibleRange();
       const priceRange = this.getPriceRange(visRange);
-      const y0 = this.priceToY(p0.price, priceRange, chartArea.h);
+      const mainH = this._getMainAreaH();
+      const y0 = this.priceToY(p0.price, priceRange, mainH);
       const x1 = this.barIndexToX(this.resolvePointBarIndex(p1));
-      const y1 = this.priceToY(p1.price, priceRange, chartArea.h);
+      const y1 = this.priceToY(p1.price, priceRange, mainH);
+
+      if (this.waitingForThirdClick && (this.currentDrawing.toolType === 'channel' || this.currentDrawing.toolType === 'fibext')) {
+        const p2 = this.currentDrawing.points[2] || p1;
+        const x2 = this.barIndexToX(this.resolvePointBarIndex(p2));
+        const y2 = this.priceToY(p2.price, priceRange, mainH);
+        if (Math.hypot(x2 - x1, y2 - y1) >= 6) {
+          for (const pt of this.currentDrawing.points) {
+            if (!pt.time) pt.time = this.barIndexToTime(pt.barIndex);
+          }
+          const finished = this.currentDrawing;
+          this.pushDrawingSnapshot();
+          this.drawings.push(finished);
+          this.selectedDrawing = finished;
+          if (this.onDrawingsUpdated) {
+            this.onDrawingsUpdated(this.drawings, { action: 'add', drawing: finished });
+          }
+          this.currentDrawing = null;
+          this.waitingForThirdClick = false;
+          this.waitingForSecondClick = false;
+          this.activeTool = 'cursor';
+          if (this.onToolReset) this.onToolReset();
+          this.render();
+        }
+        return;
+      }
 
       if (Math.hypot(x1 - x0, y1 - y0) < 6 && !this.waitingForSecondClick) {
         this.waitingForSecondClick = true;
@@ -5306,8 +5513,15 @@ class ChartPane {
       }
 
       if (this.currentDrawing.toolType === 'channel' || this.currentDrawing.toolType === 'fibext') {
+        const priceSpan = Math.abs(priceRange.max - priceRange.min) * 0.08 || 50;
+        this.currentDrawing.points[2] = {
+          barIndex: p1.barIndex,
+          price: p1.price + priceSpan,
+          time: p1.time || this.barIndexToTime(p1.barIndex)
+        };
         this.waitingForThirdClick = true;
         this.waitingForSecondClick = false;
+        this.render();
         return;
       }
 
@@ -5315,11 +5529,12 @@ class ChartPane {
         if (!pt.time) pt.time = this.barIndexToTime(pt.barIndex);
       }
 
+      const finished = this.currentDrawing;
       this.pushDrawingSnapshot();
-      this.drawings.push(this.currentDrawing);
-      this.selectedDrawing = this.currentDrawing;
+      this.drawings.push(finished);
+      this.selectedDrawing = finished;
       if (this.onDrawingsUpdated) {
-        this.onDrawingsUpdated(this.drawings);
+        this.onDrawingsUpdated(this.drawings, { action: 'add', drawing: finished });
       }
       this.currentDrawing = null;
       this.waitingForSecondClick = false;
@@ -5436,15 +5651,13 @@ class ChartPane {
   }
 
   _handleDrawingToolMouseDown(x, y) {
-    const chartArea = this.getChartArea();
-    const visRange = this.getVisibleRange();
-    const priceRange = this.getPriceRange(visRange);
-    const barIdx = this.xToBarIndex(x);
-    const price = this.yToPrice(y, priceRange, chartArea.h);
-    const curTime = this.barIndexToTime(barIdx);
+    const pt = this._resolveChartPoint(x, y);
+    const barIdx = pt.barIndex;
+    const price = pt.price;
+    const curTime = pt.time;
 
     const tool = this.activeTool;
-    const newId = `drw_${Date.now()}`;
+    const newId = `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
     if (tool === 'long' || tool === 'short') {
       this.pushDrawingSnapshot();
@@ -5465,7 +5678,7 @@ class ChartPane {
       };
       this.drawings.push(d);
       this.selectedDrawing = d;
-      if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+      if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'add', drawing: d });
       this.activeTool = 'cursor';
       if (this.onToolReset) this.onToolReset();
       this.render();
@@ -5483,7 +5696,7 @@ class ChartPane {
       };
       this.drawings.push(d);
       this.selectedDrawing = d;
-      if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+      if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'add', drawing: d });
       this.activeTool = 'cursor';
       if (this.onToolReset) this.onToolReset();
       this.render();
@@ -5501,7 +5714,7 @@ class ChartPane {
         };
         this.drawings.push(d);
         this.selectedDrawing = d;
-        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'add', drawing: d });
       }
       this.activeTool = 'cursor';
       if (this.onToolReset) this.onToolReset();
@@ -5525,10 +5738,10 @@ class ChartPane {
   deleteSelectedDrawing() {
     if (!this.selectedDrawing) return false;
     this.pushDrawingSnapshot();
-    const id = this.selectedDrawing.id;
-    this.drawings = this.drawings.filter(d => d.id !== id);
+    const del = this.selectedDrawing;
+    this.drawings = this.drawings.filter(d => d.id !== del.id);
     this.selectedDrawing = null;
-    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'delete', drawing: del, id: del.id });
     this.render();
     return true;
   }
@@ -5576,6 +5789,7 @@ class ChartPane {
         if (this._longPressTimer) clearTimeout(this._longPressTimer);
         this._longPressTimer = setTimeout(() => {
           this._isLongPressCrosshair = true;
+          this.isDragging = false;
           if (typeof navigator !== 'undefined' && navigator.vibrate) {
             try { navigator.vibrate(15); } catch (_) {}
           }
@@ -5633,11 +5847,12 @@ class ChartPane {
 
       if (this._isLongPressCrosshair) {
         e.preventDefault();
+        this.isDragging = false;
         this._onMouseMove({ clientX: t.clientX, clientY: t.clientY });
         return;
       }
 
-      if (this.isDraggingDrawing && this.draggedHandle !== null && this.draggedHandle >= 0) {
+      if ((this.isDraggingDrawing && this.draggedHandle !== null && this.draggedHandle >= 0) || (this.currentDrawing && this.activeTool !== 'cursor')) {
         this._touchLoupe = { active: true, x: touchX, y: touchY };
       }
 

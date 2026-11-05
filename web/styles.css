@@ -680,6 +680,7 @@ body.dark-terminal {
   top: 0;
   left: 0;
   display: block;
+  touch-action: none;
 }
 
 .chart-legend {
@@ -840,6 +841,8 @@ body.dark-terminal {
   pointer-events: auto;
   user-select: none;
   backdrop-filter: blur(8px);
+  max-width: calc(100vw - 16px);
+  overflow-x: auto;
 }
 .floating-drawing-bar.hidden {
   display: none !important;
