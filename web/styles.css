@@ -3386,6 +3386,14 @@ html, body {
   font-size: 0.65rem;
 }
 
+.ob-depth-chart-wrap {
+  user-select: none;
+}
+
+.ob-depth-chart-wrap:hover #ob-depth-canvas {
+  background: rgba(0, 0, 0, 0.4);
+}
+
 /* ==========================================================================
    Global Rich Educational Tooltip (Modern Web WCAG 1.4.13 Compliant)
    ========================================================================== */

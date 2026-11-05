@@ -169,6 +169,22 @@
         </button>
         <div class="dropdown-menu theme-menu hidden" id="menu-theme-switcher">
           <div class="theme-menu-header">აირჩიეთ თემა (Select Theme)</div>
+          <button class="theme-option" data-theme="auto">
+            <div class="theme-opt-left">
+              <span class="theme-icon">🌓</span>
+              <div>
+                <strong>ავტომატური (Auto)</strong>
+                <small>სისტემური თემა (System OS)</small>
+              </div>
+            </div>
+            <div class="theme-swatch">
+              <span style="background: #ffffff; border: 1px solid #ccc;"></span>
+              <span style="background: #089981;"></span>
+              <span style="background: #0b0e14;"></span>
+              <span style="background: #10b981;"></span>
+            </div>
+          </button>
+
           <button class="theme-option active" data-theme="dark">
             <div class="theme-opt-left">
               <span class="theme-icon">🌙</span>
@@ -880,7 +896,7 @@
           </div>
           <span class="ob-imbalance" id="ob-imbalance-badge"
             data-tooltip-title="ბაზრის იმბალანსი (Order Book Imbalance)"
-            data-tooltip-body="ფორმულა: (Bids - Asks) / (Bids + Asks) * 100%. დადებითი პროცენტი (მწვანე) ნიშნავს მყიდველთა უპირატესობას და მოთხოვნის წნეხს, უარყოფითი (წითელი) — გამყიდველთა უპირატესობას.">0.0%</span>
+            data-tooltip-body="მყიდველებისა (Bids) და გამყიდველების (Asks) რეალური მოცულობის შეფარდება. 50%-ზე მეტი მწვანე ნიშნავს მოთხოვნის უპირატესობას.">⚖️ 50% / 50%</span>
         </div>
 
         <!-- Controls: View Mode, Tick Grouping, Chart Walls Toggle -->
@@ -893,9 +909,12 @@
             <label for="ob-tick-group" class="ob-tick-label">ბიჯი:</label>
             <select id="ob-tick-group" class="ob-tick-select" title="ფასის დაჯგუფება (Tick Aggregation)">
               <option value="auto" selected>Auto</option>
+              <option value="0.01">0.01</option>
               <option value="0.1">0.1</option>
               <option value="1">1.0</option>
+              <option value="5">5.0</option>
               <option value="10">10</option>
+              <option value="25">25</option>
               <option value="50">50</option>
               <option value="100">100</option>
             </select>
@@ -908,7 +927,7 @@
         <!-- Buy / Sell Pressure Bar -->
         <div class="ob-pressure-wrap"
           data-tooltip-title="მოთხოვნა-მიწოდების წნეხი (Buy vs Sell Pressure)"
-          data-tooltip-body="ტოპ 100 ორდერის ჯამური მოცულობის განაწილება მყიდველებსა და გამყიდველებს შორის დოლარებში ($) და პროცენტულად.">
+          data-tooltip-body="ნაჩვენები ორდერების ჯამური მოცულობის განაწილება მყიდველებსა და გამყიდველებს შორის დოლარებში ($) და პროცენტულად.">
           <div class="ob-pressure-labels">
             <span class="ob-bid-label"><strong id="ob-bid-pct">50%</strong> (<span id="ob-bid-usd">$0</span>)</span>
             <span class="ob-ask-label">(<span id="ob-ask-usd">$0</span>) <strong id="ob-ask-pct">50%</strong></span>
@@ -917,6 +936,12 @@
             <div class="ob-pressure-fill-bid" id="ob-pressure-bid" style="width: 50%;"></div>
             <div class="ob-pressure-fill-ask" id="ob-pressure-ask" style="width: 50%;"></div>
           </div>
+        </div>
+
+        <!-- Interactive Market Depth Chart (Mountain Curve) -->
+        <div class="ob-depth-chart-wrap" id="ob-depth-chart-wrap" style="padding: 4px 8px; background: rgba(0,0,0,0.25); border-bottom: 1px solid var(--border-color); position: relative;">
+          <canvas id="ob-depth-canvas" width="280" height="95" style="width: 100%; height: 95px; display: block; border-radius: 4px; cursor: crosshair;"></canvas>
+          <div id="ob-depth-tooltip" style="position: absolute; display: none; pointer-events: none; background: rgba(15, 23, 42, 0.95); border: 1px solid #38bdf8; border-radius: 4px; padding: 2px 6px; font-size: 0.65rem; color: #f8fafc; font-family: var(--font-mono); z-index: 10; white-space: nowrap; box-shadow: 0 4px 6px rgba(0,0,0,0.4);"></div>
         </div>
 
         <!-- Column Headers -->
@@ -929,7 +954,7 @@
             data-tooltip-body="ამ ფასის დონეზე განთავსებული აქტივის საერთო რაოდენობა.">რაოდ.</span>
           <span class="ob-col-total"
             data-tooltip-title="კუმულაციური ჯამი ($)"
-            data-tooltip-body="მოცულობის კუმულაციური ჯამი საუკეთესო ფასიდან მოცემულ დონემდე დოლარებში.">ჯამი ($)</span>
+            data-tooltip-body="მოცულობის კუმულაციური ჯამი საუკეთესო ფასიდან (სპრედიდან) მოცემულ დონემდე დოლარებში.">ჯამი ($)</span>
         </div>
 
         <div class="ob-ladder-container">
@@ -950,7 +975,10 @@
           <!-- Populated by JavaScript -->
         </div>
         <div style="border-top: 1px solid #334155; margin-top: 8px; padding-top: 8px;">
-          <div style="font-size: 0.75rem; font-weight: 600; color: #94a3b8; margin-bottom: 4px;">⚡ Recent Trigger History:</div>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <span style="font-size: 0.75rem; font-weight: 600; color: #94a3b8;">⚡ Recent Trigger History:</span>
+            <button id="btn-clear-alert-history" class="btn btn-ghost btn-xs" style="padding: 1px 5px; font-size: 0.65rem; color: #64748b;" title="ისტორიის გასუფთავება">გასუფთავება</button>
+          </div>
           <div id="alerts-history-container" style="max-height: 140px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; font-size: 0.75rem;">
             <div class="text-muted" style="padding: 4px;">No alerts triggered yet.</div>
           </div>
@@ -1635,7 +1663,7 @@
   <dialog class="native-modal" id="dialog-alert">
     <div class="modal-box">
       <div class="modal-header">
-        <h3>🔔 Create Price Alert</h3>
+        <h3>🔔 Create Smart Alert</h3>
         <button class="btn-close-dialog" data-close="dialog-alert">✕</button>
       </div>
       <div class="modal-body">
@@ -1646,26 +1674,30 @@
         <div class="field">
           <label>Condition</label>
           <select id="alert-condition" class="form-select">
-            <option value="CROSS_ABOVE">Price Crosses Above ($)</option>
-            <option value="CROSS_BELOW">Price Crosses Below ($)</option>
-            <option value="RSI_OVERBOUGHT">RSI Crosses Above 70 (Overbought)</option>
-            <option value="RSI_OVERSOLD">RSI Crosses Below 30 (Oversold)</option>
-            <option value="EMA_CROSS_BULL">EMA 9 Crosses Above EMA 21 (Bullish Cross)</option>
-            <option value="EMA_CROSS_BEAR">EMA 9 Crosses Below EMA 21 (Bearish Cross)</option>
-            <option value="SUPERTREND_FLIP">SuperTrend Direction Flip (Bull/Bear)</option>
-            <option value="SCRIPT_CONDITION">Custom Script alertcondition()</option>
+            <option value="PRICE_CROSS">ფასის გადაკვეთა — ნებისმიერი ($)</option>
+            <option value="CROSS_ABOVE">ფასის გადაკვეთა ზემოთ ▲ ($)</option>
+            <option value="CROSS_BELOW">ფასის გადაკვეთა ქვემოთ ▼ ($)</option>
+            <option value="RSI_ABOVE">RSI ≥ 70 (Overbought / ზედმეტად ნაყიდი)</option>
+            <option value="RSI_BELOW">RSI ≤ 30 (Oversold / ზედმეტად გაყიდული)</option>
+            <option value="EMA_CROSS_BULL">EMA 9 კვეთს EMA 21-ს ზემოთ 🟢 (Bullish)</option>
+            <option value="EMA_CROSS_BEAR">EMA 9 კვეთს EMA 21-ს ქვემოთ 🔴 (Bearish)</option>
+            <option value="MACD_BULL_CROSS">MACD კვეთს სიგნალს ზემოთ 🟢 (Bullish)</option>
+            <option value="MACD_BEAR_CROSS">MACD კვეთს სიგნალს ქვემოთ 🔴 (Bearish)</option>
+            <option value="SUPERTREND_BULL">SuperTrend აღმავალი ფლიპი 🟢 (Bull)</option>
+            <option value="SUPERTREND_BEAR">SuperTrend დაღმავალი ფლიპი 🔴 (Bear)</option>
+            <option value="SCRIPT_ALERT">Pine სკრიპტის alertcondition()</option>
           </select>
         </div>
         <div class="field" id="field-alert-price">
-          <label>Target Price ($)</label>
+          <label id="alert-price-label">სამიზნე ფასი ($)</label>
           <input type="number" id="alert-price" class="form-input" step="any" placeholder="Target Price">
         </div>
         <div style="display: flex; gap: 8px;">
           <div class="field" style="flex: 1;">
             <label>Frequency</label>
             <select id="alert-repeat-mode" class="form-select">
-              <option value="ONCE">Only Once</option>
-              <option value="REPEAT">Repeat (Every Time)</option>
+              <option value="ONCE">Only Once (ერთჯერადი)</option>
+              <option value="REPEAT">Repeat (განმეორებითი)</option>
             </select>
           </div>
           <div class="field" style="flex: 1;">
@@ -1677,9 +1709,10 @@
           <label>Alert Message</label>
           <input type="text" id="alert-message" class="form-input" placeholder="Notification Note">
         </div>
-        <div style="display: flex; justify-content: space-between; align-items: center; padding-top: 4px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; padding-top: 6px; flex-wrap: wrap; gap: 6px;">
           <button type="button" id="btn-request-browser-notify" class="btn btn-xs btn-toolbar">🔔 Enable Browser Notifications</button>
-          <span id="browser-notify-status" style="font-size: 0.7rem; color: #94a3b8;">Standard Beep</span>
+          <button type="button" id="btn-test-alert-sound" class="btn btn-xs btn-ghost" title="ხმის შემოწმება">🔊 ხმის ტესტი</button>
+          <span id="browser-notify-status" style="font-size: 0.7rem; color: #94a3b8; width: 100%; text-align: right;">Standard Beep</span>
         </div>
       </div>
       <div class="modal-footer">

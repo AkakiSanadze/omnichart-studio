@@ -119,6 +119,10 @@ class ChartPane {
       refLine: '#2c4740',
       crosshairTagBg: '#2dd4bf',
       crosshairTagText: '#0b1210'
+    },
+    get auto() {
+      const isLight = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+      return isLight ? this.light : this.dark;
     }
   };
 
@@ -149,6 +153,10 @@ class ChartPane {
         pocColor: '#f7931a'
       }
     }, options);
+
+    if (typeof this.options.theme === 'string') {
+      this.options.theme = ChartPane.THEMES[this.options.theme] || ChartPane.THEMES.dark;
+    }
 
     this.candles = [];
     this.drawings = [];
@@ -1552,7 +1560,7 @@ class ChartPane {
     const chartArea = this.getChartArea();
     const chartW = chartArea.w;
     // Cap bar width to keep it clear of the candle area
-    const maxWallW = Math.min(65, Math.floor(chartW * 0.14));
+    const maxWallW = Math.min(80, Math.floor(chartW * 0.18));
 
     ctx.save();
 
@@ -1560,18 +1568,24 @@ class ChartPane {
     const candidates = [];
     for (const w of (this.orderbook.bidWalls || [])) {
       if (w.price >= priceRange.min && w.price <= priceRange.max) {
-        candidates.push({ ...w, type: 'BID', color: '#10b981', bg: 'rgba(16, 185, 129, 0.22)' });
+        candidates.push({ ...w, type: 'BID', color: '#10b981', bg: 'rgba(16, 185, 129, 0.28)' });
       }
     }
     for (const w of (this.orderbook.askWalls || [])) {
       if (w.price >= priceRange.min && w.price <= priceRange.max) {
-        candidates.push({ ...w, type: 'ASK', color: '#ef4444', bg: 'rgba(239, 68, 68, 0.22)' });
+        candidates.push({ ...w, type: 'ASK', color: '#ef4444', bg: 'rgba(239, 68, 68, 0.28)' });
       }
     }
 
-    // 2. Cap label count: show top N volume levels only (top 6 largest USD levels)
+    if (candidates.length === 0) {
+      ctx.restore();
+      return;
+    }
+
+    // 2. Cap label count: show top N volume levels only (top 8 largest USD levels)
     candidates.sort((a, b) => (b.usd || 0) - (a.usd || 0));
-    const topWalls = candidates.slice(0, 6);
+    const topWalls = candidates.slice(0, 8);
+    const maxCandidateUsd = Math.max(10000, ...topWalls.map(w => w.usd || 0));
 
     // 3. Map y-positions and sort vertically for vertical collision avoidance
     const wallsWithY = topWalls.map(w => ({
@@ -1580,15 +1594,16 @@ class ChartPane {
     })).sort((a, b) => a.y - b.y);
 
     const renderedLabelYs = [];
-    const minLabelSpacing = 16; // Minimum vertical pixel spacing between labels
+    const minLabelSpacing = 15; // Minimum vertical pixel spacing between labels
 
     for (const w of wallsWithY) {
       if (w.y < 6 || w.y > areaH - 6) continue;
-      const wPx = Math.max(12, Math.min(maxWallW, Math.floor(((w.usd || 1000) / 500000) * maxWallW + 15)));
+      const wPx = Math.max(14, Math.min(maxWallW, Math.floor(((w.usd || 1000) / maxCandidateUsd) * maxWallW)));
+      const startX = chartW - wPx;
 
-      // Draw subtle liquidity wall bar
+      // Draw liquidity wall bar anchored to the right price axis edge
       ctx.fillStyle = w.bg;
-      ctx.fillRect(0, w.y - 2, wPx, 4);
+      ctx.fillRect(startX, w.y - 3, wPx, 6);
 
       // Vertical collision check: skip label text if overlapping or space is too tight
       const overlaps = renderedLabelYs.some(prevY => Math.abs(w.y - prevY) < minLabelSpacing);
@@ -1596,8 +1611,9 @@ class ChartPane {
         renderedLabelYs.push(w.y);
         ctx.fillStyle = w.color;
         ctx.font = '9px JetBrains Mono, monospace';
-        ctx.textAlign = 'left';
-        ctx.fillText(`${w.type} $${((w.usd || 0) / 1000).toFixed(0)}k`, wPx + 5, w.y + 3);
+        ctx.textAlign = 'right';
+        const labelText = `${w.type} $${((w.usd || 0) / 1000).toFixed(0)}k`;
+        ctx.fillText(labelText, startX - 4, w.y + 3);
       }
     }
 
@@ -2842,19 +2858,25 @@ class ChartPane {
 
     for (const a of this.activeAlerts) {
       if (a.symbol !== this.options.symbol || !a.active) continue;
-      const y = this.priceToY(a.target_price, priceRange, areaH);
+      const targetP = typeof a.target_price === 'number' ? a.target_price : parseFloat(a.target_price || 0);
+      const isPriceCond = ['PRICE_CROSS', 'CROSS_ABOVE', 'CROSS_BELOW', 'DRAWING_CROSS'].includes(a.condition);
+      if (!isPriceCond || targetP <= 0 || targetP < priceRange.min || targetP > priceRange.max) continue;
+
+      const y = this.priceToY(targetP, priceRange, areaH);
       ctx.strokeStyle = '#f59e0b';
       ctx.lineWidth = 1.2;
-      ctx.setLineDash([2, 2]);
+      ctx.setLineDash([3, 3]);
       ctx.beginPath();
       ctx.moveTo(0, y);
       ctx.lineTo(chartW, y);
       ctx.stroke();
 
       ctx.fillStyle = '#f59e0b';
-      ctx.font = '9px JetBrains Mono, monospace';
-      ctx.fillText(`🔔 ALERT ${this.formatPrice(a.target_price)}`, chartW - 130, y - 4);
+      ctx.font = 'bold 9px JetBrains Mono, monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(`🔔 ALERT ${this.formatPrice(targetP)}`, chartW - 8, y - 4);
     }
+    ctx.setLineDash([]);
   }
 
   _drawRefHLine(y, chartW) {

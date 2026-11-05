@@ -123,20 +123,55 @@
 
     // --- 2. Smart Alerts 2.0 & Browser Notifications ---
     setupSmartAlerts() {
-      const btnNotif = document.getElementById('btn-request-notifications');
+      const btnNotif = document.getElementById('btn-request-browser-notify') || document.getElementById('btn-request-notifications');
+      const notifyStatus = document.getElementById('browser-notify-status');
+      const btnTestSound = document.getElementById('btn-test-alert-sound');
+      const btnClearHistory = document.getElementById('btn-clear-alert-history');
+
+      if (btnTestSound) {
+        btnTestSound.addEventListener('click', () => {
+          if (this.app && typeof this.app.playAudioPing === 'function') {
+            this.app.playAudioPing('alert');
+            this.app.showToast('🔊 ალერტის ხმა შემოწმებულია', 'info', 1800);
+          }
+        });
+      }
+
+      if (btnClearHistory) {
+        btnClearHistory.addEventListener('click', () => {
+          localStorage.removeItem('ocs.alert_history');
+          this.renderAlertHistory();
+          if (this.app && typeof this.app.showToast === 'function') {
+            this.app.showToast('ალერტების ისტორია გასუფთავდა', 'info', 1500);
+          }
+        });
+      }
+
       if (btnNotif && typeof Notification !== 'undefined') {
         const updateNotifBtn = () => {
           if (Notification.permission === 'granted') {
             btnNotif.textContent = '🔔 Notifications Active';
             btnNotif.classList.remove('btn-ghost');
             btnNotif.classList.add('btn-primary-soft');
-            btnNotif.style.opacity = '0.85';
+            btnNotif.style.opacity = '0.9';
+            if (notifyStatus) {
+              notifyStatus.textContent = 'Active (Sound + Notification)';
+              notifyStatus.style.color = '#10b981';
+            }
           } else if (Notification.permission === 'denied') {
             btnNotif.textContent = '🔕 Notifications Blocked';
             btnNotif.disabled = true;
+            if (notifyStatus) {
+              notifyStatus.textContent = 'Blocked in browser settings';
+              notifyStatus.style.color = '#ef4444';
+            }
           } else {
             btnNotif.textContent = '🔔 Enable Desktop Notifications';
             btnNotif.disabled = false;
+            if (notifyStatus) {
+              notifyStatus.textContent = 'Standard Audio Beep';
+              notifyStatus.style.color = '#94a3b8';
+            }
           }
         };
 
@@ -147,15 +182,23 @@
             const perm = await Notification.requestPermission();
             updateNotifBtn();
             if (perm === 'granted') {
-              this.app.showToast('Desktop notifications enabled!', 'success');
+              this.app.showToast('ნოთიფიკაციები წარმატებით გააქტიურდა!', 'success');
               try {
-                new Notification('OmniChart Studio', {
-                  body: 'Desktop notifications are active for price, indicator, and script alerts.',
-                  icon: 'icons/icon-192.png'
-                });
+                if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+                  const reg = await navigator.serviceWorker.ready;
+                  reg.showNotification('OmniChart Studio', {
+                    body: 'შეტყობინებები ჩართულია ფასის და ინდიკატორების ალერტებისთვის.',
+                    icon: 'icons/icon-192.png'
+                  });
+                } else {
+                  new Notification('OmniChart Studio', {
+                    body: 'შეტყობინებები ჩართულია ფასის და ინდიკატორების ალერტებისთვის.',
+                    icon: 'icons/icon-192.png'
+                  });
+                }
               } catch (e) {}
             } else if (perm === 'denied') {
-              this.app.showToast('Notifications blocked in browser settings', 'warn');
+              this.app.showToast('ნოთიფიკაციები დაბლოკილია ბრაუზერის პარამეტრებში', 'warn');
             }
           } catch (e) {
             console.error('Notification request error:', e);
@@ -165,7 +208,6 @@
 
       // Dialog condition changes: dynamic placeholders & inputs
       const condSelect = document.getElementById('alert-condition');
-      const priceGroup = document.getElementById('alert-price-group');
       const priceLabel = document.getElementById('alert-price-label');
       const priceInput = document.getElementById('alert-price');
 
@@ -173,23 +215,25 @@
         condSelect.addEventListener('change', () => {
           const val = condSelect.value;
           if (val === 'RSI_ABOVE') {
-            priceLabel.textContent = 'RSI Overbought Level (≥)';
+            priceLabel.textContent = 'RSI Overbought დონე (≥)';
             priceInput.value = '70';
-            priceInput.placeholder = 'e.g. 70';
+            priceInput.placeholder = 'მაგ. 70';
           } else if (val === 'RSI_BELOW') {
-            priceLabel.textContent = 'RSI Oversold Level (≤)';
+            priceLabel.textContent = 'RSI Oversold დონე (≤)';
             priceInput.value = '30';
-            priceInput.placeholder = 'e.g. 30';
-          } else if (val.startsWith('CROSS_') || val === 'DRAWING_CROSS') {
-            priceLabel.textContent = 'Target Price ($)';
+            priceInput.placeholder = 'მაგ. 30';
+          } else if (val === 'PRICE_CROSS' || val.startsWith('CROSS_') || val === 'DRAWING_CROSS') {
+            priceLabel.textContent = 'სამიზნე ფასი ($)';
             const activePane = this.app.state ? this.app.state.panes[this.app.state.activeSlotIndex] : null;
             const lastCandle = activePane?.candles[activePane.candles.length - 1];
-            if (lastCandle) priceInput.value = lastCandle.close.toFixed(2);
-            priceInput.placeholder = 'Target Price';
+            if (lastCandle && (!priceInput.value || priceInput.value === '0' || priceInput.value === '70' || priceInput.value === '30')) {
+              priceInput.value = lastCandle.close.toFixed(2);
+            }
+            priceInput.placeholder = 'სამიზნე ფასი ($)';
           } else {
-            priceLabel.textContent = 'Optional Reference Price ($)';
+            priceLabel.textContent = 'დამატებითი ფილტრის ფასი ($) / არააუცილებელი';
             priceInput.value = '0';
-            priceInput.placeholder = '0 (Automatic indicator trigger)';
+            priceInput.placeholder = '0 (ავტომატური ინდიკატორის სიგნალი)';
           }
         });
       }

@@ -655,7 +655,7 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: in
 
 # --- 2. Orderbook Depth & Liquidity Walls ---
 
-def get_orderbook_walls(symbol: str = "BTCUSDT", limit: int = 100) -> dict:
+def get_orderbook_walls(symbol: str = "BTCUSDT", limit: int = 500) -> dict:
     sym = symbol.upper().strip()
     cache_key = f"ob:{sym}:{limit}"
     cached = _cache_get(cache_key, _CACHE_TTL["orderbook"])
@@ -663,24 +663,39 @@ def get_orderbook_walls(symbol: str = "BTCUSDT", limit: int = 100) -> dict:
         return cached
 
     if is_crypto_symbol(sym):
+        # 1. Primary: Binance Spot Depth (500 levels for deep aggregation)
         try:
-            lim = 100 if limit <= 100 else 500
+            lim = 500 if limit >= 100 else 100
             url = f"https://api.binance.com/api/v3/depth?symbol={urllib.parse.quote(sym)}&limit={lim}"
             raw = _http_get_json(url, timeout=5.0)
             bids = [[float(p), float(q)] for p, q in (raw.get("bids") or [])]
             asks = [[float(p), float(q)] for p, q in (raw.get("asks") or [])]
             if bids and asks:
-                return _cache_set(cache_key, _analyze_orderbook(sym, bids, asks))
+                return _cache_set(cache_key, _analyze_orderbook(sym, bids, asks, source="BINANCE"))
         except Exception:
             pass
 
-    # Synthetic depth around latest candle price if non-crypto or offline
+        # 2. Fallback: Bybit Spot Orderbook (up to 200 levels)
+        try:
+            url = f"https://api.bybit.com/v5/market/orderbook?category=spot&symbol={urllib.parse.quote(sym)}&limit=200"
+            res = _http_get_json(url, timeout=5.0)
+            result_obj = res.get("result") or {}
+            raw_bids = result_obj.get("b") or []
+            raw_asks = result_obj.get("a") or []
+            bids = [[float(p), float(q)] for p, q in raw_bids]
+            asks = [[float(p), float(q)] for p, q in raw_asks]
+            if bids and asks:
+                return _cache_set(cache_key, _analyze_orderbook(sym, bids, asks, source="BYBIT"))
+        except Exception:
+            pass
+
+    # 3. Synthetic depth around latest candle price if non-crypto or offline
     kdata = get_klines(sym, "15m", 20)
     candles = kdata.get("candles") or []
     mid = candles[-1]["close"] if candles else 100.0
-    step = max(mid * 0.0005, 0.01)
-    bids = [[round(mid - (i + 1) * step, 4), round(1.5 + (i % 7) * 2.2, 3)] for i in range(40)]
-    asks = [[round(mid + (i + 1) * step, 4), round(1.4 + (i % 6) * 2.1, 3)] for i in range(40)]
+    step = max(mid * 0.0004, 0.01)
+    bids = [[round(mid - (i + 1) * step, 4), round(1.2 + (i % 9) * 1.8 + (15 if i % 12 == 0 else 0), 3)] for i in range(100)]
+    asks = [[round(mid + (i + 1) * step, 4), round(1.1 + (i % 8) * 1.7 + (14 if i % 13 == 0 else 0), 3)] for i in range(100)]
     return _cache_set(cache_key, _analyze_orderbook(sym, bids, asks, source="SYNTHETIC"))
 
 
@@ -692,8 +707,8 @@ def _analyze_orderbook(symbol: str, bids: list, asks: list, source: str = "BINAN
     denom = total_bid_usd + total_ask_usd
     imbalance = ((total_bid_usd - total_ask_usd) / denom) if denom > 0 else 0.0
 
-    top_bids = sorted(bids, key=lambda x: x[0] * x[1], reverse=True)[:8]
-    top_asks = sorted(asks, key=lambda x: x[0] * x[1], reverse=True)[:8]
+    top_bids = sorted(bids, key=lambda x: x[0] * x[1], reverse=True)[:12]
+    top_asks = sorted(asks, key=lambda x: x[0] * x[1], reverse=True)[:12]
 
     best_bid = bids[0][0] if bids else 0.0
     best_ask = asks[0][0] if asks else 0.0
@@ -712,8 +727,8 @@ def _analyze_orderbook(symbol: str, bids: list, asks: list, source: str = "BINAN
         "imbalance": round(imbalance, 4),
         "bidWalls": [{"price": p, "qty": q, "usd": round(p * q, 2)} for p, q in top_bids],
         "askWalls": [{"price": p, "qty": q, "usd": round(p * q, 2)} for p, q in top_asks],
-        "bids": bids[:25],
-        "asks": asks[:25]
+        "bids": bids[:200],
+        "asks": asks[:200]
     }
 
 
