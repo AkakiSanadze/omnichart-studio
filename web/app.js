@@ -644,6 +644,24 @@
         "plotBand(upperZone, lowerZone, { name: 'Halving Profit Zone', color: '#10b981', fill: 'rgba(16, 185, 129, 0.12)' });\n"
       ),
       updatedAt: new Date().toISOString()
+    },
+    {
+      id: 13,
+      name: "Bloodbath & Tattoo Sentiment Index",
+      overlay: false,
+      enabled: false,
+      params: { length: 20, rsiLength: 14, bloodLevel: 15, tattooLevel: 85, wickConfirm: true, showOnMainChart: true },
+      code: (
+        "// 10. Bloodbath & Tattoo Sentiment Index (Contrarian Climax Detector)\n" +
+        "// @version=5\n" +
+        "indicator('Bloodbath & Tattoo Sentiment', overlay=false)\n" +
+        "length = input.int(20, 'Length')\n" +
+        "rsiLength = input.int(14, 'RSI Length')\n" +
+        "bloodLevel = input.int(15, 'Bloodbath Level (Extreme Fear)')\n" +
+        "tattooLevel = input.int(85, 'Tattoo Level (Extreme Greed)')\n" +
+        "wickConfirm = input.bool(true, 'Require Wick Absorption / Reversal')\n"
+      ),
+      updatedAt: new Date().toISOString()
     }
   ];
 
@@ -4661,6 +4679,15 @@
         "  }\n" +
         "}\n\n" +
         "plotBand(upperZone, lowerZone, { name: 'Halving Profit Zone', color: '#10b981', fill: 'rgba(16, 185, 129, 0.12)' });\n"
+      ),
+      sentiment_extreme: (
+        "// 10. Bloodbath & Tattoo Sentiment Index (Contrarian Climax Detector)\n" +
+        "// @version=5\n" +
+        "indicator('Bloodbath & Tattoo Sentiment', overlay=false)\n" +
+        "length = input.int(20, 'Length')\n" +
+        "rsiLength = input.int(14, 'RSI Length')\n" +
+        "bloodLevel = input.int(15, 'Bloodbath Level (≤ 15)')\n" +
+        "tattooLevel = input.int(85, 'Tattoo Level (≥ 85)')\n"
       )
     };
 
@@ -5003,6 +5030,7 @@
       { id: 'ind-global-liquidity', type: 'GLOBAL_LIQUIDITY', overlay: false, params: { smaLength: 14, rocLength: 14 } },
       { id: 'ind-global-m2', type: 'GLOBAL_M2', overlay: false, params: { smaLength: 10 } },
       { id: 'ind-uvov', type: 'UVOV', overlay: false, params: { length: 20, overBought: 70, overSold: 30 } },
+      { id: 'ind-sentiment-extreme', type: 'SENTIMENT_EXTREME', overlay: false, params: { length: 20, rsiLength: 14, bloodLevel: 15, tattooLevel: 85, wickConfirm: true, showOnMainChart: true } },
 
       // Multi-Timeframe Indicators (2)
       { id: 'ind-mtf-ema', type: 'MTF_EMA', overlay: true, params: { period: 50, color: '#f59e0b', width: 2 } },
@@ -5058,7 +5086,7 @@
               getHigherTfCandlesSync(activePane.options.symbol, higherTF, () => activePane.render());
             }
 
-            if (el.checked && ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO'].includes(mapping.type)) {
+            if (el.checked && ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO', 'SENTIMENT_EXTREME'].includes(mapping.type)) {
               if (!activePane._futuresMetrics || activePane._futuresMetrics.symbol !== activePane.options.symbol) {
                 apiFetch(`/api/futures?symbol=${encodeURIComponent(activePane.options.symbol)}&interval=${activePane.options.interval}&limit=200`)
                   .then(r => r.json())
@@ -5328,6 +5356,13 @@
             if (res && res.plots) {
               res.plots.forEach(pl => {
                 indColumns.push({ label: `Halving ${pl.name || 'Cycle'}`, values: pl.series });
+              });
+            }
+          } else if (type === 'SENTIMENT_EXTREME') {
+            const res = IndicatorsEngine.calculateSentimentExtreme(candles, params, activePane._futuresMetrics);
+            if (res && res.plots) {
+              res.plots.forEach(pl => {
+                indColumns.push({ label: `Sentiment Extreme ${pl.name || 'Index'}`, values: pl.series });
               });
             }
           } else {
@@ -6197,6 +6232,33 @@
           <input type="number" id="ind-set-halv-dca" class="form-input" min="50" max="300" value="${p.dcaWeeks || 135}">
         </div>
       `;
+    } else if (type === 'SENTIMENT_EXTREME') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Calculation Length (Period)</label>
+          <input type="number" id="ind-set-se-len" class="form-input" min="5" max="200" value="${p.length || 20}">
+        </div>
+        <div class="field">
+          <label>RSI Length</label>
+          <input type="number" id="ind-set-se-rsi" class="form-input" min="2" max="100" value="${p.rsiLength || 14}">
+        </div>
+        <div class="field">
+          <label>Bloodbath Level (Extreme Fear / Entry ≤)</label>
+          <input type="number" id="ind-set-se-blood" class="form-input" min="5" max="40" value="${p.bloodLevel || 15}">
+        </div>
+        <div class="field">
+          <label>Tattoo Level (Extreme Greed / Exit ≥)</label>
+          <input type="number" id="ind-set-se-tattoo" class="form-input" min="60" max="95" value="${p.tattooLevel || 85}">
+        </div>
+        <div class="field" style="display: flex; align-items: center; gap: 8px;">
+          <input type="checkbox" id="ind-set-se-wick" ${p.wickConfirm !== false ? 'checked' : ''}>
+          <label for="ind-set-se-wick" style="margin:0;">Require Candle Wick / Reversal Confirmation</label>
+        </div>
+        <div class="field" style="display: flex; align-items: center; gap: 8px;">
+          <input type="checkbox" id="ind-set-se-main" ${p.showOnMainChart !== false ? 'checked' : ''}>
+          <label for="ind-set-se-main" style="margin:0;">Project Signals & Tint on Main Chart</label>
+        </div>
+      `;
     } else if (type === 'MTF_EMA') {
       const curTf = p.higherTF || '1h';
       fieldsHtml += `
@@ -6419,6 +6481,19 @@
         if (!isNaN(st)) p.profitStartWeeks = st;
         if (!isNaN(en)) p.profitEndWeeks = en;
         if (!isNaN(dca)) p.dcaWeeks = dca;
+      } else if (type === 'SENTIMENT_EXTREME') {
+        const l = parseInt(dialog.querySelector('#ind-set-se-len')?.value);
+        const rsiL = parseInt(dialog.querySelector('#ind-set-se-rsi')?.value);
+        const bl = parseInt(dialog.querySelector('#ind-set-se-blood')?.value);
+        const tl = parseInt(dialog.querySelector('#ind-set-se-tattoo')?.value);
+        const wick = dialog.querySelector('#ind-set-se-wick')?.checked;
+        const main = dialog.querySelector('#ind-set-se-main')?.checked;
+        if (!isNaN(l)) p.length = l;
+        if (!isNaN(rsiL)) p.rsiLength = rsiL;
+        if (!isNaN(bl)) p.bloodLevel = bl;
+        if (!isNaN(tl)) p.tattooLevel = tl;
+        if (wick !== undefined) p.wickConfirm = wick;
+        if (main !== undefined) p.showOnMainChart = main;
       } else if (type === 'MTF_EMA') {
         const per = parseInt(dialog.querySelector('#ind-set-period')?.value);
         const htf = dialog.querySelector('#ind-set-highertf')?.value;
@@ -7729,6 +7804,22 @@
             triggered = true;
             triggerDesc = `SuperTrend შეიცვალა Bearish-ად (🔴 Red)`;
           }
+        } else if (a.condition === 'BLOODBATH_BUY') {
+          const se = IndicatorsEngine.calculateSentimentExtreme(candles, { length: 20, rsiLength: 14, bloodLevel: targetP > 0 ? targetP : 15, tattooLevel: 85 }, pane._futuresMetrics);
+          const sig = se.signals;
+          if (sig.bloodBuy[sig.bloodBuy.length - 1] || sig.bloodBuy[sig.bloodBuy.length - 2]) {
+            const lastVal = se.sentiment[se.sentiment.length - 1];
+            triggered = true;
+            triggerDesc = `🩸 Bloodbath Capitulation Climax! სენტიმენტი: ${lastVal !== null ? lastVal.toFixed(1) : '<= 15'}`;
+          }
+        } else if (a.condition === 'TATTOO_SELL') {
+          const se = IndicatorsEngine.calculateSentimentExtreme(candles, { length: 20, rsiLength: 14, bloodLevel: 15, tattooLevel: targetP > 0 ? targetP : 85 }, pane._futuresMetrics);
+          const sig = se.signals;
+          if (sig.tattooSell[sig.tattooSell.length - 1] || sig.tattooSell[sig.tattooSell.length - 2]) {
+            const lastVal = se.sentiment[se.sentiment.length - 1];
+            triggered = true;
+            triggerDesc = `💀 Tattoo Euphoria Climax! სენტიმენტი: ${lastVal !== null ? lastVal.toFixed(1) : '>= 85'}`;
+          }
         } else if (a.condition === 'DRAWING_CROSS') {
           if (targetP > 0 && candles.length >= 2) {
             const prevClose = candles[candles.length - 2].close;
@@ -8213,6 +8304,19 @@
           { id: 'factor', label: 'SuperTrend Factor', start: 1.5, end: 5.0, step: 0.5 }
         ]
       },
+      sentiment_extreme: {
+        settings: [
+          { id: 'bloodLevel', label: 'Bloodbath', def: 15, min: 5, max: 30, step: 1 },
+          { id: 'tattooLevel', label: 'Tattoo', def: 85, min: 70, max: 95, step: 1 },
+          { id: 'length', label: 'Period', def: 20, min: 5, max: 100, step: 1 }
+        ],
+        sweepOptions: [
+          { id: 'bloodLevel', label: 'Bloodbath ზღვარი (5..25)', start: 8, end: 22, step: 2 },
+          { id: 'tattooLevel', label: 'Tattoo ზღვარი (75..92)', start: 78, end: 92, step: 2 },
+          { id: 'length', label: 'Sentiment Period (10..30)', start: 10, end: 30, step: 2 },
+          { id: 'blood_tattoo', label: 'Bloodbath & Tattoo კომბინაცია', start: 10, end: 20, step: 2 }
+        ]
+      },
       current_editor: {
         settings: [],
         sweepOptions: [
@@ -8349,6 +8453,15 @@
           plot(st.supertrend, { name: 'SuperTrend', color: '#f59e0b' });
           plotshape(buy, { text: 'BUY', location: 'belowbar', color: '#10b981', shape: 'triangleup' });
           plotshape(sell, { text: 'SELL', location: 'abovebar', color: '#ef4444', shape: 'triangledown' });
+        `;
+      } else if (stratType === 'sentiment_extreme') {
+        return `
+          // @version=5
+          // Bloodbath & Tattoo Contrarian Reversal Strategy
+          indicator('Bloodbath & Tattoo Sentiment', overlay=false)
+          length = params.length || 20
+          bloodLevel = params.bloodLevel || 15
+          tattooLevel = params.tattooLevel || 85
         `;
       } else {
         return document.getElementById('script-editor')?.value || '';
@@ -8540,6 +8653,13 @@
           for (let s = fastVal + step; s <= Math.max(end * 2, fastVal + step * 8) + step * 0.001; s += step) {
             const slowVal = Math.round(s * 100) / 100;
             combinations.push(Object.assign({}, baseParams, { fast: fastVal, slow: slowVal }));
+          }
+        }
+      } else if (selectedParam === 'blood_tattoo') {
+        for (let b = start; b <= end + step * 0.001; b += step) {
+          const bloodVal = Math.round(b);
+          for (let t = 80; t <= 92; t += 2) {
+            combinations.push(Object.assign({}, baseParams, { bloodLevel: bloodVal, tattooLevel: t }));
           }
         }
       } else {

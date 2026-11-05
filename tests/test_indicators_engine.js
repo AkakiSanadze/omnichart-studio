@@ -320,6 +320,77 @@ console.log('Testing OmniChart Indicators Engine...');
   assert(halving.bands.length >= 2, 'Halving should have both Profit and DCA bands');
   console.log('✔ Custom Indicator 9: Bitcoin Halving Cycle Profit passed');
 
+  // Custom Indicator 10: Bloodbath & Tattoo Sentiment Index
+  const extremeSentiment = IndicatorsEngine.calculateSentimentExtreme(testCandles, { length: 20, rsiLength: 14, bloodLevel: 15, tattooLevel: 85 });
+  assert(extremeSentiment.success, 'Sentiment Extreme calculation must succeed');
+  assert.strictEqual(extremeSentiment.sentiment.length, testCandles.length, 'Sentiment length must match candles length');
+  assert(extremeSentiment.plots.length >= 2, 'Must include at least Sentiment Index and Signal Pulse plots');
+  assert(extremeSentiment.hlines.length >= 5, 'Must include 5 tier levels (15, 30, 50, 70, 85)');
+  assert(extremeSentiment.shapes.length >= 4, 'Must include sniper triggers and DCA/Trim dots shapes');
+
+  // Verify bounded [0, 100]
+  for (let i = 0; i < extremeSentiment.sentiment.length; i++) {
+    const v = extremeSentiment.sentiment[i];
+    if (v !== null) {
+      assert(v >= 0 && v <= 100, `Sentiment at index ${i} (${v}) must be within [0, 100]`);
+    }
+  }
+
+  // Crash capitulation scenario: 40 flat bars followed by a violent 35% plunge with massive volume shock and lower wick absorption
+  const crashCandles = [];
+  for (let i = 0; i < 40; i++) {
+    crashCandles.push({
+      time: 1700000000 + i * 3600,
+      open: 100,
+      high: 102,
+      low: 98,
+      close: 100,
+      volume: 1000
+    });
+  }
+  // Plunge bars
+  crashCandles.push({
+    time: 1700000000 + 40 * 3600,
+    open: 100,
+    high: 100,
+    low: 80,
+    close: 82,
+    volume: 5000
+  });
+  crashCandles.push({
+    time: 1700000000 + 41 * 3600,
+    open: 82,
+    high: 83,
+    low: 65,
+    close: 68,
+    volume: 8000
+  });
+  // Climax capitulation bar with heavy lower absorption wick (open 68, high 72, low 50, close 66 -> lower wick = 66-50 = 16 / range 22 = 72.7%)
+  crashCandles.push({
+    time: 1700000000 + 42 * 3600,
+    open: 68,
+    high: 72,
+    low: 50,
+    close: 66,
+    volume: 15000
+  });
+  // Follow-through green bounce candle
+  crashCandles.push({
+    time: 1700000000 + 43 * 3600,
+    open: 66,
+    high: 75,
+    low: 65,
+    close: 74,
+    volume: 6000
+  });
+
+  const crashRes = IndicatorsEngine.calculateSentimentExtreme(crashCandles, { length: 15, rsiLength: 7, bloodLevel: 25, tattooLevel: 80 });
+  const hasBloodbath = crashRes.inBloodbath.some(Boolean);
+  assert(hasBloodbath, 'Crash scenario must push indicator into inBloodbath zone (<= 25)');
+  const hasBloodBuy = crashRes.signals.bloodBuy.some(Boolean);
+  assert(hasBloodBuy, 'Crash scenario with lower absorption wick must trigger 🩸 BLOOD BUY signal');
+  console.log('✔ Custom Indicator 10: Bloodbath & Tattoo Sentiment Index passed');
+
   // (10) Test running user Pine Script source directly through runCustomScript
   const pineScripts = [
     '//@version=5\nindicator("Adaptive EFV Indicator", shorttitle="AdaptEFV", overlay=false)',
@@ -330,14 +401,15 @@ console.log('Testing OmniChart Indicators Engine...');
     '//@version=5\nindicator("Global Liquidity Index for Crypto", overlay=false)',
     '//@version=6\nindicator("Global M2 Money Supply (USD) with 10 SMA", overlay=false)',
     '//@version=5\nindicator("Undervalued-Overvalued Indicator", shorttitle="UV-OV")',
-    '//@version=5\nindicator(title="Bitcoin Halving Cycle Profit", overlay=true)'
+    '//@version=5\nindicator(title="Bitcoin Halving Cycle Profit", overlay=true)',
+    '//@version=5\nindicator("Bloodbath & Tattoo Sentiment", overlay=false)'
   ];
 
   for (let idx = 0; idx < pineScripts.length; idx++) {
     const res = IndicatorsEngine.runCustomScript(pineScripts[idx], testCandles);
     assert(res.success, `Pine Script #${idx + 1} execution must succeed`);
   }
-  console.log('✔ Direct Pine Script Execution for all 9 scripts passed');
+  console.log('✔ Direct Pine Script Execution for all 10 scripts passed');
 
   // (11) Test Script Studio JS Sandbox with ta.macd and overlay options
   const sandboxScript = `
@@ -427,6 +499,16 @@ console.log('Testing OmniChart Indicators Engine...');
   assert(optRes.best, 'Optimizer must return best parameter set');
   assert(optRes.best.params.fast !== undefined, 'Best params must contain fast parameter');
   console.log(`✔ Strategy Optimizer: best params=${JSON.stringify(optRes.best.params)}, best NetProfit=$${optRes.best.netProfit}`);
+
+  // Test Bloodbath & Tattoo Sentiment backtest execution
+  const seBtScript = `
+    // @version=5
+    // Bloodbath & Tattoo Contrarian Reversal Strategy
+    indicator('Bloodbath & Tattoo Sentiment', overlay=false)
+  `;
+  const seBtRes = IndicatorsEngine.runStrategyBacktest(seBtScript, crashCandles, { initialCapital: 10000 });
+  assert(seBtRes.success, 'Bloodbath & Tattoo backtest must execute successfully');
+  console.log(`✔ Strategy Tester with Bloodbath & Tattoo Sentiment: trades=${seBtRes.totalTrades}, finalEquity=$${seBtRes.finalEquity}`);
 }
 
-console.log('\nAll Indicator, Math, Security & 9 Custom Indicators test suites passed successfully! 🎉');
+console.log('\nAll Indicator, Math, Security & 10 Custom Indicators test suites passed successfully! 🎉');

@@ -374,6 +374,7 @@
                   <option value="global_m2">7. Global M2 Money Supply (USD)</option>
                   <option value="uvov">8. Undervalued-Overvalued (UV-OV)</option>
                   <option value="halving_profit">9. Bitcoin Halving Cycle Profit</option>
+                  <option value="sentiment_extreme">10. Bloodbath & Tattoo Sentiment Index</option>
                 </optgroup>
                 <optgroup label="Standard Templates">
                   <option value="ema_cross" selected>EMA Crossover + Signals</option>
@@ -536,6 +537,7 @@
                     <option value="ema_cross">EMA 20/50 Golden Cross</option>
                     <option value="rsi_reversal">RSI 30/70 Reversal</option>
                     <option value="supertrend">SuperTrend Trend Following</option>
+                    <option value="sentiment_extreme">🩸💀 Bloodbath & Tattoo Contrarian Reversal</option>
                     <option value="current_editor">Script from Studio Editor</option>
                   </select>
                 </div>
@@ -659,6 +661,8 @@
                       <option value="EMA_BEAR">EMA 9 < EMA 21 (Bearish)</option>
                       <option value="MACD_BULL">MACD Bullish Cross</option>
                       <option value="SUPERTREND_BULL">SuperTrend 🟢 Bull</option>
+                      <option value="BLOODBATH">🩸 Bloodbath Capitulation (&le; 15)</option>
+                      <option value="TATTOO_EUPHORIA">💀 Tattoo Euphoria (&ge; 85)</option>
                     </select>
                   </div>
                   <div class="field-inline">
@@ -1057,10 +1061,10 @@
           <button type="button" id="btn-clear-ind-search" class="btn-clear-search" title="გასუფთავება" style="display: none;">✕</button>
         </div>
         <div class="indicator-filter-chips">
-          <button type="button" class="chip-filter active" data-filter="all">ყველა (43)</button>
+          <button type="button" class="chip-filter active" data-filter="all">ყველა (44)</button>
           <button type="button" class="chip-filter" data-filter="overlay">გრაფიკის ფენები (21)</button>
-          <button type="button" class="chip-filter" data-filter="oscillator">ოსცილატორები (22)</button>
-          <button type="button" class="chip-filter" data-filter="custom">ქასტამ ინდიკატორები (9)</button>
+          <button type="button" class="chip-filter" data-filter="oscillator">ოსცილატორები (23)</button>
+          <button type="button" class="chip-filter" data-filter="custom">ქასტამ ინდიკატორები (10)</button>
           <button type="button" class="chip-filter" data-filter="mtf">მრავალ-TF (2)</button>
         </div>
       </div>
@@ -1337,7 +1341,7 @@
                 <span class="col-icon">📊</span>
                 <h4>ქვედა პანელის ოსცილატორები (Sub-pane Oscillators)</h4>
               </div>
-              <span class="col-badge">22 ოსცილატორი</span>
+              <span class="col-badge">23 ოსცილატორი</span>
             </div>
 
             <!-- MTF RSI -->
@@ -1443,6 +1447,18 @@
                 <div>
                   <div class="ind-name">Undervalued-Overvalued (UV-OV) <span class="color-dot" style="background: #10b981;"></span></div>
                   <div class="ind-desc">Percentage deviation from moving average baseline with overbought/oversold bands</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Custom Pine</span>
+            </label>
+
+            <!-- 9. Bloodbath & Tattoo Sentiment Index (Custom Pine) -->
+            <label class="ind-card" data-category="oscillator custom" data-name="bloodbath tattoo sentiment index panic hysteria euphoria capitulation სენტიმენტი პანიკა ბლუდბეთი ეიფორია ტატუ">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-sentiment-extreme">
+                <div>
+                  <div class="ind-name">Bloodbath & Tattoo Sentiment <span class="color-dot" style="background: #ef4444;"></span></div>
+                  <div class="ind-desc">პანიკის, ბლუდბეთის (≤ 15) და ეიფორიის/ტატუს (≥ 85) უკიდურესი სენტიმენტის ოსცილატორი</div>
                 </div>
               </div>
               <span class="ind-tag tag-custom">Custom Pine</span>
@@ -1685,6 +1701,8 @@
             <option value="MACD_BEAR_CROSS">MACD კვეთს სიგნალს ქვემოთ 🔴 (Bearish)</option>
             <option value="SUPERTREND_BULL">SuperTrend აღმავალი ფლიპი 🟢 (Bull)</option>
             <option value="SUPERTREND_BEAR">SuperTrend დაღმავალი ფლიპი 🔴 (Bear)</option>
+            <option value="BLOODBATH_BUY">🩸 Bloodbath Capitulation — შესვლის სიგნალი (≤ 15)</option>
+            <option value="TATTOO_SELL">💀 Tattoo Euphoria — გამოსვლის სიგნალი (≥ 85)</option>
             <option value="SCRIPT_ALERT">Pine სკრიპტის alertcondition()</option>
           </select>
         </div>

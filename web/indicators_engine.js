@@ -665,6 +665,9 @@ const IndicatorsEngine = (function () {
       if (trimmed.includes('Bitcoin Halving Cycle Profit') || trimmed.includes('drawHalving')) {
         return calculateHalvingProfit(candles, params);
       }
+      if (trimmed.includes('Bloodbath & Tattoo Sentiment') || trimmed.includes('SENTIMENT_EXTREME')) {
+        return calculateSentimentExtreme(candles, params);
+      }
     }
 
     const closes = getCloses(candles);
@@ -2364,6 +2367,249 @@ const IndicatorsEngine = (function () {
     };
   }
 
+  // 10. Bloodbath & Tattoo Sentiment Index (overlay=false with optional main-chart projections)
+  function calculateSentimentExtreme(candles, params = {}) {
+    if (!candles || candles.length === 0) {
+      return {
+        success: true,
+        overlay: false,
+        showOnMainChart: true,
+        bloodLevel: 15,
+        tattooLevel: 85,
+        inBloodbath: [],
+        inTattoo: [],
+        bloodBuy: [],
+        tattooSell: [],
+        buySignals: [],
+        sellSignals: [],
+        plots: [],
+        hlines: [],
+        fills: [],
+        shapes: [],
+        bands: []
+      };
+    }
+
+    const length = Number(params.length) || 20;
+    const rsiLen = Number(params.rsiLength) || 14;
+    const bloodLevel = Number(params.bloodLevel !== undefined ? params.bloodLevel : 15);
+    const tattooLevel = Number(params.tattooLevel !== undefined ? params.tattooLevel : 85);
+    const wickConfirm = params.wickConfirm !== false;
+    const showOnMainChart = params.showOnMainChart !== false;
+    const useDerivatives = params.useDerivatives !== false;
+
+    const n = candles.length;
+    const closes = getCloses(candles);
+    const opens = getOpens(candles);
+    const highs = getHighs(candles);
+    const lows = getLows(candles);
+    const volumes = getVolumes(candles);
+
+    // --- Pillar 1: Price Sigma Stretch (SMA20 Z-score + EMA50 ATR distance) ---
+    const ma20 = sma(closes, length);
+    const sd20 = stdev(closes, length);
+    const ema50 = ema(closes, Math.max(30, Math.round(length * 2.5)));
+    const atr14 = atr(candles, 14);
+
+    // --- Pillar 2: Multi-Momentum & Money Flow Saturation ---
+    const rFast = rsi(closes, Math.max(4, Math.round(rsiLen / 2)));
+    const rStd = rsi(closes, rsiLen);
+    const mfiVals = mfi(candles, rsiLen);
+    const wrVals = williamsR(candles, rsiLen);
+
+    // --- Pillar 3: Volume Climax & Volatility Shock Amplifier ---
+    const volSma = sma(volumes, length);
+    const atrSma = sma(atr14, Math.max(20, Math.round(length * 2)));
+
+    // --- Pillar 5 (Optional): Funding rate modifier ---
+    let fundingSeries = null;
+    if (useDerivatives && params.futuresMetrics && Array.isArray(params.futuresMetrics.funding) && params.futuresMetrics.funding.length > 0) {
+      const frRes = calculateFundingRate(candles, params.futuresMetrics.funding);
+      fundingSeries = frRes.rates;
+    } else if (useDerivatives && Array.isArray(params.fundingRates) && params.fundingRates.length === n) {
+      fundingSeries = params.fundingRates;
+    }
+
+    // Sentiment index arrays
+    const sentiment = new Array(n).fill(50);
+    const inBloodbath = new Array(n).fill(false);
+    const inTattoo = new Array(n).fill(false);
+    const bloodBuy = new Array(n).fill(false);
+    const tattooSell = new Array(n).fill(false);
+    const dcaBuyDots = new Array(n).fill(false);
+    const trimSellDots = new Array(n).fill(false);
+
+    let curStreak = 0;
+    let lastBuyBar = -999;
+    let lastSellBar = -999;
+
+    for (let i = 0; i < n; i++) {
+      // 1. Price stretch score (0..100)
+      const c = closes[i];
+      let zShort = 0;
+      if (sd20[i] !== null && sd20[i] > 0 && ma20[i] !== null) {
+        zShort = (c - ma20[i]) / sd20[i];
+      }
+      let zMed = zShort;
+      if (ema50[i] !== null && atr14[i] !== null && atr14[i] > 0) {
+        zMed = (c - ema50[i]) / (atr14[i] * 2.5);
+      }
+      const zComb = 0.6 * zShort + 0.4 * zMed;
+      const stretchScore = Math.max(0, Math.min(100, 50 + (zComb / 3.0) * 50));
+
+      // 2. Momentum saturation score (0..100)
+      const rf = rFast[i] !== null ? rFast[i] : 50;
+      const rs = rStd[i] !== null ? rStd[i] : 50;
+      const mf = mfiVals[i] !== null ? mfiVals[i] : 50;
+      const wr = wrVals[i] !== null ? wrVals[i] + 100 : 50;
+      const momScore = Math.max(0, Math.min(100, 0.30 * rf + 0.30 * rs + 0.25 * mf + 0.15 * wr));
+
+      // 3. Volume and volatility shock factor
+      const rvol = (volSma[i] !== null && volSma[i] > 0 && volumes[i] !== null) ? (volumes[i] / volSma[i]) : 1.0;
+      const ratr = (atrSma[i] !== null && atrSma[i] > 0 && atr14[i] !== null) ? (atr14[i] / atrSma[i]) : 1.0;
+      const shock = Math.max(-0.5, Math.min(2.5, (rvol - 1.0) * 0.55 + (ratr - 1.0) * 0.45));
+
+      // 4. Streak & Velocity score (0..100)
+      if (i > 0) {
+        if (closes[i] > closes[i - 1]) curStreak = Math.min(8, Math.max(1, curStreak + 1));
+        else if (closes[i] < closes[i - 1]) curStreak = Math.max(-8, Math.min(-1, curStreak - 1));
+        else curStreak = 0;
+      }
+      const pastIdx5 = Math.max(0, i - 5);
+      const velAtr = (atr14[i] !== null && atr14[i] > 0) ? (closes[i] - closes[pastIdx5]) / (atr14[i] * 2.5) : 0;
+      const vel = Math.max(-2.5, Math.min(2.5, velAtr));
+      const streakScore = Math.max(0, Math.min(100, 50 + curStreak * 3.5 + vel * 18));
+
+      // 5. Derivatives Shift (-8..+8)
+      let derivShift = 0;
+      if (fundingSeries && fundingSeries[i] !== undefined) {
+        const fr = fundingSeries[i];
+        if (fr < -0.0001) {
+          derivShift = Math.max(-7.0, (fr / 0.0005) * 4.0); // Extreme short panic pushes index lower
+        } else if (fr > 0.0003) {
+          derivShift = Math.min(7.0, (fr / 0.0010) * 4.0); // Extreme long greed pushes index higher
+        }
+      }
+
+      // Base aggregation
+      const baseRaw = 0.35 * stretchScore + 0.35 * momScore + 0.30 * streakScore;
+      const dev = baseRaw - 50;
+      const ampMult = 1.0 + Math.max(0, shock) * 0.25;
+      let raw = 50 + (dev * ampMult) + derivShift;
+
+      // Tail-gate Confluence Filter:
+      // Require multi-pillar stretch before breaching sub-16 or above-84
+      if (raw < 22 && (stretchScore > 32 || momScore > 32)) {
+        raw = Math.max(16, raw);
+      }
+      if (raw > 78 && (stretchScore < 68 || momScore < 68)) {
+        raw = Math.min(84, raw);
+      }
+
+      const clampedVal = Math.max(0, Math.min(100, Math.round(raw * 10) / 10));
+      sentiment[i] = clampedVal;
+      inBloodbath[i] = clampedVal <= bloodLevel;
+      inTattoo[i] = clampedVal >= tattooLevel;
+    }
+
+    // Smoothed signal pulse (EMA 5)
+    const signalLine = ema(sentiment, 5);
+
+    // Microstructure confirmation & sniper triggers
+    for (let i = 0; i < n; i++) {
+      const sVal = sentiment[i];
+      const barH = highs[i], barL = lows[i], barO = opens[i], barC = closes[i];
+      const barRange = Math.max(barH - barL, (barC || 1) * 0.0001);
+
+      const lowerWick = Math.min(barO, barC) - barL;
+      const lowerWickRatio = lowerWick / barRange;
+      const upperWick = barH - Math.max(barO, barC);
+      const upperWickRatio = upperWick / barRange;
+
+      const bullWickConfirm = lowerWickRatio >= 0.30 && barC >= (barL + 0.35 * barRange);
+      const bearWickConfirm = upperWickRatio >= 0.30 && barC <= (barH - 0.35 * barRange);
+
+      const bullHook = i >= 1 && (sentiment[i - 1] <= bloodLevel || sVal <= bloodLevel) && (sVal > sentiment[i - 1] + 1.0) && barC >= barO;
+      const bearHook = i >= 1 && (sentiment[i - 1] >= tattooLevel || sVal >= tattooLevel) && (sVal < sentiment[i - 1] - 1.0) && barC <= barO;
+
+      const canBuy = (i - lastBuyBar) >= 4;
+      const canSell = (i - lastSellBar) >= 4;
+
+      if (wickConfirm) {
+        if (canBuy && ((inBloodbath[i] && bullWickConfirm) || bullHook)) {
+          bloodBuy[i] = true;
+          lastBuyBar = i;
+        }
+        if (canSell && ((inTattoo[i] && bearWickConfirm) || bearHook)) {
+          tattooSell[i] = true;
+          lastSellBar = i;
+        }
+      } else {
+        if (canBuy && i >= 1 && sVal <= bloodLevel && sentiment[i - 1] > bloodLevel) {
+          bloodBuy[i] = true;
+          lastBuyBar = i;
+        }
+        if (canSell && i >= 1 && sVal >= tattooLevel && sentiment[i - 1] < tattooLevel) {
+          tattooSell[i] = true;
+          lastSellBar = i;
+        }
+      }
+
+      if (inBloodbath[i] && !bloodBuy[i] && sVal <= Math.max(3, bloodLevel - 3)) {
+        dcaBuyDots[i] = true;
+      }
+      if (inTattoo[i] && !tattooSell[i] && sVal >= Math.min(97, tattooLevel + 3)) {
+        trimSellDots[i] = true;
+      }
+    }
+
+    return {
+      success: true,
+      overlay: false,
+      showOnMainChart,
+      bloodLevel,
+      tattooLevel,
+      sentiment,
+      signalLine,
+      inBloodbath,
+      inTattoo,
+      bloodBuy,
+      tattooSell,
+      signals: {
+        bloodBuy,
+        tattooSell,
+        dcaBuyDots,
+        trimSellDots
+      },
+      buySignals: bloodBuy,
+      sellSignals: tattooSell,
+      plots: [
+        { name: 'Sentiment Index', color: '#ec4899', width: 2.2, series: sentiment },
+        { name: 'Signal Pulse', color: '#38bdf8', width: 1.3, series: signalLine }
+      ],
+      hlines: [
+        { value: tattooLevel, color: '#ef4444', dashed: true, label: `💀 Tattoo (${tattooLevel})` },
+        { value: 70, color: 'rgba(249, 115, 22, 0.5)', dashed: true, label: 'Greed (70)' },
+        { value: 50, color: 'rgba(100, 116, 139, 0.4)', dashed: true, label: 'Neutral (50)' },
+        { value: 30, color: 'rgba(16, 185, 129, 0.5)', dashed: true, label: 'Fear (30)' },
+        { value: bloodLevel, color: '#10b981', dashed: true, label: `🩸 Bloodbath (${bloodLevel})` }
+      ],
+      fills: [
+        { from: 100, to: tattooLevel, color: 'rgba(239, 68, 68, 0.18)' },
+        { from: tattooLevel, to: 70, color: 'rgba(249, 115, 22, 0.07)' },
+        { from: 30, to: bloodLevel, color: 'rgba(16, 185, 129, 0.07)' },
+        { from: bloodLevel, to: 0, color: 'rgba(16, 185, 129, 0.18)' }
+      ],
+      shapes: [
+        { conditions: bloodBuy, location: 'belowbar', color: '#10b981', shape: 'triangleup', text: '🩸 BLOOD BUY' },
+        { conditions: tattooSell, location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: '💀 TATTOO SELL' },
+        { conditions: dcaBuyDots, location: 'belowbar', color: '#34d399', shape: 'circle', text: 'DCA' },
+        { conditions: trimSellDots, location: 'abovebar', color: '#f87171', shape: 'circle', text: 'TRIM' }
+      ],
+      bands: []
+    };
+  }
+
   // --- 10. Crypto Derivatives Financial Metrics ---
 
   function calculateFundingRate(candles, fundingPoints = []) {
@@ -2859,6 +3105,7 @@ const IndicatorsEngine = (function () {
     calculateGlobalM2,
     calculateUVOV,
     calculateHalvingProfit,
+    calculateSentimentExtreme,
     // Crypto Derivatives Financial Metrics
     calculateFundingRate,
     calculateOpenInterest,

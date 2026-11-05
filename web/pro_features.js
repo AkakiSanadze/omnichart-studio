@@ -319,6 +319,8 @@
         else if (preset === 'EMA_BEAR') filtered = filtered.filter(d => d.emaFast !== null && d.emaSlow !== null && d.emaFast < d.emaSlow);
         else if (preset === 'MACD_BULL') filtered = filtered.filter(d => d.macdVal !== null && d.macdSig !== null && d.macdVal > d.macdSig);
         else if (preset === 'SUPERTREND_BULL') filtered = filtered.filter(d => d.stDir === 1);
+        else if (preset === 'BLOODBATH') filtered = filtered.filter(d => d.sentiment !== null && d.sentiment <= 15);
+        else if (preset === 'TATTOO_EUPHORIA') filtered = filtered.filter(d => d.sentiment !== null && d.sentiment >= 85);
 
         if (filtered.length === 0) {
           tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">No matching assets found for filter: ${preset}.</td></tr>`;
@@ -345,6 +347,19 @@
             ratingBadge = '<span style="background: rgba(239,68,68,0.12); color: #ef4444; font-weight: 600; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">SELL</span>';
           } else {
             ratingBadge = '<span style="background: rgba(148,163,184,0.12); color: #94a3b8; font-weight: 500; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">NEUTRAL</span>';
+          }
+
+          if (d.sentiment !== null && d.sentiment !== undefined) {
+            if (d.sentiment <= 15) {
+              ratingBadge += ` <span style="background: rgba(16,185,129,0.22); color: #10b981; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem; border: 1px solid rgba(16,185,129,0.4);" title="Bloodbath Capitulation Zone">🩸 BLOOD ${d.sentiment.toFixed(0)}</span>`;
+            } else if (d.sentiment >= 85) {
+              ratingBadge += ` <span style="background: rgba(239,68,68,0.22); color: #ef4444; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem; border: 1px solid rgba(239,68,68,0.4);" title="Tattoo Euphoria Zone">💀 TATTOO ${d.sentiment.toFixed(0)}</span>`;
+            }
+          }
+          if (d.bloodBuy) {
+            ratingBadge += ' <span style="background: #10b981; color: #fff; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">🩸 BUY</span>';
+          } else if (d.tattooSell) {
+            ratingBadge += ' <span style="background: #ef4444; color: #fff; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">💀 SELL</span>';
           }
 
           return `
@@ -441,6 +456,22 @@
             const st = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.supertrend(candles, 10, 3) : { direction: [] };
             const lastStDir = st.direction.length > 0 ? st.direction[st.direction.length - 1] : 0;
 
+            let lastSentiment = null;
+            let lastBloodBuy = false;
+            let lastTattooSell = false;
+            if (typeof IndicatorsEngine !== 'undefined' && typeof IndicatorsEngine.calculateSentimentExtreme === 'function') {
+              try {
+                const se = IndicatorsEngine.calculateSentimentExtreme(candles, { length: 20, rsiLength: 14, bloodLevel: 15, tattooLevel: 85 }, null);
+                if (se && Array.isArray(se.sentiment) && se.sentiment.length > 0) {
+                  lastSentiment = se.sentiment[se.sentiment.length - 1];
+                  const sb = se.signals?.bloodBuy || [];
+                  const st = se.signals?.tattooSell || [];
+                  lastBloodBuy = Boolean(sb[sb.length - 1] || sb[sb.length - 2]);
+                  lastTattooSell = Boolean(st[st.length - 1] || st[st.length - 2]);
+                }
+              } catch (_) {}
+            }
+
             // Composite technical score (-5 to +5)
             let score = 0;
             if (lastRsi !== null) {
@@ -476,6 +507,9 @@
               macdVal: lastMacd,
               macdSig: lastSig,
               stDir: lastStDir,
+              sentiment: lastSentiment,
+              bloodBuy: lastBloodBuy,
+              tattooSell: lastTattooSell,
               rating,
               score
             });
@@ -772,6 +806,7 @@
         { title: 'Tool: Fib Retracement (F)', category: 'Tool', icon: '≡', action: () => this.selectTool('fib') },
         { title: 'Tool: Trend-Based Fib Extension', category: 'Tool', icon: '⇲', action: () => this.selectTool('fibext') },
         { title: 'Tool: Anchored VWAP', category: 'Tool', icon: '⚓', action: () => this.selectTool('avwap') },
+        { title: '🩸 Toggle Bloodbath & Tattoo Sentiment Index', category: 'Indicator', icon: '🩸', action: () => document.getElementById('ind-sentiment-extreme')?.click() },
         { title: 'Undo Drawing (Ctrl+Z)', category: 'Action', icon: '↶', action: () => this.app.state?.panes[this.app.state.activeSlotIndex]?.undo() },
         { title: 'Redo Drawing (Ctrl+Y)', category: 'Action', icon: '↷', action: () => this.app.state?.panes[this.app.state.activeSlotIndex]?.redo() },
 

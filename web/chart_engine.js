@@ -2050,8 +2050,118 @@ class ChartPane {
             this._drawLineSeries(line, visRange, priceRange, areaH, params.color || '#f59e0b', params.width || 2.0, false, 0, true);
           }
         }
+      } else if (ind.type === 'SENTIMENT_EXTREME' && ind.params?.showOnMainChart !== false) {
+        this._drawSentimentExtremeOverlay(candles, visRange, priceRange, areaH, ind);
       }
     }
+  }
+
+  _drawSentimentExtremeOverlay(candles, visRange, priceRange, areaH, ind) {
+    if (!candles || candles.length === 0) return;
+    const res = this._ensureSubpaneScriptResult(ind, candles);
+    if (!res || !res.success) return;
+
+    const ctx = this.ctx;
+    ctx.save();
+
+    // 1. Vertical background stripes for extreme bars
+    for (let i = visRange.start; i <= visRange.end; i++) {
+      if (res.inBloodbath && res.inBloodbath[i]) {
+        const x = this.barIndexToX(i);
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.08)';
+        ctx.fillRect(x - this.barSpacing / 2, 0, this.barSpacing, areaH);
+      } else if (res.inTattoo && res.inTattoo[i]) {
+        const x = this.barIndexToX(i);
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.08)';
+        ctx.fillRect(x - this.barSpacing / 2, 0, this.barSpacing, areaH);
+      }
+    }
+
+    // 2. High-contrast Main Chart Climax Pill Badges
+    ctx.font = 'bold 9px JetBrains Mono, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (let i = visRange.start; i <= visRange.end; i++) {
+      const isBuy = res.bloodBuy && res.bloodBuy[i];
+      const isSell = res.tattooSell && res.tattooSell[i];
+      if (!isBuy && !isSell) continue;
+
+      const x = this.barIndexToX(i);
+      if (isBuy) {
+        const yCandle = this.priceToY(candles[i].low, priceRange, areaH);
+        const yBadge = Math.min(areaH - 14, yCandle + 24);
+
+        // Green arrow pointer
+        ctx.fillStyle = '#10b981';
+        ctx.beginPath();
+        ctx.moveTo(x, yCandle + 5);
+        ctx.lineTo(x - 4, yCandle + 12);
+        ctx.lineTo(x + 4, yCandle + 12);
+        ctx.closePath();
+        ctx.fill();
+
+        // Pill badge
+        const text = '🩸 BLOOD BUY';
+        const txtW = ctx.measureText(text).width;
+        const bW = txtW + 12;
+        const bH = 18;
+        const bX = x - bW / 2;
+        const bY = yBadge - bH / 2;
+
+        ctx.fillStyle = '#064e3b';
+        ctx.strokeStyle = '#10b981';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(bX, bY, bW, bH, 4);
+        } else {
+          ctx.rect(bX, bY, bW, bH);
+        }
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#34d399';
+        ctx.fillText(text, x, yBadge);
+      } else if (isSell) {
+        const yCandle = this.priceToY(candles[i].high, priceRange, areaH);
+        const yBadge = Math.max(14, yCandle - 24);
+
+        // Red arrow pointer
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.moveTo(x, yCandle - 5);
+        ctx.lineTo(x - 4, yCandle - 12);
+        ctx.lineTo(x + 4, yCandle - 12);
+        ctx.closePath();
+        ctx.fill();
+
+        // Pill badge
+        const text = '💀 TATTOO SELL';
+        const txtW = ctx.measureText(text).width;
+        const bW = txtW + 12;
+        const bH = 18;
+        const bX = x - bW / 2;
+        const bY = yBadge - bH / 2;
+
+        ctx.fillStyle = '#450a0a';
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(bX, bY, bW, bH, 4);
+        } else {
+          ctx.rect(bX, bY, bW, bH);
+        }
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#fca5a5';
+        ctx.fillText(text, x, yBadge);
+      }
+    }
+
+    ctx.restore();
   }
 
   _drawParabolicSar(sarData, visRange, priceRange, areaH) {
@@ -3080,7 +3190,7 @@ class ChartPane {
       const pad = (maxVal - minVal) * 0.08;
       return { min: minVal - pad, max: maxVal + pad };
     }
-    const customTypes = ['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV'];
+    const customTypes = ['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME'];
     if (customTypes.includes(type)) {
       const res = this._ensureSubpaneScriptResult(ind, candles);
       if (res) {
@@ -3764,7 +3874,7 @@ class ChartPane {
         }
         ctx.stroke();
         ctx.restore();
-      } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV'].includes(ind.type)) {
+      } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME'].includes(ind.type)) {
         const res = this._ensureSubpaneScriptResult(ind, candles);
         if (res) {
           this._renderCustomSubpaneContent(res, ind, candles, visRange, chartW, topY, botY, h, theme);
@@ -3792,6 +3902,10 @@ class ChartPane {
       else if (type === 'GLOBAL_LIQUIDITY') res = IndicatorsEngine.calculateGlobalLiquidity(candles, p);
       else if (type === 'GLOBAL_M2') res = IndicatorsEngine.calculateGlobalM2(candles, p);
       else if (type === 'UVOV') res = IndicatorsEngine.calculateUVOV(candles, p);
+      else if (type === 'SENTIMENT_EXTREME') {
+        const extParams = Object.assign({}, p, { futuresMetrics: this._futuresMetrics });
+        res = IndicatorsEngine.calculateSentimentExtreme(candles, extParams);
+      }
       else if (type === 'CUSTOM' && ind.code) res = IndicatorsEngine.runCustomScript(ind.code, candles, p);
       if (res) {
         cache.subpanes.set(cacheKey, res);
@@ -4457,6 +4571,7 @@ class ChartPane {
         GLOBAL_LIQUIDITY: `Global Liquidity Index (${ind.params?.smaLength || 14})`,
         GLOBAL_M2: `Global M2 (${ind.params?.smaLength || 10} SMA)`,
         UVOV: `UV-OV (${ind.params?.length || 20})`,
+        SENTIMENT_EXTREME: `Bloodbath & Tattoo (${ind.params?.length || 20}, ${ind.params?.bloodLevel || 15}/${ind.params?.tattooLevel || 85})`,
         FUNDING_RATE: `Futures Funding Rate (8h)`,
         OPEN_INTEREST: `Futures Open Interest (OI)`,
         LS_RATIO: `Futures Long/Short Ratio`,
@@ -4611,7 +4726,7 @@ class ChartPane {
           const lPct = ((res.longPcts[hoverIdx] || 0.5) * 100).toFixed(1);
           const sPct = ((res.shortPcts[hoverIdx] || 0.5) * 100).toFixed(1);
           valText = `: ${r.toFixed(2)} (L: ${lPct}% / S: ${sPct}%)`;
-        } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV'].includes(ind.type)) {
+        } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME'].includes(ind.type)) {
           const res = this._ensureSubpaneScriptResult(ind, candles);
           if (res && res.plots && res.plots.length > 0) {
             const parts = [];
@@ -4620,6 +4735,13 @@ class ChartPane {
               if (v !== null && !isNaN(v)) {
                 const pTitle = p.name || p.title || 'Val';
                 parts.push(`${pTitle}: ${v.toFixed(1)}`);
+              }
+            }
+            if (ind.type === 'SENTIMENT_EXTREME') {
+              if (res.inBloodbath && res.inBloodbath[hoverIdx]) {
+                parts.push('🩸 BLOODBATH');
+              } else if (res.inTattoo && res.inTattoo[hoverIdx]) {
+                parts.push('💀 TATTOO ZONE');
               }
             }
             if (res.shapes && res.shapes.length > 0) {
