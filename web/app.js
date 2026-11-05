@@ -134,6 +134,7 @@
   // --- Static Mode & Central API Adapter ---
   let STATIC_MODE = false;
   const _nativeFetch = window.fetch ? window.fetch.bind(window) : (typeof fetch !== 'undefined' ? fetch : null);
+  window._nativeFetch = _nativeFetch;
 
   const DEFAULT_STATIC_WORKSPACES = [{
     id: 1,
@@ -1068,6 +1069,18 @@
 
   // --- Central API Adapter ---
   async function apiFetch(url, options = {}) {
+    // External absolute URLs (different origin) must always hit the real network directly
+    if (typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'))) {
+      try {
+        const u = new URL(url);
+        if (u.origin !== window.location.origin) {
+          return _nativeFetch(url, options);
+        }
+      } catch (e) {
+        return _nativeFetch(url, options);
+      }
+    }
+
     if (!STATIC_MODE) {
       return _nativeFetch(url, options);
     }
@@ -2136,8 +2149,14 @@
   window.apiFetch = apiFetch;
   window.probeBackend = probeBackend;
   window.fetch = function (input, init) {
-    if (typeof input === 'string' && (input.startsWith('/api/') || input.includes('/api/'))) {
-      return apiFetch(input, init);
+    if (typeof input === 'string') {
+      if (input.startsWith('/api/') || input.startsWith(window.location.origin + '/api/')) {
+        return apiFetch(input, init);
+      }
+    } else if (input instanceof Request) {
+      if (input.url.startsWith(window.location.origin + '/api/')) {
+        return apiFetch(input, init);
+      }
     }
     return _nativeFetch(input, init);
   };

@@ -252,7 +252,8 @@
           headers['Authorization'] = `Bearer ${apiKey}`;
         }
 
-        const resp = await fetch(`${VENICE_API_BASE}/models?type=text`, {
+        const nativeFetch = window._nativeFetch || window.fetch;
+        const resp = await nativeFetch(`${VENICE_API_BASE}/models?type=text`, {
           method: 'GET',
           headers
         });
@@ -457,8 +458,9 @@
             const sentFn = IndicatorsEngine.calculateSentimentExtreme;
             if (sentFn) {
               const sent = sentFn.call(IndicatorsEngine, candles);
-              const lastScore = sent.oscillator[sent.oscillator.length - 1];
-              if (lastScore !== undefined) {
+              const sentArr = (sent && (sent.sentiment || (sent.plots && sent.plots[0]?.series))) || [];
+              const lastScore = sentArr.length > 0 ? sentArr[sentArr.length - 1] : undefined;
+              if (lastScore !== undefined && lastScore !== null) {
                 indicatorsSummary.push(`Bloodbath & Tattoo Sentiment Index: ${lastScore.toFixed(1)}/100 (${lastScore <= 15 ? '🩸 EXTREME PANIC / BLOODBATH BUY' : lastScore >= 85 ? '💀 EUPHORIA / TATTOO SELL' : 'Neutral Zone'})`);
               }
             }
@@ -697,7 +699,8 @@ ${recentCandles}
           requestBody.venice_parameters = veniceParams;
         }
 
-        const resp = await fetch(`${VENICE_API_BASE}/chat/completions`, {
+        const nativeFetch = window._nativeFetch || window.fetch;
+        const resp = await nativeFetch(`${VENICE_API_BASE}/chat/completions`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
