@@ -675,6 +675,19 @@
     const curWl = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
     if (!curWl || curWl.length === 0) {
       localStorage.setItem('ocs.watchlist', JSON.stringify(DEFAULT_STATIC_WATCHLIST));
+    } else {
+      let wlModified = false;
+      const existingSyms = new Set(curWl.map(item => (item.symbol || '').toUpperCase()));
+      for (const dw of DEFAULT_STATIC_WATCHLIST) {
+        if (!existingSyms.has(dw.symbol.toUpperCase())) {
+          curWl.push(dw);
+          existingSyms.add(dw.symbol.toUpperCase());
+          wlModified = true;
+        }
+      }
+      if (wlModified) {
+        localStorage.setItem('ocs.watchlist', JSON.stringify(curWl));
+      }
     }
     const curScripts = JSON.parse(localStorage.getItem('ocs.scripts') || '[]');
     if (!curScripts || curScripts.length === 0) {
@@ -5791,8 +5804,20 @@
     // Instant initial render from localStorage to ensure 0ms initial delay
     if (!state.watchlist || state.watchlist.length === 0) {
       try {
-        const cached = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
+        let cached = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
         if (cached && cached.length > 0) {
+          let cachedModified = false;
+          const cachedSyms = new Set(cached.map(item => (item.symbol || '').toUpperCase()));
+          for (const dw of DEFAULT_STATIC_WATCHLIST) {
+            if (!cachedSyms.has(dw.symbol.toUpperCase())) {
+              cached.push(dw);
+              cachedSyms.add(dw.symbol.toUpperCase());
+              cachedModified = true;
+            }
+          }
+          if (cachedModified) {
+            localStorage.setItem('ocs.watchlist', JSON.stringify(cached));
+          }
           state.watchlist = cached;
           renderWatchlist();
         }
@@ -5803,7 +5828,16 @@
       const resp = await apiFetch('/api/tickers');
       const data = await resp.json();
       if (Array.isArray(data) && data.length > 0) {
+        // Ensure default items like VVVUSDT and DIEMUSDT are present in watchlist
+        const dataSyms = new Set(data.map(item => (item.symbol || '').toUpperCase()));
+        for (const dw of DEFAULT_STATIC_WATCHLIST) {
+          if (!dataSyms.has(dw.symbol.toUpperCase())) {
+            data.push(dw);
+            dataSyms.add(dw.symbol.toUpperCase());
+          }
+        }
         state.watchlist = data;
+        localStorage.setItem('ocs.watchlist', JSON.stringify(data));
         renderWatchlist();
         // Check background price triggers for all symbols in watchlist
         data.forEach(item => {

@@ -527,10 +527,10 @@
 
       // Build formatted text block
       const contextText = `=== OMNICHART STUDIO LIVE CONTEXT ===
-- სიმბოლო: ${symbol}
-- ტაიმფრეიმი: ${interval} | სტილი: ${chartType}
-- მიმდინარე ფასი: $${curPrice} (ბოლო სანთლის ცვლილება: ${chgSincePrev >= 0 ? '+' : ''}${chgSincePrev.toFixed(2)}%)
+- აქტიური სიმბოლო: ${symbol} (მხოლოდ ამ სიმბოლოს ფასები და დონეები გააანალიზე!)
+- მიმდინარე ზუსტი საბაზრო ფასი: $${curPrice} (ბოლო სანთლის ცვლილება: ${chgSincePrev >= 0 ? '+' : ''}${chgSincePrev.toFixed(2)}%)
 - ბოლო 50 სანთლის დიაპაზონი: Min=$${low50.toFixed(2)} | Max=$${high50.toFixed(2)}
+- ტაიმფრეიმი: ${interval} | სტილი: ${chartType}
 - ჩართული ინდიკატორები:
 ${indicatorsSummary.length > 0 ? indicatorsSummary.map(s => '  • ' + s).join('\n') : '  • ჩართული ინდიკატორები არ არის'}
 - Orderbook Depth: ${obSummary}
@@ -556,7 +556,7 @@ ${recentCandles}
         }
       }
 
-      return { text: contextText, screenshot };
+      return { text: contextText, screenshot, symbol, curPrice };
     },
 
     // --- 4. Running AI Analysis with Streaming ---
@@ -640,25 +640,36 @@ ${recentCandles}
       this.activeAbortController = new AbortController();
 
       try {
-        const { text: contextText, screenshot } = this.buildChartContext();
+        const { text: contextText, screenshot, symbol, curPrice } = this.buildChartContext();
+
+        const priceNum = curPrice && !isNaN(curPrice) && curPrice > 0 ? curPrice : 100;
+        const supPrice = (priceNum * 0.98).toFixed(priceNum < 10 ? 4 : 2);
+        const resPrice = (priceNum * 1.03).toFixed(priceNum < 10 ? 4 : 2);
+        const entryPrice = (priceNum * 0.985).toFixed(priceNum < 10 ? 4 : 2);
+        const slPrice = (priceNum * 0.96).toFixed(priceNum < 10 ? 4 : 2);
+        const tpPrice = (priceNum * 1.03).toFixed(priceNum < 10 ? 4 : 2);
 
         const systemMessage = `შენ ხარ OmniChart Studio-ს წამყვანი ფინანსური და კრიპტო ანალიტიკოსი AI.
 გეძლევა რეალური დროის ჩარტის ზუსტი ციფრები, ინდიკატორები (RSI, MACD, Moving Averages, SuperTrend, Bloodbath & Tattoo Sentiment), Orderbook კედლები და (თუ მხარდაჭერილია) გრაფიკის ვიზუალური სურათი.
 პასუხი დაწერე პროფესიონალურ, მკაფიო და გამართულ ქართულ ენაზე. გამოიყენე Markdown ფორმატირება (სათაურები, ბულეტები, bold, კოდის ბლოკები).
 
-როდესაც აანალიზებ სეტაპს ან დონეებს, პასუხის ბოლოში აუცილებლად დაურთე ზუსტად ასეთი XML ბლოკი:
+⚠️ კრიტიკულად მნიშვნელოვანი წესი:
+ყველა დონე (Support, Resistance, Target) და სავაჭრო გეგმის ფასი (Entry, Stop Loss, Take Profit) აუცილებლად უნდა იყოს მიმდინარე აქტიური სიმბოლოს რეალურ ფასთან (${symbol} = $${priceNum}) შესაბამისი!
+არასოდეს გამოიყენო სხვა სიმბოლოს (მაგ. ბიტკოინის) ფასები, თუ აქტიურია ${symbol}!
+
+როდესაც აანალიზებ სეტაპს ან დონეებს, პასუხის ბოლოში აუცილებლად დაურთე ზუსტად ასეთი XML ბლოკი (ფასები მოარგე მიმდინარე ფასს $${priceNum}):
 <omnichart-actions>
 {
   "levels": [
-    {"price": 95200.0, "label": "Strong Support / Entry", "color": "#10b981"},
-    {"price": 98800.0, "label": "Key Resistance / TP1", "color": "#ef4444"}
+    {"price": ${supPrice}, "label": "Key Support / Entry", "color": "#10b981"},
+    {"price": ${resPrice}, "label": "Key Resistance / TP1", "color": "#ef4444"}
   ],
   "tradeSetup": {
     "side": "BUY",
     "orderType": "LIMIT",
-    "entryPrice": 95200.0,
-    "slPrice": 93800.0,
-    "tpPrice": 98800.0
+    "entryPrice": ${entryPrice},
+    "slPrice": ${slPrice},
+    "tpPrice": ${tpPrice}
   },
   "scriptCode": ""
 }
@@ -827,7 +838,7 @@ ${recentCandles}
 
       const actionButtons = [];
 
-      // 1. Draw levels button
+      // 1. Draw levels button & Clear levels button
       if (actionsObj && Array.isArray(actionsObj.levels) && actionsObj.levels.length > 0) {
         const btnDraw = document.createElement('button');
         btnDraw.className = 'btn btn-primary btn-sm btn-actionable';
@@ -837,6 +848,15 @@ ${recentCandles}
           this.applyLevelsToChart(actionsObj.levels);
         });
         actionButtons.push(btnDraw);
+
+        const btnClearLevels = document.createElement('button');
+        btnClearLevels.className = 'btn btn-danger-soft btn-sm btn-actionable';
+        btnClearLevels.innerHTML = '🧹 დონეების გასუფთავება';
+        btnClearLevels.title = 'ჩარტიდან AI დონეების წაშლა';
+        btnClearLevels.addEventListener('click', () => {
+          this.clearAiLevelsFromChart();
+        });
+        actionButtons.push(btnClearLevels);
       }
 
       // 2. Paper Trade setup button
@@ -879,20 +899,36 @@ ${recentCandles}
       if (!activePane) return;
 
       const symbol = (activePane.options.symbol || 'BTCUSDT').toUpperCase();
+      const candles = activePane.candles || [];
+      const curPrice = candles.length > 0 ? candles[candles.length - 1].close : 0;
       let addedCount = 0;
+      let invalidCount = 0;
 
       levels.forEach((lvl, idx) => {
         const price = parseFloat(lvl.price);
         if (!price || isNaN(price)) return;
 
+        // Price Sanity Check: If price is wildly off (>5x or <0.2x of current price)
+        if (curPrice > 0 && (price > curPrice * 5 || price < curPrice * 0.2)) {
+          console.warn(`AI level price ${price} is out of realistic range for ${symbol} ($${curPrice})`);
+          invalidCount++;
+          return;
+        }
+
+        const color = lvl.color || (lvl.label?.toLowerCase().includes('support') ? '#10b981' : '#ef4444');
         const drawing = {
           id: `ai_lvl_${Date.now()}_${idx}`,
+          toolType: 'horizontal',
           type: 'horizontal',
           symbol: symbol,
-          color: lvl.color || (lvl.label?.toLowerCase().includes('support') ? '#10b981' : '#ef4444'),
-          lineWidth: 1.8,
+          color: color,
+          style: {
+            color: color,
+            lineWidth: 2.0,
+            dashed: false
+          },
           label: lvl.label || 'AI Level',
-          points: [{ time: Math.floor(Date.now() / 1000), price: price }]
+          points: [{ barIndex: Math.max(0, candles.length - 1), time: Math.floor(Date.now() / 1000), price: price }]
         };
 
         activePane.drawings.push(drawing);
@@ -908,10 +944,46 @@ ${recentCandles}
         }
       });
 
+      if (invalidCount > 0 && addedCount === 0) {
+        if (this.app?.showToast) {
+          this.app.showToast(`⚠️ AI დონეები ($${levels[0]?.price}) არ შეესაბამება ${symbol}-ის მიმდინარე ფასს ($${curPrice}). გთხოვთ ხელახლა გაუშვათ ანალიზი.`, 'warning', 5000);
+        }
+        return;
+      }
+
       activePane.render();
       if (this.app?.playAudioPing) this.app.playAudioPing('order');
       if (this.app?.showToast) {
         this.app.showToast(`ჩარტზე დაემატა ${addedCount} AI დონე (${symbol})`, 'success');
+      }
+    },
+
+    clearAiLevelsFromChart() {
+      const activePane = this.app?.state?.panes[this.app?.state?.activeSlotIndex];
+      if (!activePane) return;
+      const symbol = (activePane.options.symbol || 'BTCUSDT').toUpperCase();
+
+      const toRemove = [];
+      activePane.drawings = activePane.drawings.filter(d => {
+        const isAi = (d.id && String(d.id).startsWith('ai_lvl_')) ||
+                     (d.label && d.label.toLowerCase().includes('ai level')) ||
+                     (d.label && (d.label.toLowerCase().includes('support') || d.label.toLowerCase().includes('resistance') || d.label.toLowerCase().includes('target') || d.label.toLowerCase().includes('tp1') || d.label.toLowerCase().includes('tp2') || d.label.toLowerCase().includes('entry') || d.label.toLowerCase().includes('stop')));
+        if (isAi) {
+          toRemove.push(d);
+          return false;
+        }
+        return true;
+      });
+
+      if (toRemove.length > 0 && this.app?.apiFetch) {
+        toRemove.forEach(d => {
+          this.app.apiFetch(`/api/drawings?id=${encodeURIComponent(d.id)}`, { method: 'DELETE' }).catch(() => {});
+        });
+      }
+
+      activePane.render();
+      if (this.app?.showToast) {
+        this.app.showToast(`ჩარტიდან წაიშალა ${toRemove.length} AI დონე (${symbol})`, 'info', 2500);
       }
     },
 
@@ -1095,16 +1167,199 @@ ${recentCandles}
     // --- 7. Chat History ---
     saveChatHistory(prompt, response, model) {
       try {
+        const activePane = this.app?.state?.panes[this.app?.state?.activeSlotIndex];
+        const symbol = (activePane?.options?.symbol || 'BTCUSDT').toUpperCase();
+        const interval = activePane?.options?.interval || '1h';
+        const candles = activePane?.candles || [];
+        const price = candles.length > 0 ? candles[candles.length - 1].close : null;
+
         let history = JSON.parse(localStorage.getItem(STORAGE_KEY_CHAT_HISTORY) || '[]');
-        history.unshift({
+        const entry = {
+          id: `hist_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
           prompt,
           response,
           model,
+          symbol,
+          interval,
+          price,
           time: new Date().toISOString()
-        });
-        if (history.length > 20) history = history.slice(0, 20);
+        };
+        history.unshift(entry);
+        if (history.length > 30) history = history.slice(0, 30);
         localStorage.setItem(STORAGE_KEY_CHAT_HISTORY, JSON.stringify(history));
+      } catch (e) {
+        console.warn('Chat history save error:', e);
+      }
+    },
+
+    getChatHistory() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY_CHAT_HISTORY) || '[]');
+      } catch (e) {
+        return [];
+      }
+    },
+
+    formatRelativeTime(date) {
+      const now = new Date();
+      const diffSec = Math.floor((now - date) / 1000);
+      if (diffSec < 60) return 'ახლახანს';
+      const diffMin = Math.floor(diffSec / 60);
+      if (diffMin < 60) return `${diffMin} წთ წინ`;
+      const diffHr = Math.floor(diffMin / 60);
+      if (diffHr < 24) return `${diffHr} სთ წინ`;
+      const diffDay = Math.floor(diffHr / 24);
+      return `${diffDay} დღის წინ`;
+    },
+
+    openHistoryModal() {
+      let modal = document.getElementById('ai-history-modal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'ai-history-modal';
+        modal.className = 'ai-history-modal-overlay';
+        modal.innerHTML = `
+          <div class="ai-history-modal-content">
+            <div class="ai-history-modal-header">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-size: 1.2rem;">📜</span>
+                <h4 style="margin: 0; font-size: 1rem; color: #f8fafc;">AI ანალიზების ისტორია</h4>
+              </div>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <button type="button" class="btn btn-danger-soft btn-xs" id="btn-clear-all-ai-history" title="მთლიანი ისტორიის გასუფთავება">🗑️ გასუფთავება</button>
+                <button type="button" class="btn btn-ghost btn-xs" id="btn-close-ai-history" title="დახურვა">✕</button>
+              </div>
+            </div>
+            <div class="ai-history-modal-body" id="ai-history-list"></div>
+          </div>
+        `;
+        document.body.appendChild(modal);
+
+        modal.querySelector('#btn-close-ai-history')?.addEventListener('click', () => {
+          this.closeHistoryModal();
+        });
+        modal.querySelector('#btn-clear-all-ai-history')?.addEventListener('click', () => {
+          this.clearAllHistory();
+        });
+        modal.addEventListener('click', (e) => {
+          if (e.target === modal) this.closeHistoryModal();
+        });
+      }
+
+      this.renderHistoryList();
+      modal.classList.add('active');
+    },
+
+    closeHistoryModal() {
+      const modal = document.getElementById('ai-history-modal');
+      if (modal) modal.classList.remove('active');
+    },
+
+    renderHistoryList() {
+      const container = document.getElementById('ai-history-list');
+      if (!container) return;
+      const history = this.getChatHistory();
+
+      if (history.length === 0) {
+        container.innerHTML = `
+          <div style="text-align: center; padding: 2.5rem 1rem; color: var(--text-muted, #94a3b8);">
+            <div style="font-size: 2rem; margin-bottom: 8px;">📂</div>
+            <div style="font-weight: 500; font-size: 0.95rem;">ისტორია ცარიელია</div>
+            <div style="font-size: 0.8rem; margin-top: 4px;">თქვენ მიერ გაშვებული AI ანალიზები აქ ავტომატურად შეინახება.</div>
+          </div>
+        `;
+        return;
+      }
+
+      container.innerHTML = '';
+      history.forEach(item => {
+        const card = document.createElement('div');
+        card.className = 'ai-history-item-card';
+
+        const dt = new Date(item.time);
+        const relTime = this.formatRelativeTime(dt);
+        const exactTime = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' + dt.toLocaleDateString();
+        const sym = item.symbol || 'MARKET';
+        const tf = item.interval || '1h';
+        const priceStr = item.price ? `$${parseFloat(item.price).toFixed(2)}` : '';
+        const promptSnippet = (item.prompt || '').trim().slice(0, 120);
+
+        card.innerHTML = `
+          <div class="ai-history-card-top">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span class="ai-history-badge-sym">${this.escapeHtml(sym)}</span>
+              <span class="ai-history-badge-tf">${this.escapeHtml(tf)}</span>
+              ${priceStr ? `<span class="ai-history-badge-price">${priceStr}</span>` : ''}
+              <span class="ai-history-model-tag">🤖 ${this.escapeHtml(item.model || 'AI')}</span>
+            </div>
+            <span class="ai-history-time" title="${exactTime}">⏱ ${relTime}</span>
+          </div>
+          <div class="ai-history-prompt-preview">${this.escapeHtml(promptSnippet)}${promptSnippet.length >= 120 ? '...' : ''}</div>
+          <div class="ai-history-card-actions">
+            <button type="button" class="btn btn-primary btn-xs btn-restore-hist" data-id="${item.id}">👁 ნახვა / აღდგენა</button>
+            <button type="button" class="btn btn-ghost btn-xs btn-delete-hist" data-id="${item.id}" title="წაშლა">🗑</button>
+          </div>
+        `;
+
+        card.querySelector('.btn-restore-hist')?.addEventListener('click', () => {
+          this.restoreHistoryItem(item.id);
+        });
+        card.querySelector('.btn-delete-hist')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.deleteHistoryItem(item.id);
+        });
+
+        container.appendChild(card);
+      });
+    },
+
+    restoreHistoryItem(id) {
+      const history = this.getChatHistory();
+      const item = history.find(h => h.id === id);
+      if (!item) return;
+
+      const responseContainer = document.getElementById('ai-response-container');
+      if (responseContainer) {
+        responseContainer.innerHTML = `
+          <div class="ai-stream-header" style="background: rgba(14, 165, 233, 0.12); border-left: 3px solid #0ea5e9;">
+            <span class="ai-stream-model">📜 აღდგენილი ანალიზი: <strong>${item.symbol || ''} (${item.interval || ''})</strong> | ${this.escapeHtml(item.model || '')}</span>
+            <span class="ai-stream-status">⏱ ${this.formatRelativeTime(new Date(item.time))} (${new Date(item.time).toLocaleTimeString()})</span>
+          </div>
+          <div class="ai-stream-body markdown-body" id="ai-stream-text"></div>
+        `;
+        const textEl = document.getElementById('ai-stream-text');
+        if (textEl) {
+          textEl.innerHTML = this.renderMarkdown(item.response);
+        }
+      }
+
+      const promptInput = document.getElementById('ai-prompt-input');
+      if (promptInput && item.prompt) {
+        promptInput.value = item.prompt;
+      }
+
+      this.parseAndRenderActions(item.response);
+      this.closeHistoryModal();
+
+      if (this.app?.showToast) {
+        this.app.showToast(`აღდგენილია ${item.symbol || ''} ანალიზი (${this.formatRelativeTime(new Date(item.time))})`, 'success');
+      }
+    },
+
+    deleteHistoryItem(id) {
+      try {
+        let history = this.getChatHistory().filter(h => h.id !== id);
+        localStorage.setItem(STORAGE_KEY_CHAT_HISTORY, JSON.stringify(history));
+        this.renderHistoryList();
       } catch (e) {}
+    },
+
+    clearAllHistory() {
+      if (confirm('ნამდვილად გსურთ მთლიანი AI ისტორიის წაშლა?')) {
+        localStorage.removeItem(STORAGE_KEY_CHAT_HISTORY);
+        this.renderHistoryList();
+        if (this.app?.showToast) this.app.showToast('AI ისტორია გასუფთავდა', 'info');
+      }
     },
 
     // --- 8. UI Wireup ---
@@ -1225,6 +1480,13 @@ ${recentCandles}
           const actionsBar = document.getElementById('ai-actions-bar');
           if (container) container.innerHTML = '<div class="ai-empty-state">აირჩიეთ პრომპტი ან დასვით შეკითხვა და დააჭირეთ „🚀 ანალიზის გაშვება“-ს.</div>';
           if (actionsBar) actionsBar.innerHTML = '';
+        });
+      }
+
+      const btnOpenHistory = document.getElementById('btn-open-ai-history');
+      if (btnOpenHistory) {
+        btnOpenHistory.addEventListener('click', () => {
+          this.openHistoryModal();
         });
       }
 

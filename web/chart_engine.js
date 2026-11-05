@@ -977,7 +977,8 @@ class ChartPane {
       }));
 
       // Check handle points
-      const handlesToCheck = (d.toolType === 'brush' && pts.length > 2)
+      const toolType = d.toolType || d.type;
+      const handlesToCheck = (toolType === 'brush' && pts.length > 2)
         ? [0, pts.length - 1]
         : pts.map((_, idx) => idx);
 
@@ -991,12 +992,12 @@ class ChartPane {
       }
 
       // Check lines / bodies
-      if (d.toolType === 'trendline' || d.toolType === 'ray' || d.toolType === 'ruler') {
+      if (toolType === 'trendline' || toolType === 'ray' || toolType === 'ruler') {
         if (pts.length >= 2) {
           if (this._distanceToSegment(x, y, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= threshold) {
             return { drawing: d, handleIndex: -1 };
           }
-          if (d.toolType === 'ray') {
+          if (toolType === 'ray') {
             const dx = pts[1].x - pts[0].x;
             const dy = pts[1].y - pts[0].y;
             const factor = 40;
@@ -1005,15 +1006,15 @@ class ChartPane {
             }
           }
         }
-      } else if (d.toolType === 'horizontal' && pts.length >= 1) {
+      } else if (toolType === 'horizontal' && pts.length >= 1) {
         if (Math.abs(pts[0].y - y) <= threshold) {
           return { drawing: d, handleIndex: -1 };
         }
-      } else if (d.toolType === 'vertical' && pts.length >= 1) {
+      } else if (toolType === 'vertical' && pts.length >= 1) {
         if (Math.abs(pts[0].x - x) <= threshold) {
           return { drawing: d, handleIndex: -1 };
         }
-      } else if ((d.toolType === 'rect' || d.toolType === 'fib' || d.toolType === 'long' || d.toolType === 'short') && pts.length >= 2) {
+      } else if ((toolType === 'rect' || toolType === 'fib' || toolType === 'long' || toolType === 'short') && pts.length >= 2) {
         const minX = Math.min(...pts.map(pt => pt.x)) - 6;
         const maxX = Math.max(...pts.map(pt => pt.x)) + 6;
         const minY = Math.min(...pts.map(pt => pt.y)) - 6;
@@ -1021,7 +1022,7 @@ class ChartPane {
         if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
           return { drawing: d, handleIndex: -1 };
         }
-      } else if (d.toolType === 'channel' && pts.length >= 2) {
+      } else if (toolType === 'channel' && pts.length >= 2) {
         const p0 = pts[0], p1 = pts[1];
         const p2 = pts[2] || { x: p0.x, y: p0.y + 35 };
         const dx10 = p1.x - p0.x;
@@ -2514,9 +2515,10 @@ class ChartPane {
   _drawSingleTool(d, priceRange, areaH, candles) {
     const ctx = this.ctx;
     const style = d.style || {};
-    const color = style.color || '#3b82f6';
-    const lineWidth = style.lineWidth || 1.8;
+    const color = style.color || d.color || '#3b82f6';
+    const lineWidth = style.lineWidth || d.lineWidth || 1.8;
     const isSelected = this.selectedDrawing && this.selectedDrawing.id === d.id;
+    const toolType = d.toolType || d.type;
 
     ctx.save();
     ctx.strokeStyle = color;
@@ -2531,8 +2533,8 @@ class ChartPane {
       return { x, y, price: p.price, barIndex: bIdx, time: p.time };
     });
 
-    if ((d.toolType === 'long' || d.toolType === 'short') && pts.length === 2) {
-      const isLong = d.toolType === 'long';
+    if ((toolType === 'long' || toolType === 'short') && pts.length === 2) {
+      const isLong = toolType === 'long';
       const stopP = d.stopPrice || (isLong ? pts[0].price - (pts[1].price - pts[0].price) * 0.5 : pts[0].price + (pts[0].price - pts[1].price) * 0.5);
       const bIdx = pts[1].barIndex;
       pts.push({
@@ -2547,12 +2549,12 @@ class ChartPane {
       }
     }
 
-    if (d.toolType === 'trendline' && pts.length >= 2) {
+    if (toolType === 'trendline' && pts.length >= 2) {
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       ctx.lineTo(pts[1].x, pts[1].y);
       ctx.stroke();
-    } else if (d.toolType === 'ray' && pts.length >= 2) {
+    } else if (toolType === 'ray' && pts.length >= 2) {
       const dx = pts[1].x - pts[0].x;
       const dy = pts[1].y - pts[0].y;
       const factor = 40;
@@ -2560,23 +2562,41 @@ class ChartPane {
       ctx.moveTo(pts[0].x, pts[0].y);
       ctx.lineTo(pts[0].x + dx * factor, pts[0].y + dy * factor);
       ctx.stroke();
-    } else if (d.toolType === 'horizontal' && pts.length >= 1) {
+    } else if (toolType === 'horizontal' && pts.length >= 1) {
       const y = pts[0].y;
       ctx.beginPath();
       ctx.moveTo(0, y);
       ctx.lineTo(this.getChartArea().w, y);
       ctx.stroke();
 
-      // Price Tag
-      ctx.font = '10px JetBrains Mono, monospace';
-      ctx.fillText(` ${this.formatPrice(pts[0].price)}`, 8, y - 4);
-    } else if (d.toolType === 'vertical' && pts.length >= 1) {
+      // Label & Price Tag Badge on Left
+      const labelText = d.label ? `${d.label} [${this.formatPrice(pts[0].price)}]` : ` ${this.formatPrice(pts[0].price)}`;
+      ctx.font = 'bold 10px JetBrains Mono, monospace';
+      const textW = ctx.measureText(labelText).width;
+      const tagH = 18;
+      const tagY = Math.max(2, Math.min(areaH - tagH - 2, y - tagH));
+
+      // Draw high-contrast background pill
+      ctx.fillStyle = color;
+      if (typeof ctx.roundRect === 'function') {
+        ctx.beginPath();
+        ctx.roundRect(8, tagY, textW + 12, tagH, 3);
+        ctx.fill();
+      } else {
+        ctx.fillRect(8, tagY, textW + 12, tagH);
+      }
+
+      // Draw white text
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'left';
+      ctx.fillText(labelText, 14, tagY + 13);
+    } else if (toolType === 'vertical' && pts.length >= 1) {
       const x = pts[0].x;
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, areaH);
       ctx.stroke();
-    } else if (d.toolType === 'fib' && pts.length >= 2) {
+    } else if (toolType === 'fib' && pts.length >= 2) {
       const p1 = pts[0], p2 = pts[1];
       const levels = [
         { ratio: 0.0, color: '#94a3b8' },
@@ -2618,7 +2638,7 @@ class ChartPane {
           ctx.globalAlpha = 1.0;
         }
       }
-    } else if (d.toolType === 'rect' && pts.length >= 2) {
+    } else if (toolType === 'rect' && pts.length >= 2) {
       const left = Math.min(pts[0].x, pts[1].x);
       const top = Math.min(pts[0].y, pts[1].y);
       const w = Math.abs(pts[1].x - pts[0].x);
@@ -2627,22 +2647,22 @@ class ChartPane {
       ctx.fillStyle = style.fill || 'rgba(59, 130, 246, 0.12)';
       ctx.fillRect(left, top, w, h);
       ctx.strokeRect(left, top, w, h);
-    } else if ((d.toolType === 'long' || d.toolType === 'short') && pts.length >= 2) {
+    } else if ((toolType === 'long' || toolType === 'short') && pts.length >= 2) {
       this._drawPositionRiskReward(d, pts, priceRange, areaH);
-    } else if (d.toolType === 'ruler' && pts.length >= 2) {
+    } else if (toolType === 'ruler' && pts.length >= 2) {
       this._drawRuler(pts);
-    } else if (d.toolType === 'brush' && pts.length > 1) {
+    } else if (toolType === 'brush' && pts.length > 1) {
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       for (let i = 1; i < pts.length; i++) {
         ctx.lineTo(pts[i].x, pts[i].y);
       }
       ctx.stroke();
-    } else if (d.toolType === 'text' && pts.length >= 1) {
+    } else if (toolType === 'text' && pts.length >= 1) {
       ctx.fillStyle = color;
       ctx.font = '12px JetBrains Mono, monospace';
       ctx.fillText(d.text || 'Annotation', pts[0].x, pts[0].y);
-    } else if (d.toolType === 'channel' && pts.length >= 2) {
+    } else if (toolType === 'channel' && pts.length >= 2) {
       const p0 = pts[0], p1 = pts[1];
       const p2 = pts[2] || { x: p0.x, y: p0.y + 35 };
       const dx10 = p1.x - p0.x;
@@ -4081,6 +4101,25 @@ class ChartPane {
         ctx.fillStyle = theme.textColor || '#94a3b8';
         ctx.font = '9px JetBrains Mono, monospace';
         ctx.fillText(`⏱ ${countdownStr}`, scaleX + 6, yLast + 23);
+      }
+    }
+
+    // Horizontal drawings & AI level price badges on scale
+    for (const d of this.drawings) {
+      if (d.symbol && d.symbol !== this.options.symbol) continue;
+      const t = d.toolType || d.type;
+      if (t === 'horizontal' && d.points && d.points.length > 0 && d.points[0].price !== undefined) {
+        const p = d.points[0].price;
+        const yCal = Math.floor(this.priceToY(p, priceRange, mainAreaH));
+        if (yCal >= 8 && yCal <= mainAreaH - 8) {
+          const badgeColor = (d.style && d.style.color) || d.color || '#3b82f6';
+          ctx.fillStyle = badgeColor;
+          ctx.fillRect(scaleX, yCal - 8, scaleW, 16);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 9px JetBrains Mono, monospace';
+          ctx.textAlign = 'left';
+          ctx.fillText(this.formatPrice(p), scaleX + 4, yCal + 4);
+        }
       }
     }
 
