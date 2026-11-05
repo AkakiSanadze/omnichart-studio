@@ -223,17 +223,17 @@
 
   const DEFAULT_STATIC_WATCHLIST = [
     { symbol: "BTCUSDT", display_name: "Bitcoin / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 1 },
-    { symbol: "ETHUSDT", display_name: "Ethereum / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 2 },
-    { symbol: "SOLUSDT", display_name: "Solana / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 3 },
-    { symbol: "BNBUSDT", display_name: "BNB / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 4 },
-    { symbol: "XRPUSDT", display_name: "XRP / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 5 },
-    { symbol: "DOGEUSDT", display_name: "Dogecoin / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 6 },
-    { symbol: "ADAUSDT", display_name: "Cardano / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 7 },
-    { symbol: "AVAXUSDT", display_name: "Avalanche / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 8 },
-    { symbol: "LINKUSDT", display_name: "Chainlink / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 9 },
-    { symbol: "SUIUSDT", display_name: "Sui / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 10 },
-    { symbol: "VVVUSDT", display_name: "Venice Token / USDT", category: "CRYPTO", source: "BYBIT", sort_order: 11 },
-    { symbol: "DIEMUSDT", display_name: "Diem / USD", category: "CRYPTO", source: "COINGECKO", sort_order: 12 },
+    { symbol: "VVVUSDT", display_name: "Venice Token / USDT", category: "CRYPTO", source: "BYBIT", sort_order: 2 },
+    { symbol: "DIEMUSDT", display_name: "Diem / USD", category: "CRYPTO", source: "COINGECKO", sort_order: 3 },
+    { symbol: "ETHUSDT", display_name: "Ethereum / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 4 },
+    { symbol: "SOLUSDT", display_name: "Solana / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 5 },
+    { symbol: "BNBUSDT", display_name: "BNB / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 6 },
+    { symbol: "XRPUSDT", display_name: "XRP / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 7 },
+    { symbol: "DOGEUSDT", display_name: "Dogecoin / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 8 },
+    { symbol: "ADAUSDT", display_name: "Cardano / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 9 },
+    { symbol: "AVAXUSDT", display_name: "Avalanche / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 10 },
+    { symbol: "LINKUSDT", display_name: "Chainlink / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 11 },
+    { symbol: "SUIUSDT", display_name: "Sui / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 12 },
     { symbol: "SPY", display_name: "S&P 500 ETF", category: "STOCKS", source: "YAHOO", sort_order: 13 },
     { symbol: "QQQ", display_name: "Nasdaq 100 ETF", category: "STOCKS", source: "YAHOO", sort_order: 14 },
     { symbol: "NVDA", display_name: "NVIDIA Corp", category: "STOCKS", source: "YAHOO", sort_order: 15 },
@@ -668,11 +668,26 @@
     }
   ];
 
+  function sortWatchlistBtcFirst(list) {
+    if (!Array.isArray(list) || list.length <= 1) return list;
+    const vvv = list.find(i => (i.symbol || '').toUpperCase() === 'VVVUSDT');
+    const diem = list.find(i => (i.symbol || '').toUpperCase() === 'DIEMUSDT');
+    const btcIdx = list.findIndex(i => (i.symbol || '').toUpperCase() === 'BTCUSDT');
+    if (btcIdx === -1) return list;
+    const others = list.filter(i => !['VVVUSDT', 'DIEMUSDT'].includes((i.symbol || '').toUpperCase()));
+    const newBtcIdx = others.findIndex(i => (i.symbol || '').toUpperCase() === 'BTCUSDT');
+    const priority = [];
+    if (vvv) priority.push(vvv);
+    if (diem) priority.push(diem);
+    others.splice(newBtcIdx + 1, 0, ...priority);
+    return others;
+  }
+
   function seedStaticStorage() {
     if (!localStorage.getItem('ocs.workspaces')) {
       localStorage.setItem('ocs.workspaces', JSON.stringify(DEFAULT_STATIC_WORKSPACES));
     }
-    const curWl = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
+    let curWl = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
     if (!curWl || curWl.length === 0) {
       localStorage.setItem('ocs.watchlist', JSON.stringify(DEFAULT_STATIC_WATCHLIST));
     } else {
@@ -685,9 +700,8 @@
           wlModified = true;
         }
       }
-      if (wlModified) {
-        localStorage.setItem('ocs.watchlist', JSON.stringify(curWl));
-      }
+      curWl = sortWatchlistBtcFirst(curWl);
+      localStorage.setItem('ocs.watchlist', JSON.stringify(curWl));
     }
     const curScripts = JSON.parse(localStorage.getItem('ocs.scripts') || '[]');
     if (!curScripts || curScripts.length === 0) {
@@ -5815,9 +5829,8 @@
               cachedModified = true;
             }
           }
-          if (cachedModified) {
-            localStorage.setItem('ocs.watchlist', JSON.stringify(cached));
-          }
+          cached = sortWatchlistBtcFirst(cached);
+          localStorage.setItem('ocs.watchlist', JSON.stringify(cached));
           state.watchlist = cached;
           renderWatchlist();
         }
@@ -5826,7 +5839,7 @@
 
     try {
       const resp = await apiFetch('/api/tickers');
-      const data = await resp.json();
+      let data = await resp.json();
       if (Array.isArray(data) && data.length > 0) {
         // Ensure default items like VVVUSDT and DIEMUSDT are present in watchlist
         const dataSyms = new Set(data.map(item => (item.symbol || '').toUpperCase()));
@@ -5836,6 +5849,7 @@
             dataSyms.add(dw.symbol.toUpperCase());
           }
         }
+        data = sortWatchlistBtcFirst(data);
         state.watchlist = data;
         localStorage.setItem('ocs.watchlist', JSON.stringify(data));
         renderWatchlist();
