@@ -196,12 +196,12 @@
 
     saveApiKey(key, mode = 'local') {
       const cleanKey = (key || '').trim();
-      localStorage.setItem(STORAGE_KEY_MODE, mode);
+      safeSetItem(STORAGE_KEY_MODE, mode);
       if (mode === 'session') {
         sessionStorage.setItem(STORAGE_KEY_SESSION, cleanKey);
         localStorage.removeItem(STORAGE_KEY_LOCAL);
       } else {
-        localStorage.setItem(STORAGE_KEY_LOCAL, cleanKey);
+        safeSetItem(STORAGE_KEY_LOCAL, cleanKey);
         sessionStorage.removeItem(STORAGE_KEY_SESSION);
       }
       this.updateKeyStatusUI();
@@ -609,7 +609,7 @@ ${recentCandles}
       if (!modelId || modelId === '') {
         modelId = 'gemini-3-8-flash';
       }
-      localStorage.setItem(STORAGE_KEY_MODEL, modelId);
+      safeSetItem(STORAGE_KEY_MODEL, modelId);
 
       const enableWebSearch = !!document.getElementById('ai-enable-websearch')?.checked;
       const enableReasoning = !!document.getElementById('ai-enable-reasoning')?.checked;
@@ -1081,7 +1081,7 @@ ${recentCandles}
         prompt: promptText.trim()
       };
       list.push(newPrompt);
-      localStorage.setItem(STORAGE_KEY_CUSTOM_PROMPTS, JSON.stringify(list));
+      safeSetItem(STORAGE_KEY_CUSTOM_PROMPTS, JSON.stringify(list));
       this.renderPromptChips();
       if (this.app?.showToast) {
         this.app.showToast(`შენახულია ახალი პრომპტი: "${title}"`, 'success');
@@ -1091,7 +1091,7 @@ ${recentCandles}
     deleteCustomPrompt(promptId) {
       let list = this.getCustomPrompts();
       list = list.filter(p => p.id !== promptId);
-      localStorage.setItem(STORAGE_KEY_CUSTOM_PROMPTS, JSON.stringify(list));
+      safeSetItem(STORAGE_KEY_CUSTOM_PROMPTS, JSON.stringify(list));
       this.renderPromptChips();
       if (this.app?.showToast) {
         this.app.showToast('პრომპტი წაიშალა', 'info');
@@ -1173,7 +1173,7 @@ ${recentCandles}
         const candles = activePane?.candles || [];
         const price = candles.length > 0 ? candles[candles.length - 1].close : null;
 
-        let history = JSON.parse(localStorage.getItem(STORAGE_KEY_CHAT_HISTORY) || '[]');
+        let history = safeGetJSON(STORAGE_KEY_CHAT_HISTORY, []);
         const entry = {
           id: `hist_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
           prompt,
@@ -1186,7 +1186,7 @@ ${recentCandles}
         };
         history.unshift(entry);
         if (history.length > 30) history = history.slice(0, 30);
-        localStorage.setItem(STORAGE_KEY_CHAT_HISTORY, JSON.stringify(history));
+        safeSetItem(STORAGE_KEY_CHAT_HISTORY, JSON.stringify(history));
       } catch (e) {
         console.warn('Chat history save error:', e);
       }
@@ -1194,7 +1194,7 @@ ${recentCandles}
 
     getChatHistory() {
       try {
-        return JSON.parse(localStorage.getItem(STORAGE_KEY_CHAT_HISTORY) || '[]');
+        return safeGetJSON(STORAGE_KEY_CHAT_HISTORY, []);
       } catch (e) {
         return [];
       }
@@ -1349,7 +1349,7 @@ ${recentCandles}
     deleteHistoryItem(id) {
       try {
         let history = this.getChatHistory().filter(h => h.id !== id);
-        localStorage.setItem(STORAGE_KEY_CHAT_HISTORY, JSON.stringify(history));
+        safeSetItem(STORAGE_KEY_CHAT_HISTORY, JSON.stringify(history));
         this.renderHistoryList();
       } catch (e) {}
     },
@@ -1453,7 +1453,7 @@ ${recentCandles}
       const modelSelect = document.getElementById('venice-model-select');
       if (modelSelect) {
         modelSelect.addEventListener('change', () => {
-          localStorage.setItem(STORAGE_KEY_MODEL, modelSelect.value);
+          safeSetItem(STORAGE_KEY_MODEL, modelSelect.value);
           this.updateModelBadges();
         });
       }

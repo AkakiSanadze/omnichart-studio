@@ -796,7 +796,6 @@ const IndicatorsEngine = (function () {
       rsi: (series, len) => rsi(series, len),
       atr: (len) => atr(candles, len),
       bb: (series, len, mult) => bollingerBands(series, len, mult),
-      supertrend: (p = 10, f = 3.0) => supertrend(candles, p, f),
       gaussianChannel: (len, poles, mult, lag, fast) => gaussianChannel(candles, len, poles, mult, lag, fast),
       gaussianFilter: (series, len, poles, fast) => gaussianFilter(series, len, poles, fast),
       highest: (series, len) => highest(series, len),
@@ -993,11 +992,13 @@ const IndicatorsEngine = (function () {
     };
 
     try {
-      const keys = Object.keys(sandboxEnv);
-      const vals = Object.values(sandboxEnv);
       const safeCode = _injectSandboxGuards(code);
-      const scriptFn = new Function(...keys, safeCode);
-      scriptFn(...vals);
+      // Bind the sandbox through a `with` scope instead of function parameters.
+      // As parameters, any script declaring `const buy` / `const sell` collided
+      // with the sandbox's own buy()/sell() helpers: "Identifier 'buy' has
+      // already been declared" killed the whole Strategy Tester.
+      const scriptFn = new Function('__sandbox', 'with (__sandbox) {\n' + safeCode + '\n}');
+      scriptFn(sandboxEnv);
       const isOverlay = params.overlay !== undefined
         ? !!params.overlay
         : (code.includes('overlay: true') || code.includes('overlay=true') || code.includes('overlay = true'));
@@ -2968,18 +2969,28 @@ const IndicatorsEngine = (function () {
       const curEq = equityCurve[k].equity || 1;
       returns.push((curEq - prevEq) / prevEq);
     }
+    // Per-bar returns: annualise by the real bar spacing (1h bars ≠ 1d bars)
+    const barSeconds = (candles.length > 1)
+      ? Math.max(1, (candles[candles.length - 1].time - candles[0].time) / (candles.length - 1))
+      : 86400;
     const nRet = returns.length;
-    let sharpeRatio = 0;
-    let sortinoRatio = 0;
+    // Annualised ratios are meaningless on a sample far shorter than a year
+    // (e.g. 1000 one-minute bars = 16 hours), so report nothing instead of -74.
+    const sampleYears = (nRet * barSeconds) / (365 * 24 * 3600);
+    const hasEnoughSample = sampleYears >= 0.02;
+    let sharpeRatio = null;
+    let sortinoRatio = null;
     if (nRet > 1) {
       const meanR = returns.reduce((a, b) => a + b, 0) / nRet;
       const variance = returns.reduce((a, b) => a + Math.pow(b - meanR, 2), 0) / (nRet - 1);
       const stdR = Math.sqrt(variance);
       const downsideVariance = returns.reduce((a, b) => a + (b < 0 ? Math.pow(b, 2) : 0), 0) / (nRet - 1);
       const downsideStd = Math.sqrt(downsideVariance);
-      const annFactor = Math.sqrt(Math.min(252, nRet));
-      if (stdR > 0) sharpeRatio = (meanR / stdR) * annFactor;
-      if (downsideStd > 0) sortinoRatio = (meanR / downsideStd) * annFactor;
+      const annFactor = Math.sqrt(Math.max(1, Math.min(525600, (365 * 24 * 3600) / barSeconds)));
+      if (hasEnoughSample) {
+        if (stdR > 0) sharpeRatio = (meanR / stdR) * annFactor;
+        if (downsideStd > 0) sortinoRatio = (meanR / downsideStd) * annFactor;
+      }
     }
 
     return {
@@ -2993,8 +3004,8 @@ const IndicatorsEngine = (function () {
       profitFactor: isFinite(profitFactor) ? Math.round(profitFactor * 100) / 100 : Infinity,
       maxDrawdown: Math.round(maxDrawdown * 100) / 100,
       maxDrawdownPct: Math.round(maxDrawdownPct * 10) / 10,
-      sharpeRatio: Math.round(sharpeRatio * 100) / 100,
-      sortinoRatio: Math.round(sortinoRatio * 100) / 100,
+      sharpeRatio: (sharpeRatio === null) ? null : Math.round(sharpeRatio * 100) / 100,
+      sortinoRatio: (sortinoRatio === null) ? null : Math.round(sortinoRatio * 100) / 100,
       winningTradesCount: winningTrades.length,
       losingTradesCount: losingTrades.length,
       trades,

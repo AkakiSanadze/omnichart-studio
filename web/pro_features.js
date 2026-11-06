@@ -29,8 +29,8 @@
     // --- 1. Backup & Restore Manager ---
     setupBackupRestore() {
       const btnExport = document.getElementById('btn-export-backup');
-      const btnImportTrigger = document.getElementById('btn-import-backup-trigger');
-      const fileInput = document.getElementById('file-restore-backup');
+      const btnImportTrigger = document.getElementById('btn-import-backup-trigger') || document.getElementById('btn-import-backup');
+      const fileInput = document.getElementById('file-restore-backup') || document.getElementById('input-restore-backup');
 
       if (btnExport) {
         btnExport.addEventListener('click', async () => {
@@ -243,7 +243,7 @@
 
     logTriggeredAlert(alert, message) {
       try {
-        let history = JSON.parse(localStorage.getItem('ocs.alert_history') || '[]');
+        let history = safeGetJSON('ocs.alert_history', []);
         history.unshift({
           id: alert.id,
           symbol: alert.symbol,
@@ -253,7 +253,7 @@
           time: Date.now()
         });
         if (history.length > 50) history = history.slice(0, 50);
-        localStorage.setItem('ocs.alert_history', JSON.stringify(history));
+        safeSetItem('ocs.alert_history', JSON.stringify(history));
         this.renderAlertHistory();
       } catch (e) {
         console.error('Failed to log alert history:', e);
@@ -264,7 +264,7 @@
       const container = document.getElementById('alerts-history-container');
       if (!container) return;
       try {
-        const history = JSON.parse(localStorage.getItem('ocs.alert_history') || '[]');
+        const history = safeGetJSON('ocs.alert_history', []);
         if (history.length === 0) {
           container.innerHTML = '<div style="padding: 0.75rem 1rem; color: #64748b; font-size: 0.75rem; text-align: center;">No triggered alerts yet.</div>';
           return;
@@ -972,7 +972,7 @@
         tzSelect.addEventListener('change', () => {
           const val = parseFloat(tzSelect.value);
           window.OmniTimezoneOffsetHours = val;
-          localStorage.setItem('ocs.timezone_offset', tzSelect.value);
+          safeSetItem('ocs.timezone_offset', tzSelect.value);
           if (this.app.state?.panes) {
             this.app.state.panes.forEach(p => p && p.render());
           }

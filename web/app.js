@@ -8,6 +8,31 @@
 (function () {
   'use strict';
 
+  // --- Storage helpers ---
+  // A single corrupt or truncated localStorage value used to abort init
+  // (empty watchlist, no scripts). Writes can also throw when the quota is full.
+  window.safeGetJSON = function (key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw === null || raw === '') return fallback;
+      const parsed = JSON.parse(raw);
+      return (parsed === null || parsed === undefined) ? fallback : parsed;
+    } catch (e) {
+      console.warn(`[storage] "${key}" is corrupt — using fallback`, e && e.name);
+      return fallback;
+    }
+  };
+
+  window.safeSetItem = function (key, value) {
+    try {
+      localStorage.setItem(key, value);
+      return true;
+    } catch (e) {
+      console.warn(`[storage] write failed for "${key}"`, e && e.name);
+      return false;
+    }
+  };
+
   // --- Global App State ---
   const state = {
     layout: '1x1', // '1x1' | '1x2' | '2x1' | '2x2'
@@ -36,7 +61,7 @@
     ],
     watchlist: [],
     binanceTickers: [],
-    pinnedTfs: JSON.parse(localStorage.getItem('ocs.pinned_tfs') || '["1m", "5m", "15m", "1h", "4h", "1D", "1W"]'),
+    pinnedTfs: safeGetJSON('ocs.pinned_tfs', ["1m", "5m", "15m", "1h", "4h", "1D", "1W"]),
     activeWorkspaceId: null,
     activeWorkspaceName: 'Default Pro Workspace',
     workspacesList: [],
@@ -742,11 +767,11 @@
 
   function seedStaticStorage() {
     if (!localStorage.getItem('ocs.workspaces')) {
-      localStorage.setItem('ocs.workspaces', JSON.stringify(DEFAULT_STATIC_WORKSPACES));
+      safeSetItem('ocs.workspaces', JSON.stringify(DEFAULT_STATIC_WORKSPACES));
     }
-    let curWl = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
+    let curWl = safeGetJSON('ocs.watchlist', []);
     if (!curWl || curWl.length === 0) {
-      localStorage.setItem('ocs.watchlist', JSON.stringify(DEFAULT_STATIC_WATCHLIST));
+      safeSetItem('ocs.watchlist', JSON.stringify(DEFAULT_STATIC_WATCHLIST));
     } else {
       let wlModified = false;
       const existingSyms = new Set(curWl.map(item => (item.symbol || '').toUpperCase()));
@@ -758,11 +783,11 @@
         }
       }
       curWl = sortWatchlistBtcFirst(curWl);
-      localStorage.setItem('ocs.watchlist', JSON.stringify(curWl));
+      safeSetItem('ocs.watchlist', JSON.stringify(curWl));
     }
-    const curScripts = JSON.parse(localStorage.getItem('ocs.scripts') || '[]');
+    const curScripts = safeGetJSON('ocs.scripts', []);
     if (!curScripts || curScripts.length === 0) {
-      localStorage.setItem('ocs.scripts', JSON.stringify(DEFAULT_STATIC_SCRIPTS));
+      safeSetItem('ocs.scripts', JSON.stringify(DEFAULT_STATIC_SCRIPTS));
     } else {
       let modified = false;
       const scriptNames = new Set(curScripts.map(s => s.name));
@@ -773,14 +798,14 @@
         }
       }
       if (modified) {
-        localStorage.setItem('ocs.scripts', JSON.stringify(curScripts));
+        safeSetItem('ocs.scripts', JSON.stringify(curScripts));
       }
     }
     if (!localStorage.getItem('ocs.trades')) {
-      localStorage.setItem('ocs.trades', JSON.stringify([]));
+      safeSetItem('ocs.trades', JSON.stringify([]));
     }
     if (!localStorage.getItem('ocs.alerts')) {
-      localStorage.setItem('ocs.alerts', JSON.stringify([]));
+      safeSetItem('ocs.alerts', JSON.stringify([]));
     }
   }
 
@@ -811,14 +836,14 @@
       ? (candles[candles.length - 1].time - candles[0].time) / (candles.length - 1)
       : 0;
 
-    // 45m from 15m bars
+    // 45m from 15m bars — buckets are 45 real minutes, aligned to 00:00 UTC
     if (rawTf.toLowerCase() === '45m' && candles.length > 1) {
       if (avgStep >= 2500) return candles;
       const groups = new Map();
       candles.forEach(c => {
         const dt = new Date(c.time * 1000);
-        const dateHour = `${dt.getUTCFullYear()}-${dt.getUTCMonth()+1}-${dt.getUTCDate()}_${dt.getUTCHours()}`;
-        const slot = Math.floor(dt.getUTCMinutes() / 45);
+        const dateHour = `${dt.getUTCFullYear()}-${dt.getUTCMonth()+1}-${dt.getUTCDate()}`;
+        const slot = Math.floor(((dt.getUTCHours() * 60) + dt.getUTCMinutes()) / 45);
         const key = `${dateHour}_${slot}`;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(c);
@@ -1184,12 +1209,12 @@
 
       if (path === '/api/workspaces') {
         if (method === 'GET') {
-          const list = JSON.parse(localStorage.getItem('ocs.workspaces') || '[]');
+          const list = safeGetJSON('ocs.workspaces', []);
           return makeJsonResponse(list);
         }
         if (method === 'DELETE') {
           const wsId = parseInt(u.searchParams.get('id') || '0');
-          let list = JSON.parse(localStorage.getItem('ocs.workspaces') || '[]');
+          let list = safeGetJSON('ocs.workspaces', []);
           const beforeLen = list.length;
           list = list.filter(w => w.id !== wsId);
           if (list.length === 0) {
@@ -1197,12 +1222,12 @@
           } else if (!list.some(w => w.isActive)) {
             list[0].isActive = true;
           }
-          localStorage.setItem('ocs.workspaces', JSON.stringify(list));
+          safeSetItem('ocs.workspaces', JSON.stringify(list));
           return makeJsonResponse({ success: list.length < beforeLen, id: wsId });
         }
         if (method === 'POST') {
           const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
-          let list = JSON.parse(localStorage.getItem('ocs.workspaces') || '[]');
+          let list = safeGetJSON('ocs.workspaces', []);
           if (payload.isActive) {
             list.forEach(w => w.isActive = false);
           }
@@ -1221,7 +1246,7 @@
             savedWs = { ...payload, id: newId, updatedAt: new Date().toISOString() };
             list.push(savedWs);
           }
-          localStorage.setItem('ocs.workspaces', JSON.stringify(list));
+          safeSetItem('ocs.workspaces', JSON.stringify(list));
           return makeJsonResponse(savedWs);
         }
       }
@@ -1229,20 +1254,20 @@
       if (path === '/api/workspaces/activate' && method === 'POST') {
         const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
         const wsId = parseInt(payload.id);
-        let list = JSON.parse(localStorage.getItem('ocs.workspaces') || '[]');
+        let list = safeGetJSON('ocs.workspaces', []);
         list.forEach(w => { w.isActive = (w.id === wsId); });
-        localStorage.setItem('ocs.workspaces', JSON.stringify(list));
+        safeSetItem('ocs.workspaces', JSON.stringify(list));
         return makeJsonResponse({ success: true, id: wsId });
       }
 
       if (path === '/api/watchlist') {
         if (method === 'GET') {
-          const wl = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
+          const wl = safeGetJSON('ocs.watchlist', []);
           return makeJsonResponse(wl);
         }
         if (method === 'POST') {
           const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
-          let wl = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
+          let wl = safeGetJSON('ocs.watchlist', []);
           const sym = (payload.symbol || '').toUpperCase().trim();
           const existingIdx = wl.findIndex(item => item.symbol === sym);
           const item = {
@@ -1257,20 +1282,20 @@
           } else {
             wl.push(item);
           }
-          localStorage.setItem('ocs.watchlist', JSON.stringify(wl));
+          safeSetItem('ocs.watchlist', JSON.stringify(wl));
           return makeJsonResponse(item);
         }
         if (method === 'DELETE') {
           const sym = (u.searchParams.get('symbol') || '').toUpperCase().trim();
-          let wl = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
+          let wl = safeGetJSON('ocs.watchlist', []);
           wl = wl.filter(item => item.symbol !== sym);
-          localStorage.setItem('ocs.watchlist', JSON.stringify(wl));
+          safeSetItem('ocs.watchlist', JSON.stringify(wl));
           return makeJsonResponse({ success: true });
         }
       }
 
       if (path === '/api/tickers' && method === 'GET') {
-        const wl = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
+        const wl = safeGetJSON('ocs.watchlist', []);
         const nonBinanceCryptoSet = new Set(['VVVUSDT', 'VVV', 'VENICE', 'DIEMUSDT', 'DIEM', 'DIEMUSD']);
         const cryptoItems = wl.filter(item => (isCryptoSymbol(item.symbol) || item.source === 'BINANCE') && !nonBinanceCryptoSet.has(item.symbol));
         const specialCryptoItems = wl.filter(item => nonBinanceCryptoSet.has(item.symbol));
@@ -1304,6 +1329,31 @@
             }
           } catch (e) {
             console.warn('Binance 24hr tickers fetch error in static mode:', e);
+          }
+
+          // Bybit spot fallback: tokens that trade on Bybit but not on Binance spot
+          // (e.g. MNTUSDT) otherwise showed a null price while their chart worked.
+          const unpriced = cryptoItems
+            .map(i => i.symbol)
+            .filter(s => !binanceMap[s]);
+          for (const sym of unpriced.slice(0, 12)) {
+            try {
+              const bResp = await _nativeFetch(`https://api.bybit.com/v5/market/tickers?category=spot&symbol=${encodeURIComponent(sym)}`);
+              if (!bResp.ok) continue;
+              const bData = await bResp.json();
+              const t = bData && bData.result && bData.result.list && bData.result.list[0];
+              if (t && parseFloat(t.lastPrice || 0) > 0) {
+                binanceMap[sym] = {
+                  price: parseFloat(t.lastPrice || 0),
+                  changePct: parseFloat(t.price24hPcnt || 0) * 100,
+                  high24h: parseFloat(t.highPrice24h || 0),
+                  low24h: parseFloat(t.lowPrice24h || 0),
+                  volume24h: parseFloat(t.turnover24h || 0)
+                };
+              }
+            } catch (e) {
+              console.warn('Bybit ticker fallback failed for', sym, e);
+            }
           }
         }
 
@@ -1676,7 +1726,7 @@
               const key = localStorage.key(i);
               if (key && key.startsWith('ocs.drawings.')) {
                 try {
-                  const list = JSON.parse(localStorage.getItem(key) || '[]');
+                  const list = safeGetJSON(key, []);
                   result = result.concat(list);
                 } catch (e) {}
               }
@@ -1690,7 +1740,7 @@
           const key = `ocs.drawings.${sym}`;
           let list = [];
           try {
-            list = JSON.parse(localStorage.getItem(key) || '[]');
+            list = safeGetJSON(key, []);
           } catch (e) {}
           const savedDrw = {
             id: payload.id || `drw_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -1708,7 +1758,7 @@
           } else {
             list.push(savedDrw);
           }
-          localStorage.setItem(key, JSON.stringify(list));
+          safeSetItem(key, JSON.stringify(list));
           return makeJsonResponse(savedDrw);
         }
         if (method === 'DELETE') {
@@ -1728,11 +1778,11 @@
               const key = localStorage.key(i);
               if (key && key.startsWith('ocs.drawings.')) {
                 try {
-                  let list = JSON.parse(localStorage.getItem(key) || '[]');
+                  let list = safeGetJSON(key, []);
                   const filtered = list.filter(d => d.id !== id);
                   if (filtered.length !== list.length) {
                     count += (list.length - filtered.length);
-                    localStorage.setItem(key, JSON.stringify(filtered));
+                    safeSetItem(key, JSON.stringify(filtered));
                   }
                 } catch (e) {}
               }
@@ -1744,12 +1794,12 @@
 
       if (path === '/api/scripts') {
         if (method === 'GET') {
-          const scripts = JSON.parse(localStorage.getItem('ocs.scripts') || '[]');
+          const scripts = safeGetJSON('ocs.scripts', []);
           return makeJsonResponse(scripts);
         }
         if (method === 'POST') {
           const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
-          let scripts = JSON.parse(localStorage.getItem('ocs.scripts') || '[]');
+          let scripts = safeGetJSON('ocs.scripts', []);
           let savedScript;
           const scriptName = (payload.name || 'Custom Script').trim();
           const existingIdx = scripts.findIndex(s => (payload.id && s.id === payload.id) || s.name === scriptName);
@@ -1774,14 +1824,14 @@
             };
             scripts.push(savedScript);
           }
-          localStorage.setItem('ocs.scripts', JSON.stringify(scripts));
+          safeSetItem('ocs.scripts', JSON.stringify(scripts));
           return makeJsonResponse(savedScript);
         }
         if (method === 'DELETE') {
           const id = parseInt(u.searchParams.get('id') || '0');
-          let scripts = JSON.parse(localStorage.getItem('ocs.scripts') || '[]');
+          let scripts = safeGetJSON('ocs.scripts', []);
           scripts = scripts.filter(s => s.id !== id);
-          localStorage.setItem('ocs.scripts', JSON.stringify(scripts));
+          safeSetItem('ocs.scripts', JSON.stringify(scripts));
           return makeJsonResponse({ success: true });
         }
       }
@@ -1790,7 +1840,7 @@
         if (method === 'GET') {
           const statusParam = u.searchParams.get('status');
           const symbolParam = u.searchParams.get('symbol');
-          let trades = JSON.parse(localStorage.getItem('ocs.trades') || '[]');
+          let trades = safeGetJSON('ocs.trades', []);
           if (statusParam) {
             trades = trades.filter(t => (t.status || 'OPEN').toUpperCase() === statusParam.toUpperCase());
           }
@@ -1801,16 +1851,16 @@
         }
         if (method === 'DELETE') {
           const id = parseInt(u.searchParams.get('id') || '0');
-          let trades = JSON.parse(localStorage.getItem('ocs.trades') || '[]');
+          let trades = safeGetJSON('ocs.trades', []);
           trades = trades.filter(t => t.id !== id);
-          localStorage.setItem('ocs.trades', JSON.stringify(trades));
+          safeSetItem('ocs.trades', JSON.stringify(trades));
           return makeJsonResponse({ success: true, id });
         }
       }
 
       if (path === '/api/trades/open' && method === 'POST') {
         const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
-        let trades = JSON.parse(localStorage.getItem('ocs.trades') || '[]');
+        let trades = safeGetJSON('ocs.trades', []);
         const entryP = parseFloat(payload.entryPrice || 0);
         const sizeUsd = parseFloat(payload.sizeUsd || 1000);
         const qty = entryP > 0 ? parseFloat((sizeUsd / entryP).toFixed(6)) : 0;
@@ -1837,7 +1887,7 @@
           closed_at: null
         };
         trades.unshift(newTrade);
-        localStorage.setItem('ocs.trades', JSON.stringify(trades));
+        safeSetItem('ocs.trades', JSON.stringify(trades));
         return makeJsonResponse(newTrade);
       }
 
@@ -1845,12 +1895,12 @@
         const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
         const tradeId = parseInt(payload.id);
         const fillP = parseFloat(payload.fillPrice || 0);
-        let trades = JSON.parse(localStorage.getItem('ocs.trades') || '[]');
+        let trades = safeGetJSON('ocs.trades', []);
         const tr = trades.find(t => t.id === tradeId);
         if (tr) {
           tr.status = 'OPEN';
           if (fillP > 0) tr.entry_price = fillP;
-          localStorage.setItem('ocs.trades', JSON.stringify(trades));
+          safeSetItem('ocs.trades', JSON.stringify(trades));
         }
         return makeJsonResponse(tr || { success: false });
       }
@@ -1858,7 +1908,7 @@
       if (path === '/api/trades/update_levels' && method === 'POST') {
         const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
         const tradeId = parseInt(payload.id);
-        let trades = JSON.parse(localStorage.getItem('ocs.trades') || '[]');
+        let trades = safeGetJSON('ocs.trades', []);
         const tr = trades.find(t => t.id === tradeId);
         if (tr) {
           if (payload.entryPrice !== undefined && payload.entryPrice !== null) {
@@ -1873,7 +1923,7 @@
           if (payload.tpPrice !== undefined) {
             tr.tp_price = (payload.tpPrice !== null && payload.tpPrice !== "") ? parseFloat(payload.tpPrice) : null;
           }
-          localStorage.setItem('ocs.trades', JSON.stringify(trades));
+          safeSetItem('ocs.trades', JSON.stringify(trades));
         }
         return makeJsonResponse({ success: !!tr });
       }
@@ -1883,7 +1933,7 @@
         const tradeId = parseInt(payload.id);
         const exitP = parseFloat(payload.exitPrice || 0);
         const reason = payload.reason || 'Manual Close';
-        let trades = JSON.parse(localStorage.getItem('ocs.trades') || '[]');
+        let trades = safeGetJSON('ocs.trades', []);
         const tr = trades.find(t => t.id === tradeId);
         if (tr) {
           if (tr.status === 'CLOSED') {
@@ -1895,7 +1945,7 @@
           tr.closed_at = new Date().toISOString();
           const isLong = tr.side === 'LONG' || tr.side === 'BUY';
           tr.realized_pnl = parseFloat((isLong ? (exitP - tr.entry_price) * tr.qty : (tr.entry_price - exitP) * tr.qty).toFixed(2));
-          localStorage.setItem('ocs.trades', JSON.stringify(trades));
+          safeSetItem('ocs.trades', JSON.stringify(trades));
         }
         return makeJsonResponse(tr || { success: false });
       }
@@ -1905,12 +1955,12 @@
         const tradeId = parseInt(payload.id);
         const setupTag = payload.setupTag || '';
         const notes = payload.notes || '';
-        let trades = JSON.parse(localStorage.getItem('ocs.trades') || '[]');
+        let trades = safeGetJSON('ocs.trades', []);
         const tr = trades.find(t => t.id === tradeId);
         if (tr) {
           tr.setup_tag = setupTag;
           tr.notes = notes;
-          localStorage.setItem('ocs.trades', JSON.stringify(trades));
+          safeSetItem('ocs.trades', JSON.stringify(trades));
         }
         return makeJsonResponse(tr || { success: false });
       }
@@ -1918,7 +1968,7 @@
       if (path === '/api/alerts') {
         if (method === 'GET') {
           const sym = u.searchParams.get('symbol');
-          let alerts = JSON.parse(localStorage.getItem('ocs.alerts') || '[]');
+          let alerts = safeGetJSON('ocs.alerts', []);
           if (sym) {
             alerts = alerts.filter(a => a.symbol === sym.toUpperCase());
           }
@@ -1926,7 +1976,7 @@
         }
         if (method === 'POST') {
           const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
-          let alerts = JSON.parse(localStorage.getItem('ocs.alerts') || '[]');
+          let alerts = safeGetJSON('ocs.alerts', []);
           const newId = alerts.length > 0 ? Math.max(...alerts.map(a => a.id || 0)) + 1 : 1;
           const newAlert = {
             id: newId,
@@ -1945,14 +1995,14 @@
             created_at: new Date().toISOString()
           };
           alerts.unshift(newAlert);
-          localStorage.setItem('ocs.alerts', JSON.stringify(alerts));
+          safeSetItem('ocs.alerts', JSON.stringify(alerts));
           return makeJsonResponse(newAlert);
         }
         if (method === 'DELETE') {
           const alertId = parseInt(u.searchParams.get('id') || '0');
-          let alerts = JSON.parse(localStorage.getItem('ocs.alerts') || '[]');
+          let alerts = safeGetJSON('ocs.alerts', []);
           alerts = alerts.filter(a => a.id !== alertId);
-          localStorage.setItem('ocs.alerts', JSON.stringify(alerts));
+          safeSetItem('ocs.alerts', JSON.stringify(alerts));
           return makeJsonResponse({ success: true });
         }
       }
@@ -1960,7 +2010,7 @@
       if (path === '/api/alerts/trigger' && method === 'POST') {
         const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
         const alertId = parseInt(payload.id);
-        let alerts = JSON.parse(localStorage.getItem('ocs.alerts') || '[]');
+        let alerts = safeGetJSON('ocs.alerts', []);
         const alt = alerts.find(a => a.id === alertId);
         if (alt) {
           alt.triggered = 1;
@@ -1969,7 +2019,7 @@
           if ((alt.repeat_mode || 'ONCE').toUpperCase() !== 'REPEAT') {
             alt.active = 0;
           }
-          localStorage.setItem('ocs.alerts', JSON.stringify(alerts));
+          safeSetItem('ocs.alerts', JSON.stringify(alerts));
         }
         return makeJsonResponse({ success: !!alt });
       }
@@ -1981,10 +2031,10 @@
         const rawData = payload.data || '';
         const candles = parseClientImportedCandles(rawData);
         const key = `ocs.dataset.${sym}.${interval}`;
-        localStorage.setItem(key, JSON.stringify(candles));
-        localStorage.setItem(`ocs.dataset.${sym}`, JSON.stringify(candles));
+        safeSetItem(key, JSON.stringify(candles));
+        safeSetItem(`ocs.dataset.${sym}`, JSON.stringify(candles));
 
-        let wl = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
+        let wl = safeGetJSON('ocs.watchlist', []);
         if (!wl.some(item => item.symbol === sym)) {
           wl.push({
             symbol: sym,
@@ -1993,7 +2043,7 @@
             source: 'CUSTOM_DB',
             sort_order: 99
           });
-          localStorage.setItem('ocs.watchlist', JSON.stringify(wl));
+          safeSetItem('ocs.watchlist', JSON.stringify(wl));
         }
         return makeJsonResponse({ symbol: sym, interval: interval, count: candles.length, success: true });
       }
@@ -2004,7 +2054,7 @@
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i);
           if (k && k.startsWith('ocs.drawings.')) {
-            try { drawings.push(...JSON.parse(localStorage.getItem(k) || '[]')); } catch (e) {}
+            try { drawings.push(...safeGetJSON(k, [])); } catch (e) {}
           } else if (k && k.startsWith('ocs.dataset.') && k.split('.').length === 4) {
             const parts = k.split('.');
             try {
@@ -2012,7 +2062,7 @@
                 symbol: parts[2],
                 interval: parts[3],
                 display_name: parts[2],
-                candles: JSON.parse(localStorage.getItem(k) || '[]')
+                candles: safeGetJSON(k, [])
               });
             } catch (e) {}
           }
@@ -2020,12 +2070,12 @@
         return makeJsonResponse({
           version: '2.0',
           exportedAt: new Date().toISOString(),
-          workspaces: JSON.parse(localStorage.getItem('ocs.workspaces') || '[]'),
+          workspaces: safeGetJSON('ocs.workspaces', []),
           drawings,
-          scripts: JSON.parse(localStorage.getItem('ocs.scripts') || '[]'),
-          trades: JSON.parse(localStorage.getItem('ocs.trades') || '[]'),
-          alerts: JSON.parse(localStorage.getItem('ocs.alerts') || '[]'),
-          watchlist: JSON.parse(localStorage.getItem('ocs.watchlist') || '[]'),
+          scripts: safeGetJSON('ocs.scripts', []),
+          trades: safeGetJSON('ocs.trades', []),
+          alerts: safeGetJSON('ocs.alerts', []),
+          watchlist: safeGetJSON('ocs.watchlist', []),
           customDatasets
         });
       }
@@ -2037,23 +2087,23 @@
         }
         const counts = { workspaces: 0, drawings: 0, scripts: 0, trades: 0, alerts: 0, watchlist: 0, datasets: 0 };
         if (Array.isArray(payload.workspaces)) {
-          localStorage.setItem('ocs.workspaces', JSON.stringify(payload.workspaces));
+          safeSetItem('ocs.workspaces', JSON.stringify(payload.workspaces));
           counts.workspaces = payload.workspaces.length;
         }
         if (Array.isArray(payload.scripts)) {
-          localStorage.setItem('ocs.scripts', JSON.stringify(payload.scripts));
+          safeSetItem('ocs.scripts', JSON.stringify(payload.scripts));
           counts.scripts = payload.scripts.length;
         }
         if (Array.isArray(payload.trades)) {
-          localStorage.setItem('ocs.trades', JSON.stringify(payload.trades));
+          safeSetItem('ocs.trades', JSON.stringify(payload.trades));
           counts.trades = payload.trades.length;
         }
         if (Array.isArray(payload.alerts)) {
-          localStorage.setItem('ocs.alerts', JSON.stringify(payload.alerts));
+          safeSetItem('ocs.alerts', JSON.stringify(payload.alerts));
           counts.alerts = payload.alerts.length;
         }
         if (Array.isArray(payload.watchlist)) {
-          localStorage.setItem('ocs.watchlist', JSON.stringify(payload.watchlist));
+          safeSetItem('ocs.watchlist', JSON.stringify(payload.watchlist));
           counts.watchlist = payload.watchlist.length;
         }
         if (Array.isArray(payload.drawings)) {
@@ -2064,15 +2114,15 @@
             bySym[s].push(d);
           });
           Object.keys(bySym).forEach(s => {
-            localStorage.setItem(`ocs.drawings.${s}`, JSON.stringify(bySym[s]));
+            safeSetItem(`ocs.drawings.${s}`, JSON.stringify(bySym[s]));
           });
           counts.drawings = payload.drawings.length;
         }
         if (Array.isArray(payload.customDatasets)) {
           payload.customDatasets.forEach(ds => {
             if (ds && ds.symbol && Array.isArray(ds.candles)) {
-              localStorage.setItem(`ocs.dataset.${ds.symbol}.${ds.interval || '1d'}`, JSON.stringify(ds.candles));
-              localStorage.setItem(`ocs.dataset.${ds.symbol}`, JSON.stringify(ds.candles));
+              safeSetItem(`ocs.dataset.${ds.symbol}.${ds.interval || '1d'}`, JSON.stringify(ds.candles));
+              safeSetItem(`ocs.dataset.${ds.symbol}`, JSON.stringify(ds.candles));
               counts.datasets++;
             }
           });
@@ -2310,7 +2360,7 @@
     if (themeKey !== 'auto' && !THEME_METAS[themeKey]) themeKey = 'dark';
     state.currentTheme = themeKey;
     try {
-      localStorage.setItem('omnichart_theme', themeKey);
+      safeSetItem('omnichart_theme', themeKey);
     } catch (e) {}
 
     const resolvedKey = resolveTheme(themeKey);
@@ -3064,8 +3114,9 @@
     (state.workspacesList || []).forEach(ws => {
       const item = document.createElement('div');
       item.className = 'ws-item' + (ws.id === state.activeWorkspaceId ? ' active' : '');
+      const safeName = escapeHtml(ws.name || 'Workspace');
       item.innerHTML = `
-        <span class="ws-item-name" title="${ws.name}">${ws.name}</span>
+        <span class="ws-item-name" title="${safeName}">${safeName}</span>
         <div class="ws-item-actions">
           <button class="ws-btn-icon btn-rename-ws" title="სახელის გადარქმევა">✏️</button>
           ${state.workspacesList.length > 1 ? '<button class="ws-btn-icon btn-delete-ws" title="სესიის წაშლა">🗑️</button>' : ''}
@@ -3181,7 +3232,7 @@
       if (pushStatusEl) {
         let hasLocalSub = false;
         try {
-          const subs = JSON.parse(localStorage.getItem('ocs.push_subs') || '[]');
+          const subs = safeGetJSON('ocs.push_subs', []);
           hasLocalSub = Array.isArray(subs) && subs.length > 0;
         } catch (e) {}
         if (hasLocalSub) {
@@ -3195,13 +3246,13 @@
 
     if (tokenInput) {
       tokenInput.addEventListener('input', () => {
-        localStorage.setItem('ocs.sync_token', tokenInput.value.trim());
+        safeSetItem('ocs.sync_token', tokenInput.value.trim());
       });
     }
 
     if (autoCheckbox) {
       autoCheckbox.addEventListener('change', () => {
-        localStorage.setItem('ocs.sync_auto', autoCheckbox.checked ? 'true' : 'false');
+        safeSetItem('ocs.sync_auto', autoCheckbox.checked ? 'true' : 'false');
       });
     }
 
@@ -3248,22 +3299,22 @@
         if (!silent) showToast(`სინქრონი ვერ მოხდა: ${err}`, 'error');
         return false;
       }
-      localStorage.setItem('ocs.sync_token', token);
+      safeSetItem('ocs.sync_token', token);
 
       // Merge local push_subs into ocs.push_subs_all before push
       try {
-        const local = JSON.parse(localStorage.getItem('ocs.push_subs') || '[]');
+        const local = safeGetJSON('ocs.push_subs', []);
         if (Array.isArray(local) && local.length > 0) {
           let all = [];
           try {
-            all = JSON.parse(localStorage.getItem('ocs.push_subs_all') || '[]');
+            all = safeGetJSON('ocs.push_subs_all', []);
           } catch (e) { all = []; }
           const map = new Map();
           if (Array.isArray(all)) {
             all.forEach(s => s && s.endpoint && map.set(s.endpoint, s));
           }
           local.forEach(s => s && s.endpoint && map.set(s.endpoint, s));
-          localStorage.setItem('ocs.push_subs_all', JSON.stringify(Array.from(map.values())));
+          safeSetItem('ocs.push_subs_all', JSON.stringify(Array.from(map.values())));
         }
       } catch (e) {}
 
@@ -3310,11 +3361,11 @@
       }
 
       if (data.gistId) {
-        localStorage.setItem('ocs.sync_gist_id', data.gistId);
+        safeSetItem('ocs.sync_gist_id', data.gistId);
       }
 
       const timeStr = formatTime();
-      localStorage.setItem('ocs.sync_last', timeStr);
+      safeSetItem('ocs.sync_last', timeStr);
       if (statusEl) {
         statusEl.textContent = `ბოლო სინქრონი: ${timeStr}`;
         statusEl.style.color = 'var(--text-muted, #94a3b8)';
@@ -3336,14 +3387,14 @@
         showToast(`სინქრონი ვერ მოხდა: ${err}`, 'error');
         return;
       }
-      localStorage.setItem('ocs.sync_token', token);
+      safeSetItem('ocs.sync_token', token);
 
       let gistId = (localStorage.getItem('ocs.sync_gist_id') || '').trim();
       if (!gistId) {
         const entered = prompt('შეიყვანეთ GitHub Gist ID:');
         if (entered && entered.trim()) {
           gistId = entered.trim();
-          localStorage.setItem('ocs.sync_gist_id', gistId);
+          safeSetItem('ocs.sync_gist_id', gistId);
         } else {
           const err = 'Gist ID არ არის მითითებული';
           if (statusEl) {
@@ -3381,12 +3432,12 @@
         for (const [key, val] of Object.entries(data.payload)) {
           if (key === 'ocs.sync_token' || key.includes('venice') || key.includes('api_key')) continue;
           const strVal = typeof val === 'string' ? val : JSON.stringify(val);
-          localStorage.setItem(key, strVal);
+          safeSetItem(key, strVal);
         }
       }
 
       const timeStr = formatTime();
-      localStorage.setItem('ocs.sync_last', timeStr);
+      safeSetItem('ocs.sync_last', timeStr);
       if (statusEl) {
         statusEl.textContent = `ბოლო სინქრონი: ${timeStr}`;
         statusEl.style.color = 'var(--text-muted, #94a3b8)';
@@ -3497,12 +3548,12 @@
         // Store JSON in ocs.push_subs (array, dedupe by endpoint)
         let localSubs = [];
         try {
-          localSubs = JSON.parse(localStorage.getItem('ocs.push_subs') || '[]');
+          localSubs = safeGetJSON('ocs.push_subs', []);
         } catch (e) { localSubs = []; }
         if (!Array.isArray(localSubs)) localSubs = [];
         localSubs = localSubs.filter(s => s && s.endpoint !== subJson.endpoint);
         localSubs.push(subJson);
-        localStorage.setItem('ocs.push_subs', JSON.stringify(localSubs));
+        safeSetItem('ocs.push_subs', JSON.stringify(localSubs));
 
         // Token check
         const token = (tokenInput?.value || localStorage.getItem('ocs.sync_token') || '').trim();
@@ -3545,7 +3596,7 @@
         gistSubsAll.forEach(s => s && s.endpoint && mergedMap.set(s.endpoint, s));
         localSubs.forEach(s => s && s.endpoint && mergedMap.set(s.endpoint, s));
         const mergedSubs = Array.from(mergedMap.values());
-        localStorage.setItem('ocs.push_subs_all', JSON.stringify(mergedSubs));
+        safeSetItem('ocs.push_subs_all', JSON.stringify(mergedSubs));
 
         // Push back
         await pushSync(true);
@@ -3770,7 +3821,7 @@
       // Read device's own subscriptions from ocs.push_subs
       let localSubs = [];
       try {
-        localSubs = JSON.parse(localStorage.getItem('ocs.push_subs') || '[]');
+        localSubs = safeGetJSON('ocs.push_subs', []);
       } catch (e) { localSubs = []; }
       if (!Array.isArray(localSubs)) localSubs = [];
 
@@ -3810,7 +3861,7 @@
       // If gistSubsAll is still null, fallback to local ocs.push_subs_all
       if (!gistSubsAll) {
         try {
-          const storedAll = JSON.parse(localStorage.getItem('ocs.push_subs_all') || '[]');
+          const storedAll = safeGetJSON('ocs.push_subs_all', []);
           if (Array.isArray(storedAll)) gistSubsAll = storedAll;
         } catch (e) {}
       }
@@ -3853,12 +3904,12 @@
 
           // Prune expired endpoints from local ocs.push_subs
           localSubs = localSubs.filter(s => s && !expiredSet.has(s.endpoint));
-          localStorage.setItem('ocs.push_subs', JSON.stringify(localSubs));
+          safeSetItem('ocs.push_subs', JSON.stringify(localSubs));
 
           // Prune from ocs.push_subs_all (in localStorage & memory cache)
           const updatedAll = gistSubsAll.filter(s => s && !expiredSet.has(s.endpoint));
           _pushGistSubsCache = updatedAll;
-          localStorage.setItem('ocs.push_subs_all', JSON.stringify(updatedAll));
+          safeSetItem('ocs.push_subs_all', JSON.stringify(updatedAll));
         }
       }
     } catch (err) {
@@ -3898,7 +3949,7 @@
         const active = wsList.find(w => w.isActive) || wsList[0];
         if (active) {
           active.layout = layout;
-          localStorage.setItem('ocs.workspaces', JSON.stringify(wsList));
+          safeSetItem('ocs.workspaces', JSON.stringify(wsList));
         }
       }
     } catch (e) {}
@@ -4083,6 +4134,10 @@
             liveBadge.className = 'static-mode-badge cloud-mode';
             liveBadge.innerHTML = '<span class="status-dot" style="background: #f59e0b;"></span> Fallback';
             liveBadge.title = 'Binance შეზღუდულია: გამოიყენება Yahoo Finance სარეზერვო ნაკადი';
+          } else if (!source) {
+            liveBadge.className = 'static-mode-badge';
+            liveBadge.innerHTML = '<span class="status-dot" style="background: #6b7280;"></span> No data';
+            liveBadge.title = `მონაცემები ვერ ჩაიტვირთა (${symbol}) — შეამოწმე სიმბოლო`;
           } else {
             liveBadge.className = 'static-mode-badge cloud-mode';
             liveBadge.innerHTML = '<span class="status-dot" style="background: #3b82f6;"></span> Delayed';
@@ -5953,7 +6008,7 @@
     // Instant initial render from localStorage to ensure 0ms initial delay
     if (!state.watchlist || state.watchlist.length === 0) {
       try {
-        let cached = JSON.parse(localStorage.getItem('ocs.watchlist') || '[]');
+        let cached = safeGetJSON('ocs.watchlist', []);
         if (cached && cached.length > 0) {
           let cachedModified = false;
           const cachedSyms = new Set(cached.map(item => (item.symbol || '').toUpperCase()));
@@ -5965,7 +6020,7 @@
             }
           }
           cached = sortWatchlistBtcFirst(cached);
-          localStorage.setItem('ocs.watchlist', JSON.stringify(cached));
+          safeSetItem('ocs.watchlist', JSON.stringify(cached));
           state.watchlist = cached;
           renderWatchlist();
         }
@@ -5986,7 +6041,7 @@
         }
         data = sortWatchlistBtcFirst(data);
         state.watchlist = data;
-        localStorage.setItem('ocs.watchlist', JSON.stringify(data));
+        safeSetItem('ocs.watchlist', JSON.stringify(data));
         renderWatchlist();
         // Check background price triggers for all symbols in watchlist
         data.forEach(item => {
@@ -6173,7 +6228,7 @@
           } else {
             state.pinnedTfs.push(tf);
           }
-          localStorage.setItem('ocs.pinned_tfs', JSON.stringify(state.pinnedTfs));
+          safeSetItem('ocs.pinned_tfs', JSON.stringify(state.pinnedTfs));
           renderTimeframeBar();
         });
 
@@ -8182,6 +8237,7 @@
   const _inFlightOrderActivations = new Set();
   const _lastAlertTriggerTimestamps = new Map();
   const _lastSymbolPrices = new Map();
+  const _lastAlertPrices = new Map();
 
   async function sendLocalAlertNotification(title, body) {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
@@ -8217,6 +8273,11 @@
     state.alerts.forEach(async (a) => {
       if (!a.active || a.symbol !== symbol || _inFlightAlertTriggers.has(a.id)) return;
 
+      // Baseline per alert: the first tick after creation only records the price,
+      // so an alert whose target is already passed no longer fires on creation.
+      const prevAlertPrice = _lastAlertPrices.has(a.id) ? _lastAlertPrices.get(a.id) : null;
+      _lastAlertPrices.set(a.id, curPrice);
+
       const isRepeat = (a.repeat_mode || 'ONCE').toUpperCase() === 'REPEAT';
       const cooldownMs = (parseInt(a.cooldown_sec) || 60) * 1000;
       const lastTriggered = _lastAlertTriggerTimestamps.get(a.id) || (a.triggered_at ? new Date(a.triggered_at).getTime() : 0);
@@ -8232,17 +8293,17 @@
       const candles = pane ? pane.candles : null;
 
       if (a.condition === 'PRICE_CROSS') {
-        if (targetP > 0 && ((curPrice >= targetP && prevPrice <= targetP) || (curPrice <= targetP && prevPrice >= targetP))) {
+        if (targetP > 0 && prevAlertPrice !== null && ((curPrice >= targetP && prevAlertPrice < targetP) || (curPrice <= targetP && prevAlertPrice > targetP))) {
           triggered = true;
           triggerDesc = `გადაკვეთა $${targetP.toFixed(2)}`;
         }
       } else if (a.condition === 'CROSS_ABOVE') {
-        if (targetP > 0 && curPrice >= targetP && (prevPrice <= targetP || prevPrice === curPrice)) {
+        if (targetP > 0 && prevAlertPrice !== null && curPrice >= targetP && prevAlertPrice < targetP) {
           triggered = true;
           triggerDesc = `გადაკვეთა ზემოთ $${targetP.toFixed(2)}`;
         }
       } else if (a.condition === 'CROSS_BELOW') {
-        if (targetP > 0 && curPrice <= targetP && (prevPrice >= targetP || prevPrice === curPrice)) {
+        if (targetP > 0 && prevAlertPrice !== null && curPrice <= targetP && prevAlertPrice > targetP) {
           triggered = true;
           triggerDesc = `გადაკვეთა ქვემოთ $${targetP.toFixed(2)}`;
         }
@@ -8482,10 +8543,10 @@
         }
         if (!state.pinnedTfs.some(t => t.toUpperCase() === '1W')) {
           state.pinnedTfs.push('1W');
-          localStorage.setItem('ocs.pinned_tfs', JSON.stringify(state.pinnedTfs));
+          safeSetItem('ocs.pinned_tfs', JSON.stringify(state.pinnedTfs));
         }
-        localStorage.setItem('ocs.workspaces', JSON.stringify(list));
-        localStorage.setItem('ocs.default_btc_1w_v3', '1');
+        safeSetItem('ocs.workspaces', JSON.stringify(list));
+        safeSetItem('ocs.default_btc_1w_v3', '1');
       }
 
       state.workspacesList = list;
@@ -8929,12 +8990,14 @@
           const slowLen = params.slow || 21;
           const fast = ta.ema(close, fastLen);
           const slow = ta.ema(close, slowLen);
-          const buy = crossover(fast, slow);
-          const sell = crossunder(fast, slow);
+          const buySig = crossover(fast, slow);
+          const sellSig = crossunder(fast, slow);
+          buy(buySig);
+          sell(sellSig);
           plot(fast, { name: 'Fast EMA', color: '#10b981' });
           plot(slow, { name: 'Slow EMA', color: '#ef4444' });
-          plotshape(buy, { text: 'BUY', location: 'belowbar', color: '#10b981', shape: 'triangleup' });
-          plotshape(sell, { text: 'SELL', location: 'abovebar', color: '#ef4444', shape: 'triangledown' });
+          plotshape(buySig, { text: 'BUY', location: 'belowbar', color: '#10b981', shape: 'triangleup' });
+          plotshape(sellSig, { text: 'SELL', location: 'abovebar', color: '#ef4444', shape: 'triangledown' });
         `;
       } else if (stratType === 'rsi_reversal') {
         return `
@@ -8942,21 +9005,26 @@
           const ob = params.overbought || 70;
           const os = params.oversold || 30;
           const r = ta.rsi(close, rLen);
-          const buy = crossover(r, os);
-          const sell = crossunder(r, ob);
-          plotshape(buy, { text: 'BUY (Oversold)', location: 'belowbar', color: '#10b981', shape: 'triangleup' });
-          plotshape(sell, { text: 'SELL (Overbought)', location: 'abovebar', color: '#ef4444', shape: 'triangledown' });
+          const buySig = crossover(r, os);
+          const sellSig = crossunder(r, ob);
+          buy(buySig);
+          sell(sellSig);
+          plot(r, { name: 'RSI', color: '#3b82f6' });
+          plotshape(buySig, { text: 'BUY (Oversold)', location: 'belowbar', color: '#10b981', shape: 'triangleup' });
+          plotshape(sellSig, { text: 'SELL (Overbought)', location: 'abovebar', color: '#ef4444', shape: 'triangledown' });
         `;
       } else if (stratType === 'supertrend') {
         return `
           const p = params.period || 10;
           const f = params.factor || 3.0;
           const st = ta.supertrend(candles, p, f);
-          const buy = crossover(close, st.supertrend);
-          const sell = crossunder(close, st.supertrend);
+          const buySig = crossover(close, st.supertrend);
+          const sellSig = crossunder(close, st.supertrend);
+          buy(buySig);
+          sell(sellSig);
           plot(st.supertrend, { name: 'SuperTrend', color: '#f59e0b' });
-          plotshape(buy, { text: 'BUY', location: 'belowbar', color: '#10b981', shape: 'triangleup' });
-          plotshape(sell, { text: 'SELL', location: 'abovebar', color: '#ef4444', shape: 'triangledown' });
+          plotshape(buySig, { text: 'BUY', location: 'belowbar', color: '#10b981', shape: 'triangleup' });
+          plotshape(sellSig, { text: 'SELL', location: 'abovebar', color: '#ef4444', shape: 'triangledown' });
         `;
       } else if (stratType === 'sentiment_extreme') {
         return `
@@ -9020,8 +9088,8 @@
         maxDdEl.textContent = `-${Math.abs(ddPct).toFixed(2)}%`;
         maxDdEl.className = 'metric-value negative';
       }
-      if (sharpeEl) sharpeEl.textContent = `${res.sharpeRatio !== undefined ? res.sharpeRatio.toFixed(2) : '--'}`;
-      if (sortinoEl) sortinoEl.textContent = `${res.sortinoRatio !== undefined ? res.sortinoRatio.toFixed(2) : '--'}`;
+      if (sharpeEl) sharpeEl.textContent = typeof res.sharpeRatio === 'number' ? res.sharpeRatio.toFixed(2) : '--';
+      if (sortinoEl) sortinoEl.textContent = typeof res.sortinoRatio === 'number' ? res.sortinoRatio.toFixed(2) : '--';
       if (totalTradesEl) {
         totalTradesEl.textContent = `${res.totalTrades} (${res.winningTradesCount || res.winningTrades || 0}W / ${res.losingTradesCount || res.losingTrades || 0}L)`;
       }
