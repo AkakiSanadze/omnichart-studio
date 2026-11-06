@@ -4611,9 +4611,9 @@ class ChartPane {
         GLOBAL_M2: `Global M2 (${ind.params?.smaLength || 10} SMA)`,
         UVOV: `UV-OV (${ind.params?.length || 20})`,
         SENTIMENT_EXTREME: `Bloodbath & Tattoo (${ind.params?.length || 20}, ${ind.params?.bloodLevel || 15}/${ind.params?.tattooLevel || 85})`,
-        FUNDING_RATE: `Futures Funding Rate (8h)`,
-        OPEN_INTEREST: `Futures Open Interest (OI)`,
-        LS_RATIO: `Futures Long/Short Ratio`,
+        FUNDING_RATE: `Futures Funding Rate (8h)${this._futuresMetrics && this._futuresMetrics.source === 'SYNTHETIC_ESTIMATE' ? ' · ESTIMATED' : ''}`,
+        OPEN_INTEREST: `Futures Open Interest (OI)${this._futuresMetrics && this._futuresMetrics.source === 'SYNTHETIC_ESTIMATE' ? ' · ESTIMATED' : ''}`,
+        LS_RATIO: `Futures Long/Short Ratio${this._futuresMetrics && this._futuresMetrics.source === 'SYNTHETIC_ESTIMATE' ? ' · ESTIMATED' : ''}`,
         CUSTOM: String(ind.name || 'Custom Script'),
         MTF_RSI: (() => {
           const higherTF = ind.params?.higherTF || '1h';

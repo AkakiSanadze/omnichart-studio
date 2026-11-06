@@ -4168,6 +4168,10 @@
           const fResp = await apiFetch(`/api/futures?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=200`);
           if (fResp.ok) {
             pane._futuresMetrics = await fResp.json();
+            // Never let fabricated derivatives data pass as the real thing
+            if (pane._futuresMetrics && pane._futuresMetrics.source === 'SYNTHETIC_ESTIMATE') {
+              showToast('⚠️ ბირჟის futures მონაცემები მიუწვდომელია — გრაფიკზე ნაჩვენებია სინთეტიკური შეფასება (ESTIMATED)', 'warn', 6000);
+            }
             pane.render();
           }
         } catch (e) {}
