@@ -117,6 +117,63 @@
     return `${s}-USD`;
   }
 
+  // --- Multi-venue crypto providers: Bybit spot + Binance USDⓈ-M futures ---
+  // Binance spot does not list every token (e.g. VVVUSDT). Without these
+  // fallbacks /api/klines returned 502 and the header badge flipped to "Delayed".
+  const BYBIT_INTERVAL_MAP = {
+    '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30',
+    '1h': '60', '2h': '120', '4h': '240', '6h': '360', '12h': '720',
+    '1d': 'D', '1D': 'D', '3d': 'D', '3D': 'D', '5d': 'D', '5D': 'D',
+    '1w': 'W', '1W': 'W', '2w': 'W', '2W': 'W',
+    '1M': 'M', '3M': 'M', '6M': 'M', '1y': 'M', '1Y': 'M'
+  };
+  const FUTURES_INTERVAL_MAP = {
+    '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m',
+    '1h': '1h', '2h': '2h', '4h': '4h', '6h': '6h', '12h': '12h',
+    '1d': '1d', '1D': '1d', '3d': '3d', '3D': '3d', '5d': '1d', '5D': '1d',
+    '1w': '1w', '1W': '1w', '2w': '1w', '2W': '1w', '1M': '1M'
+  };
+  const AGGREGATABLE_SOURCES = ['BINANCE', 'BINANCE_FUTURES', 'BYBIT'];
+  const LIVE_STREAM_SOURCES = ['BINANCE', 'BINANCE_FUTURES', 'BYBIT', 'GECKOTERMINAL', 'COINGECKO'];
+
+  async function fetchBybitKlines(sym, interval, limit) {
+    const bybitTf = BYBIT_INTERVAL_MAP[interval] || '60';
+    const want = Math.min(Math.max(parseInt(limit) || 500, 10), 1000);
+    const url = `https://api.bybit.com/v5/market/kline?category=spot&symbol=${encodeURIComponent(sym)}&interval=${bybitTf}&limit=${want}`;
+    const resp = await _nativeFetch(url);
+    if (!resp || !resp.ok) return null;
+    const data = await resp.json();
+    const list = (data && data.result && data.result.list) || [];
+    if (!list.length) return null;
+    // Bybit returns newest-first: [start, open, high, low, close, volume, turnover]
+    return list.map(k => ({
+      time: Math.floor(parseInt(k[0]) / 1000),
+      open: parseFloat(k[1]),
+      high: parseFloat(k[2]),
+      low: parseFloat(k[3]),
+      close: parseFloat(k[4]),
+      volume: parseFloat(k[5])
+    })).reverse();
+  }
+
+  async function fetchBinanceFuturesKlines(sym, interval, limit) {
+    const futTf = FUTURES_INTERVAL_MAP[interval] || '1h';
+    const want = Math.min(Math.max(parseInt(limit) || 500, 10), 1500);
+    const url = `https://fapi.binance.com/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=${futTf}&limit=${want}`;
+    const resp = await _nativeFetch(url);
+    if (!resp || !resp.ok) return null;
+    const raw = await resp.json();
+    if (!Array.isArray(raw) || !raw.length) return null;
+    return raw.map(k => ({
+      time: Math.floor(k[0] / 1000),
+      open: parseFloat(k[1]),
+      high: parseFloat(k[2]),
+      low: parseFloat(k[3]),
+      close: parseFloat(k[4]),
+      volume: parseFloat(k[5])
+    }));
+  }
+
   // --- Toast Notifications ---
   function showToast(message, type = 'info', duration = 3000) {
     const container = document.getElementById('toast-container');
@@ -1444,7 +1501,33 @@
             console.warn(`Binance klines failed for ${sym}, attempting fallback...`, e);
           }
 
-          // 2. Fallback to Yahoo Finance Proxy (/api/yahoo)
+          // 2. Fallback to Bybit spot (tokens not listed on Binance spot, e.g. VVVUSDT)
+          if (!candles || candles.length === 0) {
+            try {
+              const bybitCandles = await fetchBybitKlines(sym, interval, 1000);
+              if (bybitCandles && bybitCandles.length > 0) {
+                candles = bybitCandles;
+                source = 'BYBIT';
+              }
+            } catch (e) {
+              console.warn(`Bybit klines failed for ${sym}:`, e);
+            }
+          }
+
+          // 3. Fallback to Binance USDⓈ-M perpetual futures (perp-only listings)
+          if (!candles || candles.length === 0) {
+            try {
+              const futCandles = await fetchBinanceFuturesKlines(sym, interval, 1000);
+              if (futCandles && futCandles.length > 0) {
+                candles = futCandles;
+                source = 'BINANCE_FUTURES';
+              }
+            } catch (e) {
+              console.warn(`Binance futures klines failed for ${sym}:`, e);
+            }
+          }
+
+          // 4. Fallback to Yahoo Finance Proxy (/api/yahoo)
           if (!candles || candles.length === 0) {
             try {
               const yfSym = cryptoToYahooSymbol(sym);
@@ -1474,7 +1557,7 @@
           }
 
           if (candles && candles.length > 0) {
-            if (source === 'BINANCE') {
+            if (AGGREGATABLE_SOURCES.includes(source)) {
               candles = aggregateCandles(candles, interval);
             }
             const returnLimit = Math.max(limit, 1000);
@@ -1486,7 +1569,7 @@
             });
           }
 
-          throw new Error(`Data fetch failed for ${sym} across all data providers (Binance & Yahoo proxy)`);
+          throw new Error(`Data fetch failed for ${sym} across all data providers (Binance spot, Bybit, Binance Futures & Yahoo proxy)`);
         }
 
         // Stocks / Forex / Commodities via /api/yahoo serverless proxy
@@ -1538,6 +1621,22 @@
             }
           } catch (e) {
             console.warn('Binance depth error in static mode:', e);
+          }
+
+          // Bybit spot depth (tokens not listed on Binance spot, e.g. VVVUSDT)
+          try {
+            const byResp = await _nativeFetch(`https://api.bybit.com/v5/market/orderbook?category=spot&symbol=${encodeURIComponent(sym)}&limit=200`);
+            if (byResp.ok) {
+              const byRaw = await byResp.json();
+              const byRes = (byRaw && byRaw.result) || {};
+              if (Array.isArray(byRes.b) && byRes.b.length > 0) {
+                const bids = byRes.b.map(b => [parseFloat(b[0]), parseFloat(b[1])]);
+                const asks = byRes.a.map(a => [parseFloat(a[0]), parseFloat(a[1])]);
+                return makeJsonResponse(analyzeOrderbook(sym, bids, asks, 'BYBIT'));
+              }
+            }
+          } catch (e) {
+            console.warn('Bybit depth error in static mode:', e);
           }
         }
 
@@ -3959,6 +4058,12 @@
         pane.setCandles(candles, resetView);
       }
 
+      // Remember which venue served this symbol so the live stream + orderbook
+      // pick the matching backend (Binance spot / Bybit spot / Binance futures)
+      if (!state.dataSources) state.dataSources = {};
+      state.dataSources[symbol.toUpperCase()] = source;
+      pane._dataSource = source;
+
       // Update source badge and Live status badge accurately
       if (pane === state.panes[state.activeSlotIndex]) {
         const sourceBadge = document.getElementById('hdr-active-source');
@@ -3968,10 +4073,11 @@
 
         const liveBadge = document.getElementById('static-mode-badge');
         if (liveBadge) {
-          const isLiveCrypto = isCryptoSymbol(symbol) && ['BINANCE', 'BYBIT', 'GECKOTERMINAL', 'COINGECKO'].includes(source);
+          const isLiveCrypto = isCryptoSymbol(symbol) && LIVE_STREAM_SOURCES.includes(source);
           if (isLiveCrypto) {
+            const venueLabel = source === 'BINANCE_FUTURES' ? 'Live · Futures' : 'Live';
             liveBadge.className = 'static-mode-badge cloud-mode';
-            liveBadge.innerHTML = '<span class="status-dot"></span> Live';
+            liveBadge.innerHTML = `<span class="status-dot"></span> ${venueLabel}`;
             liveBadge.title = `${source} პირდაპირი ნაკადი აქტიურია`;
           } else if (source === 'YAHOO_FALLBACK') {
             liveBadge.className = 'static-mode-badge cloud-mode';
@@ -4078,7 +4184,21 @@
       '1y': '1M', '1Y': '1M'
     };
     const wsInterval = BINANCE_WS_STREAM_MAP[interval] || '1h';
-    const streamKey = `${symbol}@kline_${wsInterval}`;
+    const provider = (state.dataSources && state.dataSources[pane.options.symbol.toUpperCase()]) || pane._dataSource || 'BINANCE';
+    const bybitTopic = `kline.${BYBIT_INTERVAL_MAP[interval] || '60'}.${pane.options.symbol.toUpperCase()}`;
+    const streamKey = provider === 'BYBIT' ? `bybit:${bybitTopic}` : `${symbol}@kline_${wsInterval}`;
+
+    // No live venue for delayed sources (e.g. Yahoo fallback) — skip the dead socket
+    if (provider === 'YAHOO_FALLBACK' || provider === 'YAHOO') {
+      if (state.activeWebSockets[pane.options.paneIndex]) {
+        const prevWs = state.activeWebSockets[pane.options.paneIndex];
+        prevWs._isManualClose = true;
+        if (prevWs._reconnectTimer) clearTimeout(prevWs._reconnectTimer);
+        try { prevWs.close(); } catch (e) {}
+        delete state.activeWebSockets[pane.options.paneIndex];
+      }
+      return;
+    }
 
     // If stream is already active and healthy for this pane & symbol, keep it
     const existingWs = state.activeWebSockets[pane.options.paneIndex];
@@ -4101,18 +4221,33 @@
     }
 
     try {
-      const ws = new WebSocket(`wss://stream.binance.com:9443/ws/${streamKey}`);
+      const wsUrl = provider === 'BYBIT'
+        ? 'wss://stream.bybit.com/v5/public/spot'
+        : (provider === 'BINANCE_FUTURES'
+          ? `wss://fstream.binance.com/ws/${streamKey}`
+          : `wss://stream.binance.com:9443/ws/${streamKey}`);
+      const ws = new WebSocket(wsUrl);
       ws._streamKey = streamKey;
       ws._isManualClose = false;
       ws._retryCount = pane._wsRetryCount || 0;
 
       ws.onopen = () => {
         pane._wsRetryCount = 0;
+        if (provider === 'BYBIT') {
+          try { ws.send(JSON.stringify({ op: 'subscribe', args: [bybitTopic] })); } catch (e) {}
+        }
       };
 
       ws.onmessage = (event) => {
         try {
-          const msg = JSON.parse(event.data);
+          let msg = JSON.parse(event.data);
+          // Normalise Bybit v5 kline pushes to the Binance kline shape
+          if (provider === 'BYBIT') {
+            if (!msg || typeof msg.topic !== 'string' || msg.topic.indexOf('kline.') !== 0) return;
+            if (!Array.isArray(msg.data) || msg.data.length === 0) return;
+            const d = msg.data[0];
+            msg = { e: 'kline', k: { t: d.start, o: d.open, h: d.high, l: d.low, c: d.close, v: d.volume } };
+          }
           if (msg.e === 'kline' && msg.k) {
             const k = msg.k;
             const liveHigh = parseFloat(k.h);
