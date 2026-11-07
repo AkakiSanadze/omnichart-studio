@@ -757,6 +757,9 @@ body.dark-terminal {
 .chart-legend button,
 .chart-legend input,
 .legend-collapse-btn,
+.legend-tool-btn,
+.legend-main-row,
+.legend-ind-row,
 .legend-ind-actions,
 .legend-ind-actions button,
 .legend-row-clickable {
@@ -771,16 +774,56 @@ body.dark-terminal {
 }
 
 .legend-collapse-btn {
-  background: none;
-  border: none;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-color);
   color: var(--text-muted);
-  font-size: 0.75rem;
+  font-size: 0.70rem;
+  font-weight: 600;
   cursor: pointer;
-  padding: 0 2px;
-  line-height: 1;
+  padding: 1px 6px;
+  line-height: 1.2;
+  border-radius: var(--radius-sm);
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--font-mono);
 }
 .legend-collapse-btn:hover {
+  background: var(--bg-card-hover);
+  color: var(--color-accent);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.legend-tool-btn {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  cursor: pointer;
+  padding: 1px 5px;
+  line-height: 1.2;
+  border-radius: var(--radius-sm);
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-family: var(--font-mono);
+}
+.legend-tool-btn:hover {
+  background: var(--bg-card-hover);
   color: var(--text-main);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+.legend-tool-btn.active-dim {
+  opacity: 0.6;
+  text-decoration: line-through;
+  background: rgba(239, 68, 68, 0.08);
+}
+.legend-tool-btn svg {
+  display: inline-block;
+  vertical-align: middle;
 }
 
 .legend-symbol {
@@ -824,18 +867,54 @@ body.dark-terminal {
   gap: 6px;
   font-size: 0.7rem;
   color: var(--text-muted);
-  padding: 2px 4px;
+  padding: 2px 6px;
   border-radius: 3px;
   transition: background 0.1s;
+  cursor: pointer;
+  user-select: none;
 }
 
 .legend-ind-row:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.06);
 }
 
 .legend-ind-row.ind-hidden {
-  opacity: 0.45;
+  opacity: 0.65;
   text-decoration: line-through;
+  background: rgba(239, 68, 68, 0.06);
+  border: 1px dashed rgba(239, 68, 68, 0.25);
+}
+
+.legend-ind-row.ind-hidden:hover {
+  opacity: 0.95;
+  background: rgba(59, 130, 246, 0.15);
+  border-color: rgba(59, 130, 246, 0.4);
+}
+
+.legend-ind-row.ind-hidden .legend-ind-actions {
+  opacity: 1 !important;
+}
+
+.legend-ind-row.ind-hidden .legend-ind-name {
+  color: var(--text-muted);
+}
+
+.legend-pane-tag {
+  font-size: 0.6rem;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: rgba(59, 130, 246, 0.2);
+  color: #60a5fa;
+  letter-spacing: 0.5px;
+  line-height: 1.4;
+  margin-right: 2px;
+}
+
+.legend-ind-val {
+  font-weight: 600;
+  margin-left: 2px;
+  font-variant-numeric: tabular-nums;
 }
 
 .legend-ind-dot {
@@ -849,6 +928,8 @@ body.dark-terminal {
   font-family: var(--font-mono);
   font-weight: 600;
   color: var(--text-main);
+  display: inline-flex;
+  align-items: center;
 }
 
 .legend-ind-actions {
@@ -873,6 +954,9 @@ body.dark-terminal {
   border-radius: 2px;
   color: var(--text-muted);
   line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .legend-ind-actions button:hover {
@@ -3907,12 +3991,32 @@ html, body {
   color: #f1f5f9;
 }
 
+.subpane-header.is-collapsed {
+  padding: 1px 5px;
+}
+
 .subpane-title-badge {
   display: flex;
   align-items: center;
   gap: 6px;
   font-weight: 500;
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.subpane-label-compact {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.btn-sub-collapse {
+  font-size: 10px;
+  padding: 1px 3px;
+  opacity: 0.75;
+}
+.btn-sub-collapse:hover {
+  opacity: 1;
 }
 
 .subpane-dot {

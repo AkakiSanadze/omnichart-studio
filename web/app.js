@@ -5753,6 +5753,7 @@
             let existing = activePane.indicators.find(ind => matchesIndicator(ind, mapping));
             if (existing) {
               existing.enabled = el.checked;
+              if (el.checked) existing.hidden = false;
             } else if (el.checked) {
               const defHigherTF = getNextHigherTF(activePane.options.interval);
               activePane.indicators.push({

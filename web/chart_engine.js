@@ -126,6 +126,13 @@ class ChartPane {
     }
   };
 
+  static ICONS = {
+    eyeOn: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+    eyeOff: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>',
+    gear: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+    remove: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>'
+  };
+
   constructor(container, options = {}) {
     this.container = typeof container === 'string' ? document.getElementById(container) : container;
     this.options = Object.assign({
@@ -228,6 +235,8 @@ class ChartPane {
     this.onIndicatorSettings = null;
     this.onIndicatorsUpdated = null;
     this.legendCollapsed = false;
+    this.ohlcHidden = false;
+    this.indValuesHidden = false;
     this.subpaneH = 110;
     this.isDraggingSubpaneSep = false;
     this.draggedSepIdx = -1;
@@ -4440,16 +4449,40 @@ class ChartPane {
   _initLegendEvents() {
     this.legendEl.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
     this.legendEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.legendEl.addEventListener('mousedown', (e) => e.stopPropagation());
+    this.legendEl.addEventListener('mousemove', (e) => e.stopPropagation());
+    this.legendEl.addEventListener('pointermove', (e) => e.stopPropagation());
     this.legendEl.addEventListener('click', (e) => {
       if (typeof this.onActivate === 'function') {
         this.onActivate();
       }
 
-      const collapseBtn = e.target.closest('.legend-collapse-btn');
+      const collapseBtn = e.target.closest('.legend-collapse-btn, [data-legend-action="toggle-collapse"]');
       if (collapseBtn) {
         e.stopPropagation();
         this.legendCollapsed = !this.legendCollapsed;
         this.render();
+        return;
+      }
+
+      const ohlcBtn = e.target.closest('[data-legend-action="toggle-ohlc"]');
+      if (ohlcBtn) {
+        e.stopPropagation();
+        this.ohlcHidden = !this.ohlcHidden;
+        this.render();
+        return;
+      }
+
+      const eyeAllBtn = e.target.closest('[data-legend-action="toggle-all-indicators"]');
+      if (eyeAllBtn) {
+        e.stopPropagation();
+        const activeInds = (this.indicators || []).filter(ind => ind && ind.enabled);
+        const anyVisible = activeInds.some(ind => !ind.hidden);
+        for (const ind of activeInds) {
+          ind.hidden = anyVisible;
+        }
+        this.render();
+        if (this.onIndicatorsUpdated) this.onIndicatorsUpdated(this.indicators);
         return;
       }
 
@@ -4491,6 +4524,24 @@ class ChartPane {
           this.render();
           if (this.onIndicatorsUpdated) this.onIndicatorsUpdated(this.indicators);
         }
+        return;
+      }
+
+      const clickedIndRow = e.target.closest('.legend-ind-row');
+      if (clickedIndRow) {
+        e.stopPropagation();
+        const indId = clickedIndRow.getAttribute('data-id');
+        const ind = this.indicators.find(i => String(i.id || i.name || i.type) === indId);
+        if (ind) {
+          if (ind.hidden) {
+            ind.hidden = false;
+            this.render();
+            if (this.onIndicatorsUpdated) this.onIndicatorsUpdated(this.indicators);
+          } else if (this.onIndicatorSettings) {
+            this.onIndicatorSettings(ind, this);
+          }
+        }
+        return;
       }
     });
   }
@@ -4508,53 +4559,78 @@ class ChartPane {
     const diffPct = bar.open ? ((diff / bar.open) * 100).toFixed(2) : '0.00';
     const colorCls = isBull ? 'bull' : 'bear';
 
-    let html = '';
-    if (isMobile) {
-      if (this.crosshair.active) {
-        html = `
-          <div class="legend-main-row">
-            <button class="legend-collapse-btn" title="Toggle Legend">${this.legendCollapsed ? '▸' : '▾'}</button>
-            <span class="legend-symbol" title="Search & Switch Symbol (Alt+S)">${this._escapeHtml(this.options.symbol)}</span>
-            <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
+    const activeInds = (this.indicators || []).filter(ind => ind && ind.enabled);
+    const overlayInds = activeInds.filter(ind => ind.overlay !== false);
+    const hiddenSubpanes = activeInds.filter(ind => ind.overlay === false && ind.hidden);
+    const legendInds = [...overlayInds, ...hiddenSubpanes];
+    const anyVisible = activeInds.some(ind => !ind.hidden);
+
+    const collapseTitle = this.legendCollapsed ? 'ინდიკატორების სიის გაშლა' : 'ინდიკატორების სიის ჩაკეცვა';
+    const collapseText = this.legendCollapsed ? `▸ ${legendInds.length} fx` : '▾ fx';
+
+    let ohlcHtml = '';
+    if (!this.ohlcHidden) {
+      if (isMobile) {
+        if (this.crosshair.active) {
+          ohlcHtml = `
             <span class="legend-ohlc">C: <b class="${colorCls}">${this.formatPrice(bar.close)}</b></span>
             <span class="legend-diff ${colorCls}">${diff >= 0 ? '+' : ''}${this.formatPrice(diff)} (${diffPct}%)</span>
-          </div>
-        `;
-      } else {
-        html = `
-          <div class="legend-main-row">
-            <button class="legend-collapse-btn" title="Toggle Legend">${this.legendCollapsed ? '▸' : '▾'}</button>
-            <span class="legend-symbol" title="Search & Switch Symbol (Alt+S)">${this._escapeHtml(this.options.symbol)}</span>
-            <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
+          `;
+        } else {
+          ohlcHtml = `
             <span class="legend-ohlc"><b class="${colorCls}">${this.formatPrice(bar.close)}</b></span>
             <span class="legend-diff ${colorCls}">${diff >= 0 ? '+' : ''}${diffPct}%</span>
-          </div>
-        `;
-      }
-    } else {
-      html = `
-        <div class="legend-main-row">
-          <button class="legend-collapse-btn" title="Toggle Legend">${this.legendCollapsed ? '▸' : '▾'}</button>
-          <span class="legend-symbol" title="Search & Switch Symbol (Alt+S)">${this._escapeHtml(this.options.symbol)}</span>
-          <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
+          `;
+        }
+      } else {
+        ohlcHtml = `
           <span class="legend-ohlc">O: <b>${this.formatPrice(bar.open)}</b></span>
           <span class="legend-ohlc">H: <b>${this.formatPrice(bar.high)}</b></span>
           <span class="legend-ohlc">L: <b>${this.formatPrice(bar.low)}</b></span>
           <span class="legend-ohlc">C: <b class="${colorCls}">${this.formatPrice(bar.close)}</b></span>
           <span class="legend-diff ${colorCls}">${diff >= 0 ? '+' : ''}${this.formatPrice(diff)} (${diffPct}%)</span>
-        </div>
-      `;
+        `;
+      }
     }
 
-    // Only show OVERLAY indicators in main chart legend (subpanes have their own on-pane headers!)
-    const overlayInds = (this.indicators || []).filter(ind => ind && ind.enabled && ind.overlay !== false);
-    if (!this.legendCollapsed && overlayInds.length > 0) {
+    const ohlcToggleBtn = `
+      <button class="legend-tool-btn ${this.ohlcHidden ? 'active-dim' : ''}" data-legend-action="toggle-ohlc" title="${this.ohlcHidden ? 'OHLC ინფორმაციის ჩვენება' : 'OHLC ინფორმაციის დამალვა'}">
+        ${this.ohlcHidden ? `${ChartPane.ICONS.eyeOff} OHLC` : 'OHLC'}
+      </button>
+    `;
+
+    const collapseBtnHtml = legendInds.length > 0 ? `
+      <button class="legend-collapse-btn" data-legend-action="toggle-collapse" title="${collapseTitle}">${collapseText}</button>
+      <button class="legend-tool-btn legend-eye-all-btn" data-legend-action="toggle-all-indicators" title="${anyVisible ? 'ყველა ინდიკატორის დამალვა' : 'ყველა ინდიკატორის გამოჩენა'}">
+        ${anyVisible ? ChartPane.ICONS.eyeOn : ChartPane.ICONS.eyeOff}
+      </button>
+    ` : '';
+
+    let html = `
+      <div class="legend-main-row">
+        <span class="legend-symbol" title="Search & Switch Symbol (Alt+S)">${this._escapeHtml(this.options.symbol)}</span>
+        <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
+        ${ohlcToggleBtn}
+        ${ohlcHtml}
+        ${collapseBtnHtml}
+      </div>
+    `;
+
+    if (!this.legendCollapsed && legendInds.length > 0) {
       html += `<div class="legend-indicators-list">`;
-      for (const ind of overlayInds) {
+      const hoverIdx = (this.crosshair.active && this.crosshair.barIndex >= 0 && this.crosshair.barIndex < candles.length)
+        ? this.crosshair.barIndex
+        : candles.length - 1;
+      const cache = this._ensureIndicatorCache(candles);
+
+      for (const ind of legendInds) {
         const isHidden = !!ind.hidden;
+        const isSubpane = ind.overlay === false;
         const params = ind.params || {};
         const color = ind.color || params.color || '#3b82f6';
         let label = '';
+        let valText = '';
+
         if (ind.type === 'MTF_EMA') {
           const higherTF = params.higherTF || '1h';
           const period = params.period || params.length || 50;
@@ -4568,14 +4644,27 @@ class ChartPane {
           const paramLen = params.length || params.period || params.fast || ind.length || ind.period || ind.fast || '';
           label = paramLen ? `${indName} (${paramLen})` : indName;
         }
+
+        if (!isSubpane && !isHidden && !this.indValuesHidden && candles.length > 0) {
+          const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}`;
+          const series = cache.overlays.get(indKey);
+          if (Array.isArray(series) && series[hoverIdx] !== null && series[hoverIdx] !== undefined && !isNaN(series[hoverIdx])) {
+            valText = `: ${this.formatPrice(series[hoverIdx])}`;
+          }
+        }
+
+        const paneBadge = isSubpane ? `<span class="legend-pane-tag">PANE</span>` : '';
+        const rowTitle = isHidden ? 'დააკლიკეთ ინდიკატორის გამოსაჩენად (Unhide)' : 'დააკლიკეთ პარამეტრებისთვის';
+
         html += `
-          <div class="legend-ind-row ${isHidden ? 'ind-hidden' : ''}" data-id="${this._escapeHtml(String(ind.id || ind.name || ind.type))}">
+          <div class="legend-ind-row ${isHidden ? 'ind-hidden' : ''}" data-id="${this._escapeHtml(String(ind.id || ind.name || ind.type))}" title="${rowTitle}">
+            ${paneBadge}
             <span class="legend-ind-dot" style="background:${color}"></span>
-            <span class="legend-ind-name">${this._escapeHtml(label)}</span>
+            <span class="legend-ind-name">${this._escapeHtml(label)}${valText ? `<b class="legend-ind-val" style="color:${color}">${this._escapeHtml(valText)}</b>` : ''}</span>
             <span class="legend-ind-actions">
-              <button class="btn-ind-eye" title="Hide/Show" data-action="toggle-visibility">${isHidden ? '👁️‍🗨️' : '👁️'}</button>
-              <button class="btn-ind-gear" title="Settings" data-action="settings">⚙️</button>
-              <button class="btn-ind-remove" title="Remove" data-action="remove">✕</button>
+              <button class="btn-ind-eye" title="${isHidden ? 'გამოჩენა (Unhide)' : 'დამალვა (Hide)'}" data-action="toggle-visibility">${isHidden ? ChartPane.ICONS.eyeOff : ChartPane.ICONS.eyeOn}</button>
+              <button class="btn-ind-gear" title="პარამეტრები" data-action="settings">${ChartPane.ICONS.gear}</button>
+              <button class="btn-ind-remove" title="წაშლა" data-action="remove">${ChartPane.ICONS.remove}</button>
             </span>
           </div>
         `;
@@ -4614,14 +4703,26 @@ class ChartPane {
   _initSubpaneHeaderEvents() {
     this.subpaneHeadersContainer.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
     this.subpaneHeadersContainer.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.subpaneHeadersContainer.addEventListener('mousedown', (e) => e.stopPropagation());
+    this.subpaneHeadersContainer.addEventListener('mousemove', (e) => e.stopPropagation());
+    this.subpaneHeadersContainer.addEventListener('pointermove', (e) => e.stopPropagation());
     this.subpaneHeadersContainer.addEventListener('click', (e) => {
-      const btn = e.target.closest('button[data-sub-action]');
-      if (!btn) return;
+      const actionEl = e.target.closest('[data-sub-action]');
+      if (!actionEl) return;
       e.stopPropagation();
-      const action = btn.getAttribute('data-sub-action');
-      const indId = btn.getAttribute('data-ind-id');
+      const action = actionEl.getAttribute('data-sub-action');
+      const indId = actionEl.getAttribute('data-ind-id');
       const indIndex = this.indicators.findIndex(i => String(i.id || i.name || i.type) === indId);
       const ind = indIndex >= 0 ? this.indicators[indIndex] : null;
+
+      if (action === 'toggle-collapse') {
+        if (ind) {
+          ind.labelCollapsed = !ind.labelCollapsed;
+          this.render();
+          if (this.onIndicatorsUpdated) this.onIndicatorsUpdated(this.indicators);
+        }
+        return;
+      }
 
       if (action === 'move-up') {
         const subIndices = this.indicators
@@ -4907,20 +5008,24 @@ class ChartPane {
         }
       }
 
+      const isCollapsed = !!ind.labelCollapsed;
       html += `
-        <div class="subpane-header" style="top: ${layout.topY + 3}px; left: 6px;">
-          <div class="subpane-title-badge">
+        <div class="subpane-header ${isCollapsed ? 'is-collapsed' : ''}" style="top: ${layout.topY + 3}px; left: 6px;">
+          <button class="btn-sub-tool btn-sub-collapse" data-sub-action="toggle-collapse" data-ind-id="${this._escapeHtml(indId)}" title="${isCollapsed ? 'დასახელების ჩვენება (Expand)' : 'დასახელების დამალვა (Collapse)'}">
+            ${isCollapsed ? '▸' : '▾'}
+          </button>
+          <div class="subpane-title-badge ${isCollapsed ? 'subpane-title-collapsed' : ''}" data-sub-action="toggle-collapse" data-ind-id="${this._escapeHtml(indId)}" title="${isCollapsed ? 'დააკლიკეთ დასახელების გამოსაჩენად' : 'დააკლიკეთ დასახელების დასამალად'}">
             <span class="subpane-dot" style="background:${color}"></span>
-            <span class="subpane-label">${this._escapeHtml(label)}${this._escapeHtml(valText)}</span>
+            ${!isCollapsed ? `<span class="subpane-label">${this._escapeHtml(label)}${this._escapeHtml(valText)}</span>` : `<span class="subpane-label-compact">${this._escapeHtml(indName)}</span>`}
           </div>
           <div class="subpane-tools">
             ${(!isMobile && s > 0) ? `<button class="btn-sub-tool" data-sub-action="move-up" data-ind-id="${this._escapeHtml(indId)}" title="Move Up">▲</button>` : ''}
             ${(!isMobile && s < this._lastSubpaneLayouts.length - 1) ? `<button class="btn-sub-tool" data-sub-action="move-down" data-ind-id="${this._escapeHtml(indId)}" title="Move Down">▼</button>` : ''}
             ${!isMobile ? `<button class="btn-sub-tool" data-sub-action="maximize" data-ind-id="${this._escapeHtml(indId)}" title="${isMaximized ? 'Restore Pane' : 'Maximize Pane'}">${isMaximized ? '❐' : '⛶'}</button>` : ''}
             ${isCustomScaled ? `<button class="btn-sub-tool sub-tool-active" data-sub-action="reset-scale" data-ind-id="${this._escapeHtml(indId)}" title="Reset Scale (Double-click to reset)">⟲</button>` : ''}
-            <button class="btn-sub-tool" data-sub-action="settings" data-ind-id="${this._escapeHtml(indId)}" title="Settings">⚙</button>
-            ${!isMobile ? `<button class="btn-sub-tool" data-sub-action="toggle-visibility" data-ind-id="${this._escapeHtml(indId)}" title="${isHidden ? 'Show' : 'Hide'}">${isHidden ? '👁️‍🗨️' : '👁️'}</button>` : ''}
-            <button class="btn-sub-tool danger" data-sub-action="remove" data-ind-id="${this._escapeHtml(indId)}" title="Close Pane">✕</button>
+            <button class="btn-sub-tool" data-sub-action="settings" data-ind-id="${this._escapeHtml(indId)}" title="Settings">${ChartPane.ICONS.gear}</button>
+            ${!isMobile ? `<button class="btn-sub-tool" data-sub-action="toggle-visibility" data-ind-id="${this._escapeHtml(indId)}" title="${isHidden ? 'Show' : 'Hide'}">${isHidden ? ChartPane.ICONS.eyeOff : ChartPane.ICONS.eyeOn}</button>` : ''}
+            <button class="btn-sub-tool danger" data-sub-action="remove" data-ind-id="${this._escapeHtml(indId)}" title="Close Pane">${ChartPane.ICONS.remove}</button>
           </div>
         </div>
       `;
