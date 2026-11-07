@@ -1458,6 +1458,22 @@ def remove_watchlist_symbol(symbol: str, db_path: str = None) -> bool:
         conn.close()
 
 
+def reorder_watchlist(symbols: list, db_path: str = None) -> bool:
+    conn = get_db_connection(db_path)
+    try:
+        with conn:
+            for idx, sym in enumerate(symbols):
+                if isinstance(sym, str) and sym.strip():
+                    conn.execute(
+                        "UPDATE watchlist SET sort_order = ? WHERE symbol = ?",
+                        (idx, sym.strip().upper())
+                    )
+        return True
+    finally:
+        conn.close()
+
+
+
 def save_custom_dataset(symbol: str, interval: str, candles: list, display_name: str = "", db_path: str = None) -> dict:
     conn = get_db_connection(db_path)
     try:

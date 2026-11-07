@@ -1301,6 +1301,26 @@
         }
       }
 
+      if (path === '/api/watchlist/reorder' && method === 'POST') {
+        const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
+        const symbols = payload.symbols || [];
+        let wl = safeGetJSON('ocs.watchlist', []);
+        const symbolMap = new Map(wl.map(item => [item.symbol, item]));
+        const reordered = [];
+        for (const sym of symbols) {
+          if (symbolMap.has(sym)) {
+            reordered.push(symbolMap.get(sym));
+            symbolMap.delete(sym);
+          }
+        }
+        for (const rem of symbolMap.values()) {
+          reordered.push(rem);
+        }
+        safeSetItem('ocs.watchlist', JSON.stringify(reordered));
+        safeSetItem('ocs.watchlist_order', JSON.stringify(symbols));
+        return makeJsonResponse({ success: true });
+      }
+
       if (path === '/api/tickers' && method === 'GET') {
         const wl = safeGetJSON('ocs.watchlist', []);
         const nonBinanceCryptoSet = new Set(['VVVUSDT', 'VVV', 'VENICE', 'DIEMUSDT', 'DIEM', 'DIEMUSD']);
@@ -6206,7 +6226,23 @@
             dataSyms.add(dw.symbol.toUpperCase());
           }
         }
-        data = sortWatchlistBtcFirst(data);
+        const customOrder = safeGetJSON('ocs.watchlist_order', null);
+        if (Array.isArray(customOrder) && customOrder.length > 0) {
+          const map = new Map(data.map(i => [i.symbol, i]));
+          const reordered = [];
+          for (const s of customOrder) {
+            if (map.has(s)) {
+              reordered.push(map.get(s));
+              map.delete(s);
+            }
+          }
+          for (const rem of map.values()) {
+            reordered.push(rem);
+          }
+          data = reordered;
+        } else {
+          data = sortWatchlistBtcFirst(data);
+        }
         state.watchlist = data;
         safeSetItem('ocs.watchlist', JSON.stringify(data));
         renderWatchlist();
@@ -6225,6 +6261,7 @@
   let activeWatchlistCategory = 'ALL';
   const prevWatchlistPrices = new Map();
   let watchlistQuickSearchBound = false;
+  let draggedWlSymbol = null;
 
   function renderWatchlist(catFilter = null) {
     if (catFilter !== null) activeWatchlistCategory = catFilter;
@@ -6260,6 +6297,9 @@
       const row = document.createElement('div');
       const isActive = item.symbol === currentActiveSymbol;
       row.className = `wl-item${isActive ? ' active' : ''}`;
+      row.setAttribute('draggable', 'true');
+      row.dataset.symbol = item.symbol;
+
       const chg = item.changePct;
       const chgStr = chg !== null && chg !== undefined ? `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%` : '--%';
       const chgCls = chg > 0 ? 'bull' : (chg < 0 ? 'bear' : '');
@@ -6277,6 +6317,16 @@
       }
 
       row.innerHTML = `
+        <div class="wl-drag-handle" title="Drag to reorder" draggable="false">
+          <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+            <circle cx="2.5" cy="2.5" r="1.3"/>
+            <circle cx="7.5" cy="2.5" r="1.3"/>
+            <circle cx="2.5" cy="7" r="1.3"/>
+            <circle cx="7.5" cy="7" r="1.3"/>
+            <circle cx="2.5" cy="11.5" r="1.3"/>
+            <circle cx="7.5" cy="11.5" r="1.3"/>
+          </svg>
+        </div>
         <div class="wl-sym-col">
           <div class="wl-sym-title">${escapeHtml(item.symbol)}</div>
           <div class="wl-sub">${escapeHtml(item.display_name || item.displayName || item.category || '')}</div>
@@ -6288,9 +6338,74 @@
         <button class="wl-del-btn" title="Remove from watchlist" data-del-symbol="${escapeHtml(item.symbol)}">✕</button>
       `;
 
+      // Drag & Drop event listeners
+      row.addEventListener('dragstart', (e) => {
+        draggedWlSymbol = item.symbol;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', item.symbol);
+        setTimeout(() => row.classList.add('is-dragging'), 0);
+      });
+
+      row.addEventListener('dragend', () => {
+        row.classList.remove('is-dragging');
+        container.querySelectorAll('.wl-item').forEach(el => {
+          el.classList.remove('drag-over-above', 'drag-over-below');
+        });
+        draggedWlSymbol = null;
+      });
+
+      row.addEventListener('dragover', (e) => {
+        if (!draggedWlSymbol || draggedWlSymbol === item.symbol) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        const rect = row.getBoundingClientRect();
+        const isAbove = e.clientY - rect.top < rect.height / 2;
+        row.classList.toggle('drag-over-above', isAbove);
+        row.classList.toggle('drag-over-below', !isAbove);
+      });
+
+      row.addEventListener('dragleave', () => {
+        row.classList.remove('drag-over-above', 'drag-over-below');
+      });
+
+      row.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        row.classList.remove('drag-over-above', 'drag-over-below');
+        const srcSym = draggedWlSymbol || e.dataTransfer.getData('text/plain');
+        const tgtSym = item.symbol;
+        if (!srcSym || !tgtSym || srcSym === tgtSym) return;
+
+        const srcIdx = state.watchlist.findIndex(w => w.symbol === srcSym);
+        const tgtIdx = state.watchlist.findIndex(w => w.symbol === tgtSym);
+        if (srcIdx === -1 || tgtIdx === -1) return;
+
+        const rect = row.getBoundingClientRect();
+        const isAbove = e.clientY - rect.top < rect.height / 2;
+
+        const [movedItem] = state.watchlist.splice(srcIdx, 1);
+        const newTargetIdx = state.watchlist.findIndex(w => w.symbol === tgtSym);
+        const insertIdx = isAbove ? newTargetIdx : newTargetIdx + 1;
+        state.watchlist.splice(insertIdx, 0, movedItem);
+
+        const newOrder = state.watchlist.map(w => w.symbol);
+        safeSetItem('ocs.watchlist_order', JSON.stringify(newOrder));
+        safeSetItem('ocs.watchlist', JSON.stringify(state.watchlist));
+        renderWatchlist();
+
+        try {
+          await apiFetch('/api/watchlist/reorder', {
+            method: 'POST',
+            body: JSON.stringify({ symbols: newOrder })
+          });
+        } catch (err) {
+          console.warn('Watchlist reorder sync warning:', err);
+        }
+      });
+
       // Click to switch symbol
       row.addEventListener('click', (e) => {
-        if (e.target.closest('.wl-del-btn')) return;
+        if (draggedWlSymbol) return;
+        if (e.target.closest('.wl-del-btn') || e.target.closest('.wl-drag-handle')) return;
         switchSymbol(item.symbol);
       });
 

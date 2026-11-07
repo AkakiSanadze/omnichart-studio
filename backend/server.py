@@ -33,7 +33,7 @@ from backend.database import (
     get_paper_trades, open_paper_trade, activate_pending_trade, delete_paper_trade,
     update_paper_trade_levels, close_paper_trade, update_paper_trade_journal,
     get_alerts, add_alert, mark_alert_triggered, delete_alert,
-    get_watchlist, add_watchlist_symbol, remove_watchlist_symbol,
+    get_watchlist, add_watchlist_symbol, remove_watchlist_symbol, reorder_watchlist,
     save_custom_dataset, get_custom_dataset,
     export_full_backup, import_full_backup, _UNSET
 )
@@ -432,6 +432,13 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 source = body.get("source", "BINANCE")
                 item = add_watchlist_symbol(symbol, name, cat, source)
                 return self._send_json(item)
+
+            elif path == "/api/watchlist/reorder":
+                symbols = body.get("symbols", [])
+                if isinstance(symbols, list):
+                    ok = reorder_watchlist(symbols)
+                    return self._send_json({"success": ok})
+                return self._send_json({"error": "symbols array expected"}, status=HTTPStatus.BAD_REQUEST)
 
             elif path == "/api/datasets/import":
                 raw_data = body.get("data")

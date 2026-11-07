@@ -266,18 +266,18 @@
       try {
         const history = safeGetJSON('ocs.alert_history', []);
         if (history.length === 0) {
-          container.innerHTML = '<div style="padding: 0.75rem 1rem; color: #64748b; font-size: 0.75rem; text-align: center;">No triggered alerts yet.</div>';
+          container.innerHTML = '<div style="padding: 0.75rem 1rem; color: var(--text-muted); font-size: 0.75rem; text-align: center;">No triggered alerts yet.</div>';
           return;
         }
         const esc = this.app ? this.app.escapeHtml : (s => String(s));
         container.innerHTML = history.slice(0, 20).map(h => `
-          <div class="wl-item" style="padding: 6px 8px; font-size: 0.75rem; border-left: 2px solid #f59e0b; margin-bottom: 4px; background: rgba(255,255,255,0.02);">
+          <div class="wl-item" style="padding: 6px 8px; font-size: 0.75rem; border-left: 2px solid #f59e0b; margin-bottom: 4px; background: var(--bg-card);">
             <div style="flex: 1; overflow: hidden; text-overflow: ellipsis;">
               <div style="display: flex; justify-content: space-between; align-items: center;">
                 <span style="font-weight: 700; color: #f59e0b;">${esc(h.symbol)}</span>
-                <span style="color: #64748b; font-size: 0.68rem;">${esc(h.triggeredAt)}</span>
+                <span style="color: var(--text-muted); font-size: 0.68rem;">${esc(h.triggeredAt)}</span>
               </div>
-              <div style="color: #cbd5e1; font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px;">
+              <div style="color: var(--text-main); font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px;">
                 ${esc(h.message || h.condition)}
               </div>
             </div>
@@ -645,9 +645,9 @@
             }
 
             heatmapGridEl.innerHTML = days.map(day => {
-              let bg = 'rgba(51, 65, 85, 0.25)';
-              let border = '#334155';
-              let text = '#64748b';
+              let bg = 'var(--bg-main)';
+              let border = 'var(--border-color)';
+              let text = 'var(--text-muted)';
               if (day.pnl !== null) {
                 if (day.pnl > 0) {
                   bg = 'rgba(16, 185, 129, 0.45)';
@@ -658,9 +658,9 @@
                   border = '#ef4444';
                   text = '#fca5a5';
                 } else {
-                  bg = 'rgba(148, 163, 184, 0.25)';
-                  border = '#94a3b8';
-                  text = '#f8fafc';
+                  bg = 'var(--bg-card-hover)';
+                  border = 'var(--border-highlight)';
+                  text = 'var(--text-main)';
                 }
               }
               const pnlStr = day.pnl !== null ? `${day.pnl >= 0 ? '+' : ''}$${day.pnl.toFixed(2)}` : 'No trades';
@@ -693,10 +693,10 @@
             const currentNotes = t.notes || '';
 
             return `
-              <tr data-trade-id="${t.id}" style="border-bottom: 1px solid rgba(255,255,255,0.04);">
-                <td style="color: #64748b; font-size: 0.75rem;">#${t.id}</td>
-                <td style="font-size: 0.72rem; color: #94a3b8;">${esc(dateStr)}</td>
-                <td style="font-weight: 700; color: #f8fafc;">${esc(t.symbol)}</td>
+              <tr data-trade-id="${t.id}" style="border-bottom: 1px solid var(--border-color);">
+                <td style="color: var(--text-muted); font-size: 0.75rem;">#${t.id}</td>
+                <td style="font-size: 0.72rem; color: var(--text-muted);">${esc(dateStr)}</td>
+                <td style="font-weight: 700; color: var(--text-main);">${esc(t.symbol)}</td>
                 <td><span style="color: ${isLong ? '#10b981' : '#ef4444'}; font-weight: 700;">${isLong ? 'LONG' : 'SHORT'}</span></td>
                 <td style="font-family: monospace;">$${t.entry_price?.toFixed(2) || '--'}</td>
                 <td style="font-family: monospace;">$${t.exit_price?.toFixed(2) || '--'}</td>
