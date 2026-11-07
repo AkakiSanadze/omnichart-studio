@@ -289,7 +289,7 @@
       </div>
 
       <!-- Timezone Selector -->
-      <select id="select-chart-timezone" class="btn btn-toolbar" style="font-size: 11px; padding: 2px 6px; background: var(--bg-secondary, #1e293b); color: var(--text-primary, #f8fafc); border: 1px solid var(--border-color, #334155); border-radius: 4px;" title="Chart Timezone (დროის სარტყელი)">
+      <select id="select-chart-timezone" class="btn btn-toolbar header-tz-select" title="Chart Timezone (დროის სარტყელი)">
         <option value="0" selected>UTC (GMT+0)</option>
         <option value="-5">New York (UTC-5)</option>
         <option value="+0">London (UTC+0)</option>
@@ -311,29 +311,67 @@
 
     <!-- Left Vector Drawing Toolbar -->
     <aside class="drawing-toolbar" id="drawing-toolbar">
-      <button class="tool-btn active" data-tool="cursor" title="Pointer / Pan (V)">↖</button>
-      <button class="tool-btn" id="btn-magnet-toggle" title="Toggle Magnet Mode (Snap to OHLC)">🧲</button>
+      <button class="tool-btn active" data-tool="cursor" title="Pointer / Crosshair (Esc)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/><path d="m13 13 6 6"/></svg>
+      </button>
+      <button class="tool-btn" id="btn-magnet-toggle" title="Magnet Mode — Snap to Candle OHLC (M)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 22l-4-4 6.39-6.36a2.14 2.14 0 0 0-3-3L6 15"/><path d="m5 8 4 4"/><path d="m12 15 4 4"/></svg>
+      </button>
       <div class="tool-divider"></div>
-      <button class="tool-btn" data-tool="trendline" title="Trend Line (T)">╱</button>
-      <button class="tool-btn" data-tool="ray" title="Ray Line">↗</button>
-      <button class="tool-btn" data-tool="horizontal" title="Horizontal Line (H)">―</button>
-      <button class="tool-btn" data-tool="vertical" title="Vertical Line">│</button>
-      <button class="tool-btn" data-tool="channel" title="Parallel Channel (⫽)">⫽</button>
+      <button class="tool-btn" data-tool="trendline" title="Trend Line (T)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="19" x2="19" y2="5"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="ray" title="Trend Ray">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="20" x2="20" y2="4"/><polyline points="14 4 20 4 20 10"/><circle cx="4" cy="20" r="2"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="horizontal" title="Horizontal S/R Line (H)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="12" x2="21" y2="12"/><circle cx="12" cy="12" r="2"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="vertical" title="Vertical Time Line (V)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="3" x2="12" y2="21"/><circle cx="12" cy="12" r="2"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="channel" title="Parallel Channel">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="15" x2="16" y2="5"/><line x1="8" y1="19" x2="20" y2="9"/></svg>
+      </button>
       <div class="tool-divider"></div>
-      <button class="tool-btn" data-tool="fib" title="Fibonacci Retracement (F)">≡</button>
-      <button class="tool-btn" data-tool="fibext" title="Trend-Based Fib Extension (⇲)">⇲</button>
-      <button class="tool-btn" data-tool="avwap" title="Anchored VWAP (⚓)">⚓</button>
-      <button class="tool-btn" data-tool="rect" title="Rectangle / Supply-Demand Zone (R)">▭</button>
-      <button class="tool-btn" data-tool="long" title="Long Position (Risk / Reward) (L)">🟢</button>
-      <button class="tool-btn" data-tool="short" title="Short Position (S)">🔴</button>
+      <button class="tool-btn" data-tool="fib" title="Fibonacci Retracement (F)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12" stroke-dasharray="3 3"/><line x1="3" y1="18" x2="21" y2="18"/><circle cx="6" cy="6" r="1.5"/><circle cx="18" cy="18" r="1.5"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="fibext" title="Trend-Based Fib Extension (3-Point)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 17 9 7 15 13 21 5"/><line x1="15" y1="18" x2="21" y2="18" stroke-dasharray="2 2"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="avwap" title="Anchored VWAP">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2"/><line x1="12" y1="7" x2="12" y2="19"/><path d="M5 13a7 7 0 0 0 14 0"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="rect" title="Supply / Demand Zone Rectangle">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="6" width="16" height="12" rx="1.5"/></svg>
+      </button>
+      <button class="tool-btn tool-btn-bull" data-tool="long" title="Long Position Risk/Reward Tool">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="8" rx="1" stroke="#10b981"/><rect x="4" y="12" width="16" height="8" rx="1" stroke="#ef4444"/><polyline points="8 9 12 6 16 9" stroke="#10b981"/></svg>
+      </button>
+      <button class="tool-btn tool-btn-bear" data-tool="short" title="Short Position Risk/Reward Tool">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="8" rx="1" stroke="#ef4444"/><rect x="4" y="12" width="16" height="8" rx="1" stroke="#10b981"/><polyline points="8 15 12 18 16 15" stroke="#ef4444"/></svg>
+      </button>
       <div class="tool-divider"></div>
-      <button class="tool-btn" data-tool="ruler" title="Price & Date Ruler (M)">📐</button>
-      <button class="tool-btn" data-tool="brush" title="Brush / Freehand">🖌</button>
-      <button class="tool-btn" data-tool="text" title="Text Annotation">✍</button>
+      <button class="tool-btn" data-tool="ruler" title="Price & Time Measure Ruler">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/><path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="brush" title="Freehand Brush">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.37 2.63 14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z"/><path d="M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="text" title="Text Callout / Note">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+      </button>
       <div class="tool-divider"></div>
-      <button class="tool-btn" id="btn-undo-drawing" title="Undo Drawing (Ctrl+Z)">↶</button>
-      <button class="tool-btn" id="btn-redo-drawing" title="Redo Drawing (Ctrl+Y)">↷</button>
-      <button class="tool-btn btn-danger-soft" id="btn-clear-drawings" title="Clear All Drawings on Symbol">🗑</button>
+      <button class="tool-btn" id="btn-undo-drawing" title="Undo Drawing (Ctrl+Z)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
+      </button>
+      <button class="tool-btn" id="btn-redo-drawing" title="Redo Drawing (Ctrl+Y)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></svg>
+      </button>
+      <button class="tool-btn btn-danger-soft" id="btn-clear-drawings" title="Clear All Drawings on Symbol">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+      </button>
     </aside>
 
     <!-- Center Chart Multi-Pane Container -->
@@ -347,10 +385,14 @@
 
       <!-- Bottom Collapsible Dock: Script Studio & Paper Trading -->
       <section class="bottom-dock collapsed" id="bottom-dock">
+        <div class="dock-resize-handle" id="dock-resize-handle" title="Drag to resize dock (Double-click to reset)"></div>
         <div class="dock-header">
           <div class="dock-tabs">
             <button class="dock-tab-btn active" data-dock="script-studio">💻 Pine/JS Script Studio</button>
-            <button class="dock-tab-btn" data-dock="paper-trading">📈 Paper Trading Terminal</button>
+            <button class="dock-tab-btn" data-dock="paper-trading">
+              📈 Paper Trading Terminal
+              <span class="tab-count-badge hidden" id="dock-badge-trades">0</span>
+            </button>
             <button class="dock-tab-btn" data-dock="strategy-tester">🧪 Strategy Tester</button>
             <button class="dock-tab-btn" data-dock="market-screener">📊 Screener</button>
             <button class="dock-tab-btn" data-dock="calendar">📅 კალენდარი</button>
@@ -967,10 +1009,14 @@
 
     <!-- Right Collapsible Sidebar: Watchlist, Orderbook & Alerts -->
     <aside class="studio-sidebar" id="studio-sidebar">
+      <div class="sidebar-resize-handle" id="sidebar-resize-handle" title="Drag to resize sidebar (Double-click to reset)"></div>
       <div class="sidebar-tabs">
         <button class="sb-tab active" data-sb="watchlist" title="Watchlist">📋 Watchlist</button>
         <button class="sb-tab" data-sb="orderbook" title="Orderbook & Walls">🧱 Depth</button>
-        <button class="sb-tab" data-sb="alerts" title="Price Alerts">🔔 Alerts</button>
+        <button class="sb-tab" data-sb="alerts" title="Price Alerts">
+          🔔 Alerts
+          <span class="tab-count-badge hidden" id="sb-badge-alerts">0</span>
+        </button>
         <button class="sb-tab" data-sb="import" title="Import CSV / JSON">📁 Import</button>
       </div>
 
@@ -982,6 +1028,9 @@
           <button class="btn-filter" data-cat="STOCKS">Stocks</button>
           <button class="btn-filter" data-cat="FOREX">Forex</button>
           <button class="btn-filter" data-cat="COMMODITIES">Commodities</button>
+        </div>
+        <div class="watchlist-search-wrap">
+          <input type="text" id="watchlist-quick-search" class="form-input watchlist-search-input" placeholder="Filter watchlist (e.g. BTC, ATOM, NVDA)..." autocomplete="off">
         </div>
         <div class="watchlist-list" id="watchlist-container">
           <!-- Populated by JavaScript -->
@@ -1916,16 +1965,16 @@
 
   <!-- Command Palette Modal (Ctrl+K / Cmd+K) -->
   <dialog class="native-modal" id="dialog-command-palette">
-    <div class="modal-box" style="max-width: 580px; padding: 0; overflow: hidden; background: #0f172a; border: 1px solid #334155; border-radius: 12px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.7);">
-      <div style="display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #334155; background: #1e293b;">
-        <span style="font-size: 1.1rem; color: #38bdf8;">⌘</span>
-        <input type="text" id="cmd-palette-input" placeholder="Type a symbol, command, indicator, or timeframe..." style="flex: 1; background: transparent; border: none; outline: none; color: #f8fafc; font-size: 0.95rem; font-family: inherit;" autocomplete="off" />
-        <span style="font-size: 0.75rem; color: #64748b; background: #0f172a; padding: 2px 6px; border-radius: 4px; border: 1px solid #334155;">ESC</span>
+    <div class="modal-box cmd-palette-box">
+      <div class="cmd-palette-header">
+        <span class="cmd-palette-icon">⌘</span>
+        <input type="text" id="cmd-palette-input" placeholder="Type a symbol, command, indicator, or timeframe..." autocomplete="off" />
+        <span class="cmd-palette-esc">ESC</span>
       </div>
-      <div id="cmd-palette-results" style="max-height: 340px; overflow-y: auto; padding: 6px;"></div>
-      <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 16px; background: #0b1120; font-size: 0.7rem; color: #64748b; border-top: 1px solid #1e293b;">
-        <span>Navigation: <kbd style="background:#1e293b; padding:1px 4px; border-radius:3px;">↑</kbd> <kbd style="background:#1e293b; padding:1px 4px; border-radius:3px;">↓</kbd> to select</span>
-        <span>Action: <kbd style="background:#1e293b; padding:1px 4px; border-radius:3px;">ENTER</kbd> to execute</span>
+      <div id="cmd-palette-results" class="cmd-palette-results"></div>
+      <div class="cmd-palette-footer">
+        <span>Navigation: <kbd>↑</kbd> <kbd>↓</kbd> to select</span>
+        <span>Action: <kbd>ENTER</kbd> to execute</span>
       </div>
     </div>
   </dialog>

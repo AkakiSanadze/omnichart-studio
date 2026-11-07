@@ -1204,6 +1204,9 @@ class ChartPane {
     // 2. Grid lines
     this._renderGrid(chartArea, mainAreaH, priceRange, visRange);
 
+    // 2b. Subtle Watermark (Symbol & Timeframe)
+    this._renderWatermark(chartArea, mainAreaH);
+
     // 3. VPVR (Volume Profile Visible Range) Overlay
     if (this.options.showVpvr) {
       this._renderVPVR(activeCandles, visRange, priceRange, mainAreaH);
@@ -1221,6 +1224,9 @@ class ChartPane {
 
     // 6. Main Price Action (Candles / Hollow / Heikin / Line)
     this._renderPriceAction(activeCandles, visRange, priceRange, mainAreaH);
+
+    // 6b. Live Price Horizontal Dashed Line
+    this._renderLivePriceLine(activeCandles, priceRange, mainAreaH, chartArea);
 
     // 7. Overlay Indicators (EMA, BB, VWAP, SuperTrend, Pivots)
     this._renderOverlayIndicators(activeCandles, visRange, priceRange, mainAreaH);
@@ -1422,6 +1428,59 @@ class ChartPane {
         ctx.stroke();
       }
     }
+    ctx.restore();
+  }
+
+  _renderWatermark(chartArea, mainAreaH) {
+    const symbol = this.options.symbol;
+    if (!symbol) return;
+    const interval = (this.options.interval || '').toUpperCase();
+    const ctx = this.ctx;
+    const theme = this.options.theme;
+
+    const cx = Math.floor(chartArea.w / 2);
+    const cy = Math.floor(mainAreaH / 2);
+
+    ctx.save();
+    ctx.globalAlpha = 0.045;
+    ctx.fillStyle = theme.textColor || '#94a3b8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Large bold symbol
+    ctx.font = '800 68px "Inter", -apple-system, sans-serif';
+    ctx.fillText(symbol, cx, cy - 20);
+
+    // Timeframe sub-text
+    if (interval) {
+      ctx.font = '700 30px "JetBrains Mono", monospace';
+      ctx.fillText(interval, cx, cy + 32);
+    }
+    ctx.restore();
+  }
+
+  _renderLivePriceLine(activeCandles, priceRange, mainAreaH, chartArea) {
+    if (!activeCandles || activeCandles.length === 0) return;
+    const last = activeCandles[activeCandles.length - 1];
+    if (!last || typeof last.close !== 'number') return;
+
+    const y = Math.floor(this.priceToY(last.close, priceRange, mainAreaH));
+    if (y < 0 || y > mainAreaH) return;
+
+    const ctx = this.ctx;
+    const theme = this.options.theme;
+    const isBull = last.close >= last.open;
+    const color = isBull ? (theme.bullCandle || '#10b981') : (theme.bearCandle || '#ef4444');
+
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.globalAlpha = 0.6;
+    ctx.beginPath();
+    ctx.moveTo(0, y + 0.5);
+    ctx.lineTo(chartArea.w, y + 0.5);
+    ctx.stroke();
     ctx.restore();
   }
 

@@ -840,32 +840,56 @@
       let selectedIndex = 0;
       let currentMatches = [];
 
+      const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+      const getAllCommands = () => {
+        const dynamicCommands = [...COMMANDS];
+        const watchlist = this.app.state?.watchlist || [];
+        const existingSymbols = new Set([
+          'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT',
+          'AAPL', 'NVDA', 'TSLA', 'SPY', 'QQQ', 'GC=F'
+        ]);
+        for (const item of watchlist) {
+          if (item && item.symbol && !existingSymbols.has(item.symbol)) {
+            existingSymbols.add(item.symbol);
+            dynamicCommands.push({
+              title: `${item.symbol} (${item.display_name || item.displayName || item.name || item.symbol})`,
+              category: 'Symbol',
+              icon: '🪙',
+              action: () => this.app.switchSymbolOnActivePane(item.symbol)
+            });
+          }
+        }
+        return dynamicCommands;
+      };
+
       const renderMatches = () => {
         const query = (input.value || '').trim().toLowerCase();
-        currentMatches = query === '' ? COMMANDS.slice(0, 14) : COMMANDS.filter(cmd =>
+        const allCommands = getAllCommands();
+        currentMatches = query === '' ? allCommands.slice(0, 16) : allCommands.filter(cmd =>
           cmd.title.toLowerCase().includes(query) || cmd.category.toLowerCase().includes(query)
-        ).slice(0, 16);
+        ).slice(0, 24);
 
         if (currentMatches.length === 0) {
-          resultsContainer.innerHTML = '<div style="padding: 1.5rem; text-align: center; color: #64748b; font-size: 0.85rem;">No matching commands found.</div>';
+          resultsContainer.innerHTML = '<div style="padding: 1.5rem; text-align: center; color: var(--text-muted); font-size: 0.85rem;">No matching commands found.</div>';
           return;
         }
 
         selectedIndex = Math.max(0, Math.min(selectedIndex, currentMatches.length - 1));
 
         resultsContainer.innerHTML = currentMatches.map((cmd, idx) => `
-          <div class="cmd-palette-item ${idx === selectedIndex ? 'active' : ''}" data-idx="${idx}" style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-radius: 6px; cursor: pointer; margin-bottom: 2px; background: ${idx === selectedIndex ? 'rgba(56, 189, 248, 0.15)' : 'transparent'}; border: 1px solid ${idx === selectedIndex ? '#0284c7' : 'transparent'};">
-            <div style="display: flex; align-items: center; gap: 10px;">
-              <span style="font-size: 1.1rem; width: 22px; text-align: center;">${cmd.icon || '⚡'}</span>
-              <span style="font-weight: 500; color: #f8fafc; font-size: 0.85rem;">${cmd.title}</span>
+          <div class="cmd-palette-item ${idx === selectedIndex ? 'selected' : ''}" data-idx="${idx}">
+            <div class="cmd-palette-item-left">
+              <span class="cmd-palette-item-icon" style="font-size: 1.1rem; width: 22px; text-align: center;">${cmd.icon || '⚡'}</span>
+              <span class="cmd-palette-item-title" style="font-weight: 500;">${esc(cmd.title)}</span>
             </div>
-            <span style="font-size: 0.68rem; padding: 2px 6px; border-radius: 4px; background: #1e293b; color: #94a3b8; text-transform: uppercase;">${cmd.category}</span>
+            <span class="cmd-palette-category">${esc(cmd.category)}</span>
           </div>
         `).join('');
 
         resultsContainer.querySelectorAll('.cmd-palette-item').forEach(el => {
           el.addEventListener('click', () => {
-            const idx = parseInt(el.dataset.idx);
+            const idx = parseInt(el.dataset.idx, 10);
             if (currentMatches[idx]) {
               dialog.close();
               currentMatches[idx].action();
@@ -905,12 +929,16 @@
           if (currentMatches.length > 0) {
             selectedIndex = (selectedIndex + 1) % currentMatches.length;
             renderMatches();
+            const selectedEl = resultsContainer.querySelector('.cmd-palette-item.selected');
+            selectedEl?.scrollIntoView({ block: 'nearest' });
           }
         } else if (e.key === 'ArrowUp') {
           e.preventDefault();
           if (currentMatches.length > 0) {
             selectedIndex = (selectedIndex - 1 + currentMatches.length) % currentMatches.length;
             renderMatches();
+            const selectedEl = resultsContainer.querySelector('.cmd-palette-item.selected');
+            selectedEl?.scrollIntoView({ block: 'nearest' });
           }
         } else if (e.key === 'Enter') {
           e.preventDefault();

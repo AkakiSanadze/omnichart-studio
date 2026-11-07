@@ -4833,6 +4833,65 @@
     const toggleBtn = document.getElementById('btn-toggle-bottom-dock');
     const maximizeBtn = document.getElementById('btn-maximize-bottom-dock');
 
+    // Draggable Dock Resizer
+    const dockResizeHandle = document.getElementById('dock-resize-handle');
+    if (dockResizeHandle && dock) {
+      const savedH = localStorage.getItem('ocs_dock_height');
+      if (savedH) {
+        const parsedH = parseInt(savedH, 10);
+        if (parsedH >= 140 && parsedH <= window.innerHeight * 0.78) {
+          dock.style.height = `${parsedH}px`;
+        }
+      }
+
+      let isDraggingDock = false;
+      let startY = 0;
+      let startH = 0;
+
+      const onDockMouseMove = (e) => {
+        if (!isDraggingDock) return;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        const delta = startY - clientY;
+        let newH = startH + delta;
+        const minH = 140;
+        const maxH = Math.floor(window.innerHeight * 0.78);
+        if (newH < minH) newH = minH;
+        if (newH > maxH) newH = maxH;
+        dock.style.height = `${newH}px`;
+        state.panes.forEach(p => p && p.resize());
+      };
+
+      const onDockMouseUp = () => {
+        if (!isDraggingDock) return;
+        isDraggingDock = false;
+        dock.classList.remove('is-resizing');
+        document.removeEventListener('mousemove', onDockMouseMove);
+        document.removeEventListener('mouseup', onDockMouseUp);
+        document.removeEventListener('touchmove', onDockMouseMove);
+        document.removeEventListener('touchend', onDockMouseUp);
+        const currentH = parseInt(dock.style.height, 10);
+        if (currentH) {
+          localStorage.setItem('ocs_dock_height', currentH);
+        }
+        state.panes.forEach(p => p && p.resize());
+      };
+
+      const startDockDrag = (e) => {
+        if (dock.classList.contains('collapsed') || dock.classList.contains('maximized')) return;
+        isDraggingDock = true;
+        startY = e.touches ? e.touches[0].clientY : e.clientY;
+        startH = dock.offsetHeight;
+        dock.classList.add('is-resizing');
+        document.addEventListener('mousemove', onDockMouseMove, { passive: true });
+        document.addEventListener('mouseup', onDockMouseUp);
+        document.addEventListener('touchmove', onDockMouseMove, { passive: true });
+        document.addEventListener('touchend', onDockMouseUp);
+      };
+
+      dockResizeHandle.addEventListener('mousedown', startDockDrag);
+      dockResizeHandle.addEventListener('touchstart', startDockDrag, { passive: true });
+    }
+
     if (maximizeBtn) {
       maximizeBtn.addEventListener('click', () => {
         if (dock.classList.contains('collapsed')) {
@@ -5356,6 +5415,65 @@
 
   // --- 7. Sidebar Panels: Watchlist, Orderbook & CSV Datasets ---
   function setupSidebar() {
+    // Draggable Sidebar Resizer
+    const sidebar = document.getElementById('studio-sidebar');
+    const sidebarResizeHandle = document.getElementById('sidebar-resize-handle');
+    if (sidebarResizeHandle && sidebar) {
+      const savedW = localStorage.getItem('ocs_sidebar_width');
+      if (savedW) {
+        const parsedW = parseInt(savedW, 10);
+        if (parsedW >= 220 && parsedW <= 480) {
+          sidebar.style.width = `${parsedW}px`;
+        }
+      }
+
+      let isDraggingSidebar = false;
+      let startX = 0;
+      let startW = 0;
+
+      const onSidebarMouseMove = (e) => {
+        if (!isDraggingSidebar) return;
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const delta = startX - clientX;
+        let newW = startW + delta;
+        const minW = 220;
+        const maxW = 480;
+        if (newW < minW) newW = minW;
+        if (newW > maxW) newW = maxW;
+        sidebar.style.width = `${newW}px`;
+        state.panes.forEach(p => p && p.resize());
+      };
+
+      const onSidebarMouseUp = () => {
+        if (!isDraggingSidebar) return;
+        isDraggingSidebar = false;
+        sidebar.classList.remove('is-resizing');
+        document.removeEventListener('mousemove', onSidebarMouseMove);
+        document.removeEventListener('mouseup', onSidebarMouseUp);
+        document.removeEventListener('touchmove', onSidebarMouseMove);
+        document.removeEventListener('touchend', onSidebarMouseUp);
+        const currentW = parseInt(sidebar.style.width, 10);
+        if (currentW) {
+          localStorage.setItem('ocs_sidebar_width', currentW);
+        }
+        state.panes.forEach(p => p && p.resize());
+      };
+
+      const startSidebarDrag = (e) => {
+        isDraggingSidebar = true;
+        startX = e.touches ? e.touches[0].clientX : e.clientX;
+        startW = sidebar.offsetWidth;
+        sidebar.classList.add('is-resizing');
+        document.addEventListener('mousemove', onSidebarMouseMove, { passive: true });
+        document.addEventListener('mouseup', onSidebarMouseUp);
+        document.addEventListener('touchmove', onSidebarMouseMove, { passive: true });
+        document.addEventListener('touchend', onSidebarMouseUp);
+      };
+
+      sidebarResizeHandle.addEventListener('mousedown', startSidebarDrag);
+      sidebarResizeHandle.addEventListener('touchstart', startSidebarDrag, { passive: true });
+    }
+
     // Sidebar Tabs
     document.querySelectorAll('.sb-tab').forEach(tab => {
       tab.addEventListener('click', () => {
@@ -6105,6 +6223,8 @@
   }
 
   let activeWatchlistCategory = 'ALL';
+  const prevWatchlistPrices = new Map();
+  let watchlistQuickSearchBound = false;
 
   function renderWatchlist(catFilter = null) {
     if (catFilter !== null) activeWatchlistCategory = catFilter;
@@ -6112,15 +6232,49 @@
     const container = document.getElementById('watchlist-container');
     if (!container) return;
 
-    const filtered = state.watchlist.filter(item => cat === 'ALL' || item.category === cat);
+    // Quick search input binding
+    const searchInput = document.getElementById('watchlist-quick-search');
+    if (searchInput && !watchlistQuickSearchBound) {
+      watchlistQuickSearchBound = true;
+      searchInput.addEventListener('input', () => {
+        renderWatchlist();
+      });
+    }
+    const query = searchInput ? searchInput.value.trim().toUpperCase() : '';
+
+    const activePane = state.panes[state.activeSlotIndex];
+    const currentActiveSymbol = activePane ? activePane.options.symbol : null;
+
+    const filtered = state.watchlist.filter(item => {
+      const matchCat = cat === 'ALL' || item.category === cat;
+      if (!matchCat) return false;
+      if (!query) return true;
+      const sym = (item.symbol || '').toUpperCase();
+      const name = (item.display_name || item.displayName || item.name || '').toUpperCase();
+      return sym.includes(query) || name.includes(query);
+    });
+
     container.innerHTML = '';
 
     filtered.forEach(item => {
       const row = document.createElement('div');
-      row.className = 'wl-item';
+      const isActive = item.symbol === currentActiveSymbol;
+      row.className = `wl-item${isActive ? ' active' : ''}`;
       const chg = item.changePct;
       const chgStr = chg !== null && chg !== undefined ? `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%` : '--%';
       const chgCls = chg > 0 ? 'bull' : (chg < 0 ? 'bear' : '');
+
+      // Price tick flashing
+      let flashClass = '';
+      const currentPrice = typeof item.price === 'number' ? item.price : parseFloat(item.price);
+      if (!isNaN(currentPrice)) {
+        if (prevWatchlistPrices.has(item.symbol)) {
+          const prevPrice = prevWatchlistPrices.get(item.symbol);
+          if (currentPrice > prevPrice) flashClass = ' price-flash-up';
+          else if (currentPrice < prevPrice) flashClass = ' price-flash-down';
+        }
+        prevWatchlistPrices.set(item.symbol, currentPrice);
+      }
 
       row.innerHTML = `
         <div class="wl-sym-col">
@@ -6128,7 +6282,7 @@
           <div class="wl-sub">${escapeHtml(item.display_name || item.displayName || item.category || '')}</div>
         </div>
         <div class="wl-price-col">
-          <div class="wl-price">${escapeHtml(formatWatchlistPrice(item.price))}</div>
+          <div class="wl-price${flashClass}">${escapeHtml(formatWatchlistPrice(item.price))}</div>
           <div class="wl-chg ${chgCls}">${escapeHtml(chgStr)}</div>
         </div>
         <button class="wl-del-btn" title="Remove from watchlist" data-del-symbol="${escapeHtml(item.symbol)}">✕</button>
@@ -6175,6 +6329,7 @@
     }
     setActiveSlot(state.activeSlotIndex);
     saveWorkspacePanesState();
+    renderWatchlist();
   }
 
   // --- Timeframe System & Pinned Bar ---
@@ -7603,6 +7758,13 @@
     if (!tbody || !countEl || !totalPnlEl) return;
 
     countEl.textContent = state.openTrades.length;
+    const dockBadge = document.getElementById('dock-badge-trades');
+    if (dockBadge) {
+      const openCount = state.openTrades ? state.openTrades.length : 0;
+      dockBadge.textContent = openCount;
+      if (openCount > 0) dockBadge.classList.remove('hidden');
+      else dockBadge.classList.add('hidden');
+    }
     if (state.openTrades.length === 0) {
       tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted" style="padding: 1rem;">No open positions.</td></tr>';
       totalPnlEl.textContent = '$0.00';
@@ -8229,6 +8391,12 @@
     container.innerHTML = '';
 
     const activeList = state.alerts.filter(a => a.active);
+    const sbBadge = document.getElementById('sb-badge-alerts');
+    if (sbBadge) {
+      sbBadge.textContent = activeList.length;
+      if (activeList.length > 0) sbBadge.classList.remove('hidden');
+      else sbBadge.classList.add('hidden');
+    }
     if (activeList.length === 0) {
       container.innerHTML = '<div style="padding: 1rem; color: #64748b; text-align: center; font-size: 0.78rem;">No active alerts. Click "+ New Smart Alert" above.</div>';
       return;
