@@ -317,17 +317,18 @@
     { symbol: "AVAXUSDT", display_name: "Avalanche / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 10 },
     { symbol: "LINKUSDT", display_name: "Chainlink / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 11 },
     { symbol: "SUIUSDT", display_name: "Sui / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 12 },
-    { symbol: "SPY", display_name: "S&P 500 ETF", category: "STOCKS", source: "YAHOO", sort_order: 13 },
-    { symbol: "QQQ", display_name: "Nasdaq 100 ETF", category: "STOCKS", source: "YAHOO", sort_order: 14 },
-    { symbol: "NVDA", display_name: "NVIDIA Corp", category: "STOCKS", source: "YAHOO", sort_order: 15 },
-    { symbol: "AAPL", display_name: "Apple Inc", category: "STOCKS", source: "YAHOO", sort_order: 16 },
-    { symbol: "TSLA", display_name: "Tesla Inc", category: "STOCKS", source: "YAHOO", sort_order: 17 },
-    { symbol: "MSFT", display_name: "Microsoft Corp", category: "STOCKS", source: "YAHOO", sort_order: 18 },
-    { symbol: "EURUSD=X", display_name: "EUR / USD", category: "FOREX", source: "YAHOO", sort_order: 19 },
-    { symbol: "GBPUSD=X", display_name: "GBP / USD", category: "FOREX", source: "YAHOO", sort_order: 20 },
-    { symbol: "USDJPY=X", display_name: "USD / JPY", category: "FOREX", source: "YAHOO", sort_order: 21 },
-    { symbol: "GC=F", display_name: "Gold Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 22 },
-    { symbol: "CL=F", display_name: "Crude Oil WTI", category: "COMMODITIES", source: "YAHOO", sort_order: 23 }
+    { symbol: "ATOMUSDT", display_name: "Cosmos Hub / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 13 },
+    { symbol: "SPY", display_name: "S&P 500 ETF", category: "STOCKS", source: "YAHOO", sort_order: 14 },
+    { symbol: "QQQ", display_name: "Nasdaq 100 ETF", category: "STOCKS", source: "YAHOO", sort_order: 15 },
+    { symbol: "NVDA", display_name: "NVIDIA Corp", category: "STOCKS", source: "YAHOO", sort_order: 16 },
+    { symbol: "AAPL", display_name: "Apple Inc", category: "STOCKS", source: "YAHOO", sort_order: 17 },
+    { symbol: "TSLA", display_name: "Tesla Inc", category: "STOCKS", source: "YAHOO", sort_order: 18 },
+    { symbol: "MSFT", display_name: "Microsoft Corp", category: "STOCKS", source: "YAHOO", sort_order: 19 },
+    { symbol: "EURUSD=X", display_name: "EUR / USD", category: "FOREX", source: "YAHOO", sort_order: 20 },
+    { symbol: "GBPUSD=X", display_name: "GBP / USD", category: "FOREX", source: "YAHOO", sort_order: 21 },
+    { symbol: "USDJPY=X", display_name: "USD / JPY", category: "FOREX", source: "YAHOO", sort_order: 22 },
+    { symbol: "GC=F", display_name: "Gold Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 23 },
+    { symbol: "CL=F", display_name: "Crude Oil WTI", category: "COMMODITIES", source: "YAHOO", sort_order: 24 }
   ];
 
   const DEFAULT_STATIC_SCRIPTS = [
@@ -778,7 +779,12 @@
       const existingSyms = new Set(curWl.map(item => (item.symbol || '').toUpperCase()));
       for (const dw of DEFAULT_STATIC_WATCHLIST) {
         if (!existingSyms.has(dw.symbol.toUpperCase())) {
-          curWl.push(dw);
+          const suiIdx = curWl.findIndex(i => (i.symbol || '').toUpperCase() === 'SUIUSDT');
+          if (suiIdx !== -1 && dw.symbol === 'ATOMUSDT') {
+            curWl.splice(suiIdx + 1, 0, dw);
+          } else {
+            curWl.push(dw);
+          }
           existingSyms.add(dw.symbol.toUpperCase());
           wlModified = true;
         }
@@ -6047,7 +6053,12 @@
           const cachedSyms = new Set(cached.map(item => (item.symbol || '').toUpperCase()));
           for (const dw of DEFAULT_STATIC_WATCHLIST) {
             if (!cachedSyms.has(dw.symbol.toUpperCase())) {
-              cached.push(dw);
+              const suiIdx = cached.findIndex(i => (i.symbol || '').toUpperCase() === 'SUIUSDT');
+              if (suiIdx !== -1 && dw.symbol === 'ATOMUSDT') {
+                cached.splice(suiIdx + 1, 0, dw);
+              } else {
+                cached.push(dw);
+              }
               cachedSyms.add(dw.symbol.toUpperCase());
               cachedModified = true;
             }
@@ -6068,7 +6079,12 @@
         const dataSyms = new Set(data.map(item => (item.symbol || '').toUpperCase()));
         for (const dw of DEFAULT_STATIC_WATCHLIST) {
           if (!dataSyms.has(dw.symbol.toUpperCase())) {
-            data.push(dw);
+            const suiIdx = data.findIndex(i => (i.symbol || '').toUpperCase() === 'SUIUSDT');
+            if (suiIdx !== -1 && dw.symbol === 'ATOMUSDT') {
+              data.splice(suiIdx + 1, 0, dw);
+            } else {
+              data.push(dw);
+            }
             dataSyms.add(dw.symbol.toUpperCase());
           }
         }

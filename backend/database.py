@@ -130,17 +130,18 @@ DEFAULT_WATCHLIST = [
     ("AVAXUSDT", "Avalanche / USDT", "CRYPTO", "BINANCE", 10),
     ("LINKUSDT", "Chainlink / USDT", "CRYPTO", "BINANCE", 11),
     ("SUIUSDT", "Sui / USDT", "CRYPTO", "BINANCE", 12),
-    ("SPY", "S&P 500 ETF", "STOCKS", "YAHOO", 13),
-    ("QQQ", "Nasdaq 100 ETF", "STOCKS", "YAHOO", 14),
-    ("NVDA", "NVIDIA Corp", "STOCKS", "YAHOO", 15),
-    ("AAPL", "Apple Inc", "STOCKS", "YAHOO", 16),
-    ("TSLA", "Tesla Inc", "STOCKS", "YAHOO", 17),
-    ("MSFT", "Microsoft Corp", "STOCKS", "YAHOO", 18),
-    ("EURUSD=X", "EUR / USD", "FOREX", "YAHOO", 19),
-    ("GBPUSD=X", "GBP / USD", "FOREX", "YAHOO", 20),
-    ("USDJPY=X", "USD / JPY", "FOREX", "YAHOO", 21),
-    ("GC=F", "Gold Futures", "COMMODITIES", "YAHOO", 22),
-    ("CL=F", "Crude Oil WTI", "COMMODITIES", "YAHOO", 23)
+    ("ATOMUSDT", "Cosmos Hub / USDT", "CRYPTO", "BINANCE", 13),
+    ("SPY", "S&P 500 ETF", "STOCKS", "YAHOO", 14),
+    ("QQQ", "Nasdaq 100 ETF", "STOCKS", "YAHOO", 15),
+    ("NVDA", "NVIDIA Corp", "STOCKS", "YAHOO", 16),
+    ("AAPL", "Apple Inc", "STOCKS", "YAHOO", 17),
+    ("TSLA", "Tesla Inc", "STOCKS", "YAHOO", 18),
+    ("MSFT", "Microsoft Corp", "STOCKS", "YAHOO", 19),
+    ("EURUSD=X", "EUR / USD", "FOREX", "YAHOO", 20),
+    ("GBPUSD=X", "GBP / USD", "FOREX", "YAHOO", 21),
+    ("USDJPY=X", "USD / JPY", "FOREX", "YAHOO", 22),
+    ("GC=F", "Gold Futures", "COMMODITIES", "YAHOO", 23),
+    ("CL=F", "Crude Oil WTI", "COMMODITIES", "YAHOO", 24)
 ]
 
 DEFAULT_SCRIPTS = [
@@ -679,8 +680,8 @@ def init_db(db_path: str = None) -> None:
             )
         else:
             for item in [
-                ("VVVUSDT", "Venice Token / USDT", "CRYPTO", "BYBIT", 11),
-                ("DIEMUSDT", "Diem / USD", "CRYPTO", "COINGECKO", 12),
+                ("VVVUSDT", "Venice Token / USDT", "CRYPTO", "BYBIT", 2),
+                ("DIEMUSDT", "Diem / USD", "CRYPTO", "COINGECKO", 3),
             ]:
                 conn.execute(
                     """
@@ -689,6 +690,22 @@ def init_db(db_path: str = None) -> None:
                     """,
                     item
                 )
+            # Ensure ATOMUSDT is present right after SUIUSDT
+            atom_exists = conn.execute("SELECT COUNT(*) FROM watchlist WHERE symbol = 'ATOMUSDT'").fetchone()[0]
+            if not atom_exists:
+                sui_row = conn.execute("SELECT sort_order FROM watchlist WHERE symbol = 'SUIUSDT'").fetchone()
+                if sui_row is not None:
+                    sui_order = sui_row[0]
+                    conn.execute("UPDATE watchlist SET sort_order = sort_order + 1 WHERE sort_order > ?", (sui_order,))
+                    conn.execute(
+                        "INSERT INTO watchlist (symbol, display_name, category, source, sort_order) VALUES (?, ?, ?, ?, ?)",
+                        ("ATOMUSDT", "Cosmos Hub / USDT", "CRYPTO", "BINANCE", sui_order + 1)
+                    )
+                else:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order) VALUES (?, ?, ?, ?, ?)",
+                        ("ATOMUSDT", "Cosmos Hub / USDT", "CRYPTO", "BINANCE", 13)
+                    )
 
         # Seed starter custom scripts / ensure default custom scripts exist
         for sc in DEFAULT_SCRIPTS:

@@ -114,6 +114,7 @@ SYMBOL_ALIASES = {
     "VENICE": "VVVUSDT",
     "DIEM": "DIEMUSDT",
     "DIEMUSD": "DIEMUSDT",
+    "ATOM": "ATOMUSDT",
 }
 
 NON_BINANCE_CRYPTOS = {"VVVUSDT", "VVV", "VENICE", "DIEMUSDT", "DIEM", "DIEMUSD"}
@@ -123,7 +124,7 @@ def is_crypto_symbol(symbol: str) -> bool:
     sym = symbol.upper().strip()
     if sym.endswith(("USDT", "USDC", "BUSD", "BTC", "FDUSD")):
         return True
-    if sym in ("BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX", "LINK", "SUI", "VVV", "DIEM", "VENICE"):
+    if sym in ("BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX", "LINK", "SUI", "ATOM", "VVV", "DIEM", "VENICE"):
         return True
     if sym in SYMBOL_ALIASES or sym in KNOWN_DEX_TOKENS:
         return True
