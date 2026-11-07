@@ -5400,6 +5400,16 @@ class ChartPane {
     this.canvas.addEventListener('wheel', this._onWheelBound, { passive: false });
     this.canvas.addEventListener('dblclick', this._onDoubleClickBound);
 
+    // Canvas mouseleave cleanup
+    this._onMouseLeaveBound = () => {
+      if (this.crosshair && this.crosshair.active && !this.crosshair.synced) {
+        this.crosshair.active = false;
+        if (this.onCrosshairSync) this.onCrosshairSync(this, this.crosshair);
+        this.render();
+      }
+    };
+    this.canvas.addEventListener('mouseleave', this._onMouseLeaveBound);
+
     // Touch support for mobile & tablet
     this._isTouchingCanvas = false;
     this.canvas.addEventListener('touchstart', this._onTouchStartBound, { passive: false });
@@ -5420,6 +5430,7 @@ class ChartPane {
     if (this._onWinClickBound) window.removeEventListener('click', this._onWinClickBound);
     if (this._onWinScrollBound) window.removeEventListener('scroll', this._onWinScrollBound);
     if (this._onWinKeyDownBound) window.removeEventListener('keydown', this._onWinKeyDownBound);
+    if (this._onMouseLeaveBound) this.canvas.removeEventListener('mouseleave', this._onMouseLeaveBound);
     if (this._onMouseDownBound) this.canvas.removeEventListener('mousedown', this._onMouseDownBound);
     if (this._onMouseMoveBound) window.removeEventListener('mousemove', this._onMouseMoveBound);
     if (this._onMouseUpBound) window.removeEventListener('mouseup', this._onMouseUpBound);
@@ -5432,6 +5443,7 @@ class ChartPane {
 
   _onMouseDown(e) {
     const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     const chartArea = this.getChartArea();
@@ -5605,12 +5617,31 @@ class ChartPane {
 
   _onMouseMove(e) {
     const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     const chartArea = this.getChartArea();
     const visRange = this.getVisibleRange();
     const priceRange = this.getPriceRange(visRange);
     const candles = this.getActiveCandles();
+
+    // Check if an active drag or drawing interaction is currently taking place
+    const isActiveDrag = this.isDragging || this.isDraggingSubpaneSep || this.isDraggingSubpaneScaleY ||
+      this.isDraggingScaleY || this.isDraggingScaleX || this.isDraggingDrawing || !!this.draggedTradeLevel ||
+      (this.currentDrawing && this.currentDrawing.points && this.currentDrawing.points.length >= 1);
+    const isInsideCanvas = x >= 0 && x <= rect.width && y >= 0 && y <= rect.height;
+
+    if (!isActiveDrag && !isInsideCanvas) {
+      if (this.crosshair && this.crosshair.active && !this.crosshair.synced) {
+        this.crosshair.active = false;
+        if (this.onCrosshairSync) {
+          this.onCrosshairSync(this, this.crosshair);
+        }
+        this.render();
+      }
+      return;
+    }
 
     // Subpane Separator Dragging
     if (this.isDraggingSubpaneSep && this.draggedSepIdx >= 0) {
@@ -5779,6 +5810,7 @@ class ChartPane {
       // Keep crosshair active and snapped while drawing preview
       this.crosshair = {
         active: true,
+        synced: false,
         x: pt.snapped ? pt.x : x,
         y: pt.snapped ? pt.y : y,
         barIndex: pt.barIndex,
@@ -5786,6 +5818,9 @@ class ChartPane {
         time: pt.time,
         snapped: pt.snapped
       };
+      if (this.onCrosshairSync) {
+        this.onCrosshairSync(this, this.crosshair);
+      }
       this.render();
       return;
     }
@@ -5816,6 +5851,7 @@ class ChartPane {
 
       this.crosshair = {
         active: true,
+        synced: false,
         x: pt.snapped ? pt.x : x,
         y: pt.snapped ? pt.y : y,
         barIndex: pt.barIndex,
@@ -5829,8 +5865,11 @@ class ChartPane {
       }
       this.render();
     } else {
-      if (this.crosshair.active) {
+      if (this.crosshair && this.crosshair.active && !this.crosshair.synced) {
         this.crosshair.active = false;
+        if (this.onCrosshairSync) {
+          this.onCrosshairSync(this, this.crosshair);
+        }
         this.render();
       }
     }

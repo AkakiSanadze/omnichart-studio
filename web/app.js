@@ -2717,33 +2717,67 @@
 
       // Crosshair sync across panes
       pane.onCrosshairSync = (sourcePane, ch) => {
-        if (!state.syncCrosshair) return;
+        if (!state.syncCrosshair || state.layout === '1x1') return;
+        if (!sourcePane || !sourcePane.canvas || sourcePane.canvas.clientWidth <= 0 || sourcePane.canvas.clientHeight <= 0) return;
+
         state.panes.forEach((otherPane, idx) => {
-          if (idx !== sourcePane.options.paneIndex && otherPane && otherPane.candles.length > 0) {
-            // Find corresponding bar in other pane by timestamp
-            if (ch.time > 0) {
-              const otherCandles = otherPane.getActiveCandles();
-              let bestIdx = -1;
-              let minDiff = Infinity;
-              for (let k = 0; k < otherCandles.length; k++) {
-                const diff = Math.abs(otherCandles[k].time - ch.time);
-                if (diff < minDiff) { minDiff = diff; bestIdx = k; }
-              }
-              if (bestIdx >= 0) {
-                const x = otherPane.barIndexToX(bestIdx);
-                const otherMainH = otherPane._getMainAreaH ? otherPane._getMainAreaH() : otherPane.getChartArea().h;
-                otherPane.crosshair = {
-                  active: ch.active,
-                  x: x,
-                  y: ch.y,
-                  barIndex: bestIdx,
-                  price: otherPane.yToPrice(ch.y, otherPane.getPriceRange(otherPane.getVisibleRange()), otherMainH),
-                  time: otherCandles[bestIdx].time,
-                  snapped: ch.snapped
-                };
+          if (idx !== sourcePane.options.paneIndex && otherPane && otherPane.canvas && otherPane.canvas.clientWidth > 0 && otherPane.canvas.clientHeight > 0) {
+            if (!ch || !ch.active) {
+              if (otherPane.crosshair && otherPane.crosshair.synced) {
+                otherPane.crosshair = { ...otherPane.crosshair, active: false, synced: false };
                 otherPane.render();
               }
+              return;
             }
+
+            const otherCandles = otherPane.getActiveCandles();
+            if (!otherCandles || otherCandles.length === 0) return;
+
+            // Find corresponding bar in other pane by timestamp
+            let syncX = -1;
+            let bestIdx = -1;
+
+            if (ch.time > 0) {
+              const firstTime = otherCandles[0].time;
+              const lastTime = otherCandles[otherCandles.length - 1].time;
+              const intervalSec = otherCandles.length > 1 ? Math.max(1, otherCandles[1].time - otherCandles[0].time) : 60;
+
+              // Check if ch.time is within reasonable range of otherPane's loaded history
+              if (ch.time >= (firstTime - intervalSec * 2) && ch.time <= (lastTime + intervalSec * 2)) {
+                let minDiff = Infinity;
+                for (let k = 0; k < otherCandles.length; k++) {
+                  const diff = Math.abs(otherCandles[k].time - ch.time);
+                  if (diff < minDiff) { minDiff = diff; bestIdx = k; }
+                }
+                if (bestIdx >= 0) {
+                  syncX = otherPane.barIndexToX(bestIdx);
+                }
+              }
+            }
+
+            const otherMainH = otherPane._getMainAreaH ? otherPane._getMainAreaH() : otherPane.getChartArea().h;
+            const sameSymbol = (sourcePane.options.symbol || '').toUpperCase() === (otherPane.options.symbol || '').toUpperCase();
+
+            // If same symbol, use exact price to derive Y; otherwise keep ch.y
+            let syncY = ch.y;
+            let syncPrice = ch.price;
+            if (sameSymbol && ch.price > 0) {
+              syncY = otherPane.priceToY(ch.price, otherPane.getPriceRange(otherPane.getVisibleRange()), otherMainH);
+            } else {
+              syncPrice = otherPane.yToPrice(ch.y, otherPane.getPriceRange(otherPane.getVisibleRange()), otherMainH);
+            }
+
+            otherPane.crosshair = {
+              active: true,
+              synced: true,
+              x: syncX,
+              y: syncY,
+              barIndex: bestIdx,
+              price: syncPrice,
+              time: bestIdx >= 0 ? otherCandles[bestIdx].time : ch.time,
+              snapped: ch.snapped
+            };
+            otherPane.render();
           }
         });
       };
