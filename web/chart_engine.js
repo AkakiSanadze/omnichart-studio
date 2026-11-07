@@ -4453,6 +4453,22 @@ class ChartPane {
         return;
       }
 
+      const symbolBtn = e.target.closest('.legend-symbol');
+      if (symbolBtn) {
+        e.stopPropagation();
+        const searchBtn = document.getElementById('btn-symbol-search');
+        if (searchBtn) {
+          searchBtn.click();
+        } else {
+          const modal = document.getElementById('dialog-symbol-search');
+          if (modal && !modal.open) {
+            modal.showModal();
+            document.getElementById('input-search-symbol')?.focus();
+          }
+        }
+        return;
+      }
+
       const actionBtn = e.target.closest('.legend-ind-actions button');
       if (actionBtn) {
         e.stopPropagation();
@@ -4498,7 +4514,7 @@ class ChartPane {
         html = `
           <div class="legend-main-row">
             <button class="legend-collapse-btn" title="Toggle Legend">${this.legendCollapsed ? '▸' : '▾'}</button>
-            <span class="legend-symbol">${this._escapeHtml(this.options.symbol)}</span>
+            <span class="legend-symbol" title="Search & Switch Symbol (Alt+S)">${this._escapeHtml(this.options.symbol)}</span>
             <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
             <span class="legend-ohlc">C: <b class="${colorCls}">${this.formatPrice(bar.close)}</b></span>
             <span class="legend-diff ${colorCls}">${diff >= 0 ? '+' : ''}${this.formatPrice(diff)} (${diffPct}%)</span>
@@ -4508,7 +4524,7 @@ class ChartPane {
         html = `
           <div class="legend-main-row">
             <button class="legend-collapse-btn" title="Toggle Legend">${this.legendCollapsed ? '▸' : '▾'}</button>
-            <span class="legend-symbol">${this._escapeHtml(this.options.symbol)}</span>
+            <span class="legend-symbol" title="Search & Switch Symbol (Alt+S)">${this._escapeHtml(this.options.symbol)}</span>
             <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
             <span class="legend-ohlc"><b class="${colorCls}">${this.formatPrice(bar.close)}</b></span>
             <span class="legend-diff ${colorCls}">${diff >= 0 ? '+' : ''}${diffPct}%</span>
@@ -4519,7 +4535,7 @@ class ChartPane {
       html = `
         <div class="legend-main-row">
           <button class="legend-collapse-btn" title="Toggle Legend">${this.legendCollapsed ? '▸' : '▾'}</button>
-          <span class="legend-symbol">${this._escapeHtml(this.options.symbol)}</span>
+          <span class="legend-symbol" title="Search & Switch Symbol (Alt+S)">${this._escapeHtml(this.options.symbol)}</span>
           <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
           <span class="legend-ohlc">O: <b>${this.formatPrice(bar.open)}</b></span>
           <span class="legend-ohlc">H: <b>${this.formatPrice(bar.high)}</b></span>

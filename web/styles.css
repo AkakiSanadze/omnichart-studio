@@ -245,9 +245,9 @@ body.dark-terminal {
 .brand {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.55rem;
   flex-shrink: 0;
-  max-width: 250px;
+  padding-right: 0.4rem;
 }
 
 .brand-badge {
@@ -472,6 +472,12 @@ body.dark-terminal {
   border-color: var(--color-accent);
 }
 
+.watchlist-active-bar {
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-header);
+}
+
 .btn-symbol {
   background: rgba(247, 147, 26, 0.1);
   border-color: rgba(247, 147, 26, 0.3);
@@ -479,7 +485,21 @@ body.dark-terminal {
   font-family: var(--font-mono);
   font-weight: 700;
   font-size: 0.82rem;
-  padding: 0.35rem 0.75rem;
+  padding: 0.38rem 0.65rem;
+}
+
+.btn-symbol-sidebar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sym-sidebar-left,
+.sym-sidebar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 
 .btn-symbol .sym-source {
@@ -487,9 +507,8 @@ body.dark-terminal {
   color: var(--text-muted);
   background: var(--bg-card);
   border: 1px solid var(--border-color);
-  padding: 1px 4px;
+  padding: 1px 5px;
   border-radius: 3px;
-  margin-left: 0.3rem;
 }
 
 .tf-group, .layout-group {
@@ -766,7 +785,18 @@ body.dark-terminal {
 
 .legend-symbol {
   color: var(--text-main);
-  font-weight: 700;
+  font-weight: 800;
+  font-size: 0.85rem;
+  cursor: pointer;
+  pointer-events: auto;
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.legend-symbol:hover {
+  background: var(--bg-card-hover);
+  color: var(--color-accent);
 }
 .legend-tf {
   color: var(--color-accent);

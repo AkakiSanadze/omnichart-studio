@@ -32,13 +32,6 @@
 
     <!-- Active Chart Controls Bar -->
     <div class="header-controls">
-      <!-- Symbol Search Trigger Button -->
-      <button id="btn-symbol-search" class="btn btn-symbol" title="Search Symbol (Alt+S)">
-        <span class="sym-ticker" id="hdr-active-symbol">BTCUSDT</span>
-        <span class="sym-source" id="hdr-active-source">BINANCE</span>
-        <span class="arrow-down">▾</span>
-      </button>
-
       <!-- Pinned Timeframe Bar & TV Dropdown -->
       <div class="dropdown-wrapper tf-dropdown-wrapper">
         <div class="tf-group" id="tf-selector">
@@ -1022,6 +1015,18 @@
 
       <!-- 1. Watchlist Panel -->
       <div class="sb-panel active" id="sb-panel-watchlist">
+        <div class="watchlist-active-bar">
+          <button id="btn-symbol-search" class="btn btn-symbol btn-symbol-sidebar" title="Search & Switch Symbol (Alt+S)">
+            <div class="sym-sidebar-left">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <span class="sym-ticker" id="hdr-active-symbol">BTCUSDT</span>
+            </div>
+            <div class="sym-sidebar-right">
+              <span class="sym-source" id="hdr-active-source">BINANCE</span>
+              <span class="arrow-down">▾</span>
+            </div>
+          </button>
+        </div>
         <div class="watchlist-filter">
           <button class="btn-filter active" data-cat="ALL">All</button>
           <button class="btn-filter" data-cat="CRYPTO">Crypto</button>
