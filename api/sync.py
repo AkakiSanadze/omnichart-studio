@@ -25,6 +25,10 @@ def _handle_sync_request(body_bytes):
 
     token = token.strip()
     gist_id = (req_data.get("gistId") or "").strip()
+    if gist_id:
+        import re
+        if not re.match(r"^[a-fA-F0-9]{1,64}$", gist_id):
+            return {"ok": False, "error": "Invalid Gist ID format"}, 400
 
     gh_headers = {
         "Authorization": f"token {token}",
@@ -156,7 +160,15 @@ class handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        content_length = int(self.headers.get("Content-Length", 0))
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+        except (ValueError, TypeError):
+            content_length = 0
+        if content_length > 10 * 1024 * 1024:
+            self.send_response(413)
+            self.end_headers()
+            self.wfile.write(b'{"ok": false, "error": "Payload too large"}')
+            return
         body = self.rfile.read(content_length) if content_length > 0 else b""
         res_data, status_code = _handle_sync_request(body)
         res_bytes = json.dumps(res_data, ensure_ascii=False).encode("utf-8")

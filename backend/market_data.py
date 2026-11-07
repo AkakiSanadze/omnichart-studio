@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from backend.database import get_custom_dataset, get_watchlist
 
@@ -25,6 +26,7 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 )
 
+_CACHE_LOCK = threading.Lock()
 _CACHE = {}
 _CACHE_TTL = {
     "klines": 4.0,
@@ -32,17 +34,28 @@ _CACHE_TTL = {
     "tickers": 5.0
 }
 
+_CACHED_SSL_CTX = None
 
 def _get_ssl_context():
+    global _CACHED_SSL_CTX
+    if _CACHED_SSL_CTX is not None:
+        return _CACHED_SSL_CTX
     try:
         import certifi
-        return ssl.create_default_context(cafile=certifi.where())
+        _CACHED_SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+        return _CACHED_SSL_CTX
+    except Exception:
+        pass
+    try:
+        _CACHED_SSL_CTX = ssl.create_default_context()
+        return _CACHED_SSL_CTX
     except Exception:
         pass
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+    _CACHED_SSL_CTX = ctx
+    return _CACHED_SSL_CTX
 
 
 def _http_get_json(url: str, timeout: float = 6.0):
@@ -52,17 +65,27 @@ def _http_get_json(url: str, timeout: float = 6.0):
 
 
 def _cache_get(key: str, ttl: float):
-    item = _CACHE.get(key)
-    if not item:
+    with _CACHE_LOCK:
+        item = _CACHE.get(key)
+        if not item:
+            return None
+        if time.time() - item["ts"] <= ttl:
+            return item["data"]
         return None
-    if time.time() - item["ts"] <= ttl:
-        return item["data"]
-    return None
 
 
 def _cache_set(key: str, data):
-    _CACHE[key] = {"ts": time.time(), "data": data}
-    return data
+    with _CACHE_LOCK:
+        if len(_CACHE) > 512:
+            now = time.time()
+            expired = [k for k, v in _CACHE.items() if now - v.get("ts", 0) > 60.0]
+            for k in expired:
+                _CACHE.pop(k, None)
+            if len(_CACHE) > 512:
+                for k in list(_CACHE.keys())[:100]:
+                    _CACHE.pop(k, None)
+        _CACHE[key] = {"ts": time.time(), "data": data}
+        return data
 
 
 KNOWN_DEX_TOKENS = {
@@ -112,7 +135,7 @@ def is_crypto_symbol(symbol: str) -> bool:
 BINANCE_INTERVALS = {
     "1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m", "45m": "15m",
     "1h": "1h", "2h": "2h", "3h": "1h", "4h": "4h", "6h": "6h", "12h": "12h",
-    "1d": "1d", "3d": "3d", "5d": "1d",
+    "1d": "1d", "1D": "1d", "3d": "3d", "3D": "3d", "5d": "1d", "5D": "1d",
     "1w": "1w", "1W": "1w", "2w": "1w", "2W": "1w",
     "1M": "1M", "3M": "1M", "6M": "1M", "1y": "1M", "1Y": "1M"
 }
@@ -120,7 +143,7 @@ BINANCE_INTERVALS = {
 BYBIT_INTERVALS = {
     "1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30", "45m": "15",
     "1h": "60", "2h": "120", "3h": "60", "4h": "240", "6h": "360", "12h": "720",
-    "1d": "D", "3d": "D", "5d": "D",
+    "1d": "D", "1D": "D", "3d": "D", "3D": "D", "5d": "D", "5D": "D",
     "1w": "W", "1W": "W", "2w": "W", "2W": "W",
     "1M": "M", "3M": "M", "6M": "M", "1y": "M", "1Y": "M"
 }
@@ -139,8 +162,11 @@ YAHOO_INTERVAL_MAP = {
     "6h": ("60m", "2y"),
     "12h": ("60m", "2y"),
     "1d": ("1d", "2y"),
+    "1D": ("1d", "2y"),
     "3d": ("1d", "5y"),
+    "3D": ("1d", "5y"),
     "5d": ("1d", "5y"),
+    "5D": ("1d", "5y"),
     "1w": ("1wk", "5y"),
     "1W": ("1wk", "5y"),
     "2w": ("1wk", "10y"),
@@ -190,18 +216,18 @@ def aggregate_candles(candles: list, interval: str) -> list:
         if avg_step >= 2500:  # Already 45m bars
             return candles
         groups = {}
+        order = []
         for c in candles:
-            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
-            date_hour = dt.strftime("%Y-%m-%d_%H")
-            slot = dt.minute // 45
-            key = f"{date_hour}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
+            slot_ts = (int(c["time"]) // 2700) * 2700
+            if slot_ts not in groups:
+                groups[slot_ts] = []
+                order.append(slot_ts)
+            groups[slot_ts].append(c)
         agg = []
-        for chunk in groups.values():
+        for slot_ts in order:
+            chunk = groups[slot_ts]
             agg.append({
-                "time": chunk[0]["time"],
+                "time": slot_ts,
                 "open": chunk[0]["open"],
                 "high": max(x["high"] for x in chunk),
                 "low": min(x["low"] for x in chunk),
@@ -517,7 +543,9 @@ def fetch_bybit_klines(symbol: str, interval: str = "1h", limit: int = 500, end_
     sym = symbol.upper().strip()
     tf = BYBIT_INTERVALS.get(interval, "60")
     lim = max(10, min(int(limit), 1000))
-    if interval in ("5d", "5D"):
+    if interval in ("45m", "3h"):
+        req_lim = min(lim * 3, 1000)
+    elif interval in ("5d", "5D"):
         req_lim = min(lim * 5, 1000)
     elif interval in ("2w", "2W"):
         req_lim = min(lim * 2, 1000)
@@ -546,7 +574,7 @@ def fetch_bybit_klines(symbol: str, interval: str = "1h", limit: int = 500, end_
     return candles[-int(limit):]
 
 
-def fetch_yahoo_klines(symbol: str, interval: str = "1h", limit: int = 500) -> list:
+def fetch_yahoo_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: int = None) -> list:
     sym = symbol.upper().strip()
     yf_int, yf_range = YAHOO_INTERVAL_MAP.get(interval, ("1d", "2y"))
     url = (
@@ -590,6 +618,14 @@ def fetch_yahoo_klines(symbol: str, interval: str = "1h", limit: int = 500) -> l
 
     # Aggregate candles for intervals that require grouping (4h, 3d, 5d, 2w, 3M, 6M, 1Y)
     candles = aggregate_candles(candles, interval)
+
+    if end_time is not None:
+        try:
+            et_v = int(float(end_time))
+            et_sec = et_v // 1000 if et_v > 100000000000 else et_v
+            candles = [c for c in candles if c["time"] <= et_sec]
+        except (ValueError, TypeError):
+            pass
 
     return candles[-int(limit):]
 
@@ -707,12 +743,20 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: in
     sym = SYMBOL_ALIASES.get(raw_sym, raw_sym)
     tf = interval.strip() if interval else "1h"
 
+    end_time_sec = None
+    if end_time is not None:
+        try:
+            et_val = int(float(end_time))
+            end_time_sec = et_val // 1000 if et_val > 100000000000 else et_val
+        except (ValueError, TypeError):
+            end_time_sec = None
+
     # 1. Check custom dataset in SQLite first
     custom = get_custom_dataset(sym, tf, db_path=db_path)
     if custom:
         candles_slice = custom
-        if end_time:
-            candles_slice = [c for c in custom if c["time"] <= int(end_time)]
+        if end_time_sec is not None:
+            candles_slice = [c for c in custom if c["time"] <= end_time_sec]
         return {
             "symbol": sym,
             "interval": tf,
@@ -731,23 +775,23 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: in
         try:
             candles = fetch_geckoterminal_klines(cfg["network"], cfg["pool_address"], tf, limit)
             if candles:
-                if end_time:
-                    candles = [c for c in candles if c["time"] <= int(end_time)]
+                if end_time_sec is not None:
+                    candles = [c for c in candles if c["time"] <= end_time_sec]
                 return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "GECKOTERMINAL", "candles": candles[-int(limit):]})
         except Exception:
             pass
         try:
             candles = fetch_coingecko_klines(cfg["coingecko_id"], tf, limit)
             if candles:
-                if end_time:
-                    candles = [c for c in candles if c["time"] <= int(end_time)]
+                if end_time_sec is not None:
+                    candles = [c for c in candles if c["time"] <= end_time_sec]
                 return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "COINGECKO", "candles": candles[-int(limit):]})
         except Exception:
             pass
 
     if sym == "VVVUSDT":
         try:
-            candles = fetch_bybit_klines(sym, tf, limit, end_time=end_time)
+            candles = fetch_bybit_klines(sym, tf, limit, end_time=end_time_sec)
             if candles:
                 return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BYBIT", "candles": candles})
         except Exception:
@@ -755,16 +799,16 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: in
         try:
             candles = fetch_geckoterminal_klines("base", "0xdebaebe5b2729f7d62072b2ea40472d78d2c1626", tf, limit)
             if candles:
-                if end_time:
-                    candles = [c for c in candles if c["time"] <= int(end_time)]
+                if end_time_sec is not None:
+                    candles = [c for c in candles if c["time"] <= end_time_sec]
                 return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "GECKOTERMINAL", "candles": candles[-int(limit):]})
         except Exception:
             pass
         try:
             candles = fetch_coingecko_klines("venice-token", tf, limit)
             if candles:
-                if end_time:
-                    candles = [c for c in candles if c["time"] <= int(end_time)]
+                if end_time_sec is not None:
+                    candles = [c for c in candles if c["time"] <= end_time_sec]
                 return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "COINGECKO", "candles": candles[-int(limit):]})
         except Exception:
             pass
@@ -772,31 +816,27 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: in
     # 3. Crypto vs Traditional Asset routing
     if is_crypto_symbol(sym):
         try:
-            candles = fetch_binance_klines(sym, tf, limit, end_time=end_time)
+            candles = fetch_binance_klines(sym, tf, limit, end_time=end_time_sec)
             return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BINANCE", "candles": candles})
         except Exception:
             try:
-                candles = fetch_bybit_klines(sym, tf, limit, end_time=end_time)
+                candles = fetch_bybit_klines(sym, tf, limit, end_time=end_time_sec)
                 if candles:
                     return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BYBIT", "candles": candles})
             except Exception:
                 pass
     else:
         try:
-            candles = fetch_yahoo_klines(sym, tf, limit)
+            candles = fetch_yahoo_klines(sym, tf, limit, end_time=end_time_sec)
             if candles:
-                if end_time:
-                    candles = [c for c in candles if c["time"] <= int(end_time)]
                 return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "YAHOO", "candles": candles[-int(limit):]})
         except Exception:
             pass
 
     # Fallback if symbol is crypto on Yahoo or offline
     try:
-        candles = fetch_yahoo_klines(sym, tf, limit)
+        candles = fetch_yahoo_klines(sym, tf, limit, end_time=end_time_sec)
         if candles:
-            if end_time:
-                candles = [c for c in candles if c["time"] <= int(end_time)]
             return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "YAHOO", "candles": candles[-int(limit):]})
     except Exception:
         pass
@@ -995,7 +1035,22 @@ def get_watchlist_tickers(db_path: str = None) -> list:
                             "volume24h": float(t.get("quoteVolume") or 0.0)
                         }
         except Exception:
-            pass
+            try:
+                all_tickers = _http_get_json("https://api.binance.com/api/v3/ticker/24hr", timeout=5.0)
+                if isinstance(all_tickers, list):
+                    sym_set = set(binance_crypto_syms)
+                    for t in all_tickers:
+                        s = t.get("symbol")
+                        if s in sym_set:
+                            binance_map[s] = {
+                                "price": float(t.get("lastPrice") or 0.0),
+                                "changePct": float(t.get("priceChangePercent") or 0.0),
+                                "high24h": float(t.get("highPrice") or 0.0),
+                                "low24h": float(t.get("lowPrice") or 0.0),
+                                "volume24h": float(t.get("quoteVolume") or 0.0)
+                            }
+            except Exception:
+                pass
 
     # For special / DEX cryptos (VVVUSDT, DIEMUSDT, etc.)
     dex_crypto_map = {}
@@ -1009,6 +1064,13 @@ def get_watchlist_tickers(db_path: str = None) -> list:
             q = _fetch_dex_single_quote("0xf4d97f2da56e8c3098f3a8d538db630a2606a024", sym)
             if q and q.get("price") is not None:
                 dex_crypto_map[sym] = q
+
+    # Check Bybit fallback for any missing cryptos
+    missing_cryptos = [s for s in binance_crypto_syms if s not in binance_map and s not in dex_crypto_map]
+    for ms in missing_cryptos:
+        bq = _fetch_bybit_single_quote(ms)
+        if bq and bq.get("price") is not None:
+            dex_crypto_map[ms] = bq
 
     # For non-crypto or symbols not found on Binance/DEX, fetch Yahoo Finance quote
     yahoo_map = {}
@@ -1071,8 +1133,6 @@ def get_watchlist_tickers(db_path: str = None) -> list:
                     "low24h": None,
                     "volume24h": None
                 })
-
-    return _cache_set("watchlist_tickers", results)
 
     return _cache_set("watchlist_tickers", results)
 
@@ -1233,51 +1293,94 @@ def get_futures_metrics(symbol: str = "BTCUSDT", metric: str = "all", interval: 
     now_ts = int(time.time())
     result = {"symbol": symbol, "source": "BINANCE_FUTURES", "interval": interval}
 
-    # 1. Funding Rate
-    if metric in ("all", "funding"):
-        funding_data = []
+    def _fetch_fr():
         try:
             url = f"https://fapi.binance.com/fapi/v1/fundingRate?symbol={symbol}&limit={limit}"
             raw = _http_get_json(url, timeout=4.0)
             if isinstance(raw, list) and len(raw) > 0:
+                out = []
                 for item in raw:
                     t = int(item.get("fundingTime", 0)) // 1000
                     r = float(item.get("fundingRate", 0.0))
-                    funding_data.append({"time": t, "rate": r, "markPrice": float(item.get("markPrice", 0.0))})
+                    out.append({"time": t, "rate": r, "markPrice": float(item.get("markPrice", 0.0))})
+                return out
         except Exception:
-            funding_data = []
+            pass
+        return []
 
+    def _fetch_oi():
+        try:
+            url = f"https://fapi.binance.com/futures/data/openInterestHist?symbol={symbol}&period={period}&limit={limit}"
+            raw = _http_get_json(url, timeout=4.0)
+            if isinstance(raw, list) and len(raw) > 0:
+                out = []
+                for item in raw:
+                    t = int(item.get("timestamp", 0)) // 1000
+                    oi_contracts = float(item.get("sumOpenInterest", 0.0))
+                    oi_val = float(item.get("sumOpenInterestValue", 0.0))
+                    out.append({"time": t, "oi": oi_contracts, "oiValue": oi_val})
+                return out
+        except Exception:
+            pass
+        return []
+
+    def _fetch_ls():
+        try:
+            url = f"https://fapi.binance.com/futures/data/topLongShortAccountRatio?symbol={symbol}&period={period}&limit={limit}"
+            raw = _http_get_json(url, timeout=4.0)
+            if isinstance(raw, list) and len(raw) > 0:
+                out = []
+                for item in raw:
+                    t = int(item.get("timestamp", 0)) // 1000
+                    long_pct = float(item.get("longAccount", 0.5))
+                    short_pct = float(item.get("shortAccount", 0.5))
+                    ratio = float(item.get("longShortRatio", 1.0))
+                    out.append({"time": t, "longPct": long_pct, "shortPct": short_pct, "ratio": ratio})
+                return out
+        except Exception:
+            pass
+        return []
+
+    tasks = {}
+    if metric in ("all", "funding"):
+        tasks["funding"] = _fetch_fr
+    if metric in ("all", "oi", "open_interest"):
+        tasks["oi"] = _fetch_oi
+    if metric in ("all", "ls_ratio", "long_short"):
+        tasks["ls"] = _fetch_ls
+
+    fetched = {}
+    if len(tasks) > 1:
+        with ThreadPoolExecutor(max_workers=len(tasks)) as executor:
+            future_to_key = {executor.submit(fn): k for k, fn in tasks.items()}
+            for fut in future_to_key:
+                k = future_to_key[fut]
+                try:
+                    fetched[k] = fut.result()
+                except Exception:
+                    fetched[k] = []
+    elif len(tasks) == 1:
+        k = list(tasks.keys())[0]
+        fetched[k] = tasks[k]()
+
+    # 1. Funding Rate
+    if "funding" in tasks:
+        funding_data = fetched.get("funding") or []
         if not funding_data:
-            # Synthetic realistic funding rate (8h cycle)
             result["source"] = "SYNTHETIC_ESTIMATE"
-            import math
             funding_step = 8 * 3600
             start_ts = now_ts - (limit * funding_step)
             for i in range(limit):
                 t = start_ts + i * funding_step
                 rate = 0.0001 + 0.00015 * math.sin(i / 6.0)
                 funding_data.append({"time": t, "rate": round(rate, 6), "markPrice": 0.0})
-
         result["funding"] = funding_data
 
     # 2. Open Interest
-    if metric in ("all", "oi", "open_interest"):
-        oi_data = []
-        try:
-            url = f"https://fapi.binance.com/futures/data/openInterestHist?symbol={symbol}&period={period}&limit={limit}"
-            raw = _http_get_json(url, timeout=4.0)
-            if isinstance(raw, list) and len(raw) > 0:
-                for item in raw:
-                    t = int(item.get("timestamp", 0)) // 1000
-                    oi_contracts = float(item.get("sumOpenInterest", 0.0))
-                    oi_val = float(item.get("sumOpenInterestValue", 0.0))
-                    oi_data.append({"time": t, "oi": oi_contracts, "oiValue": oi_val})
-        except Exception:
-            oi_data = []
-
+    if "oi" in tasks:
+        oi_data = fetched.get("oi") or []
         if not oi_data:
             result["source"] = "SYNTHETIC_ESTIMATE"
-            import math
             start_ts = now_ts - (limit * step_sec)
             base_oi = 20000.0 if "BTC" in symbol else (150000.0 if "ETH" in symbol else 500000.0)
             for i in range(limit):
@@ -1285,28 +1388,13 @@ def get_futures_metrics(symbol: str = "BTCUSDT", metric: str = "all", interval: 
                 oi_val = base_oi * (1.0 + 0.15 * math.sin(i / 8.0) + 0.05 * math.cos(i / 3.0))
                 usd_val = oi_val * 65000.0 if "BTC" in symbol else (oi_val * 3500.0 if "ETH" in symbol else oi_val * 100.0)
                 oi_data.append({"time": t, "oi": round(oi_val, 2), "oiValue": round(usd_val, 2)})
-
         result["openInterest"] = oi_data
 
     # 3. Top Trader Long/Short Ratio
-    if metric in ("all", "ls_ratio", "long_short"):
-        ls_data = []
-        try:
-            url = f"https://fapi.binance.com/futures/data/topLongShortAccountRatio?symbol={symbol}&period={period}&limit={limit}"
-            raw = _http_get_json(url, timeout=4.0)
-            if isinstance(raw, list) and len(raw) > 0:
-                for item in raw:
-                    t = int(item.get("timestamp", 0)) // 1000
-                    long_pct = float(item.get("longAccount", 0.5))
-                    short_pct = float(item.get("shortAccount", 0.5))
-                    ratio = float(item.get("longShortRatio", 1.0))
-                    ls_data.append({"time": t, "longPct": long_pct, "shortPct": short_pct, "ratio": ratio})
-        except Exception:
-            ls_data = []
-
+    if "ls" in tasks:
+        ls_data = fetched.get("ls") or []
         if not ls_data:
             result["source"] = "SYNTHETIC_ESTIMATE"
-            import math
             start_ts = now_ts - (limit * step_sec)
             for i in range(limit):
                 t = start_ts + i * step_sec
@@ -1314,8 +1402,8 @@ def get_futures_metrics(symbol: str = "BTCUSDT", metric: str = "all", interval: 
                 long_pct = ratio / (ratio + 1.0)
                 short_pct = 1.0 - long_pct
                 ls_data.append({"time": t, "longPct": round(long_pct, 4), "shortPct": round(short_pct, 4), "ratio": round(ratio, 4)})
-
         result["longShortRatio"] = ls_data
 
     _cache_set(cache_key, result)
+    return result
     return result

@@ -502,8 +502,9 @@
       if (activePane.orderbook && (activePane.orderbook.bids || activePane.orderbook.asks)) {
         const bids = activePane.orderbook.bids || [];
         const asks = activePane.orderbook.asks || [];
-        const topBids = bids.slice(0, 4).map(b => `$${b.price} (${b.qty})`).join(', ');
-        const topAsks = asks.slice(0, 4).map(a => `$${a.price} (${a.qty})`).join(', ');
+        const fmtEntry = (e) => Array.isArray(e) ? `$${e[0]} (${e[1]})` : `$${e.price} (${e.qty})`;
+        const topBids = bids.slice(0, 4).map(fmtEntry).join(', ');
+        const topAsks = asks.slice(0, 4).map(fmtEntry).join(', ');
         obSummary = `Bids: ${topBids} | Asks: ${topAsks}`;
       }
 
@@ -522,7 +523,12 @@
       // Paper Trading Stats
       const openTrades = (this.app?.state?.openTrades || []).filter(t => t.symbol === symbol);
       const openTradesStr = openTrades.length > 0
-        ? openTrades.map(t => `${t.side} Entry=$${t.entryPrice} SL=${t.slPrice || '--'} TP=${t.tpPrice || '--'}`).join(', ')
+        ? openTrades.map(t => {
+            const ep = t.entry_price ?? t.entryPrice ?? '--';
+            const sl = t.sl_price ?? t.slPrice ?? '--';
+            const tp = t.tp_price ?? t.tpPrice ?? '--';
+            return `${t.side} Entry=$${ep} SL=${sl} TP=${tp}`;
+          }).join(', ')
         : 'ღია პოზიცია არ არის';
 
       // Build formatted text block
@@ -734,6 +740,7 @@ ${recentCandles}
         }
 
         let fullContent = '';
+        let renderRafPending = false;
         const reader = resp.body.getReader();
         const decoder = new TextDecoder('utf-8');
         let buffer = '';
@@ -756,9 +763,15 @@ ${recentCandles}
               const token = data.choices?.[0]?.delta?.content || '';
               if (token) {
                 fullContent += token;
-                if (streamTextEl) {
-                  streamTextEl.innerHTML = this.renderMarkdown(fullContent);
-                  streamTextEl.scrollTop = streamTextEl.scrollHeight;
+                if (streamTextEl && !renderRafPending) {
+                  renderRafPending = true;
+                  requestAnimationFrame(() => {
+                    renderRafPending = false;
+                    if (streamTextEl) {
+                      streamTextEl.innerHTML = this.renderMarkdown(fullContent);
+                      streamTextEl.scrollTop = streamTextEl.scrollHeight;
+                    }
+                  });
                 }
               }
             } catch (e) {
@@ -768,6 +781,10 @@ ${recentCandles}
         }
 
         // Finished streaming
+        if (streamTextEl) {
+          streamTextEl.innerHTML = this.renderMarkdown(fullContent);
+          streamTextEl.scrollTop = streamTextEl.scrollHeight;
+        }
         const streamStatus = document.querySelector('.ai-stream-status');
         if (streamStatus) streamStatus.textContent = 'ანალიზი დასრულებულია ✅';
 
@@ -964,10 +981,8 @@ ${recentCandles}
       const symbol = (activePane.options.symbol || 'BTCUSDT').toUpperCase();
 
       const toRemove = [];
-      activePane.drawings = activePane.drawings.filter(d => {
-        const isAi = (d.id && String(d.id).startsWith('ai_lvl_')) ||
-                     (d.label && d.label.toLowerCase().includes('ai level')) ||
-                     (d.label && (d.label.toLowerCase().includes('support') || d.label.toLowerCase().includes('resistance') || d.label.toLowerCase().includes('target') || d.label.toLowerCase().includes('tp1') || d.label.toLowerCase().includes('tp2') || d.label.toLowerCase().includes('entry') || d.label.toLowerCase().includes('stop')));
+      activePane.drawings = (activePane.drawings || []).filter(d => {
+        const isAi = (d.id && String(d.id).startsWith('ai_lvl_')) || d.isAiLevel === true;
         if (isAi) {
           toRemove.push(d);
           return false;
@@ -975,10 +990,13 @@ ${recentCandles}
         return true;
       });
 
-      if (toRemove.length > 0 && this.app?.apiFetch) {
-        toRemove.forEach(d => {
-          this.app.apiFetch(`/api/drawings?id=${encodeURIComponent(d.id)}`, { method: 'DELETE' }).catch(() => {});
-        });
+      if (toRemove.length > 0) {
+        const fetcher = (this.app && this.app.apiFetch) || (typeof window.apiFetch === 'function' ? window.apiFetch : null);
+        if (fetcher) {
+          toRemove.forEach(d => {
+            fetcher(`/api/drawings?id=${encodeURIComponent(d.id)}`, { method: 'DELETE' }).catch(() => {});
+          });
+        }
       }
 
       activePane.render();
@@ -1322,7 +1340,7 @@ ${recentCandles}
       if (responseContainer) {
         responseContainer.innerHTML = `
           <div class="ai-stream-header" style="background: rgba(14, 165, 233, 0.12); border-left: 3px solid #0ea5e9;">
-            <span class="ai-stream-model">📜 აღდგენილი ანალიზი: <strong>${item.symbol || ''} (${item.interval || ''})</strong> | ${this.escapeHtml(item.model || '')}</span>
+            <span class="ai-stream-model">📜 აღდგენილი ანალიზი: <strong>${this.escapeHtml(item.symbol || '')} (${this.escapeHtml(item.interval || '')})</strong> | ${this.escapeHtml(item.model || '')}</span>
             <span class="ai-stream-status">⏱ ${this.formatRelativeTime(new Date(item.time))} (${new Date(item.time).toLocaleTimeString()})</span>
           </div>
           <div class="ai-stream-body markdown-body" id="ai-stream-text"></div>
@@ -1548,13 +1566,21 @@ ${recentCandles}
         return `<div class="ai-actions-detected-pill">⚡ ჩარტის მოქმედებები მზადაა (იხილეთ ქვემოთ ღილაკები)</div>`;
       });
 
-      // Code blocks ```language ... ```
+      // Protect code blocks ```language ... ```
+      const codeBlocks = [];
       escaped = escaped.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (m, lang, code) => {
-        return `<pre class="code-block"><code class="lang-${lang}">${code}</code></pre>`;
+        const id = `__CODE_BLOCK_${codeBlocks.length}__`;
+        codeBlocks.push(`<pre class="code-block"><code class="lang-${lang}">${code}</code></pre>`);
+        return id;
       });
 
-      // Inline code
-      escaped = escaped.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+      // Protect inline code
+      const inlineCodes = [];
+      escaped = escaped.replace(/`([^`]+)`/g, (m, code) => {
+        const id = `__INLINE_CODE_${inlineCodes.length}__`;
+        inlineCodes.push(`<code class="inline-code">${code}</code>`);
+        return id;
+      });
 
       // Headings
       escaped = escaped.replace(/^### (.*$)/gim, '<h3>$1</h3>');
@@ -1568,10 +1594,18 @@ ${recentCandles}
       // Lists
       escaped = escaped.replace(/^\s*• (.*$)/gim, '<li>$1</li>');
       escaped = escaped.replace(/^\s*- (.*$)/gim, '<li>$1</li>');
-      escaped = escaped.replace(/(<li>.*<\/li>)/gims, '<ul>$1</ul>');
+      escaped = escaped.replace(/((?:<li>.*?<\/li>\s*)+)/gi, '<ul>$1</ul>');
 
       // Line breaks
       escaped = escaped.replace(/\n\n/g, '<br><br>');
+
+      // Restore inline codes and code blocks
+      inlineCodes.forEach((code, i) => {
+        escaped = escaped.replace(`__INLINE_CODE_${i}__`, code);
+      });
+      codeBlocks.forEach((block, i) => {
+        escaped = escaped.replace(`__CODE_BLOCK_${i}__`, block);
+      });
 
       return escaped;
     },

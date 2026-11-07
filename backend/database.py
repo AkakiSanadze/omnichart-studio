@@ -8,7 +8,10 @@ import json
 import math
 import os
 import sqlite3
+import uuid
 from datetime import datetime, timezone
+
+_UNSET = object()
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -637,6 +640,11 @@ def init_db(db_path: str = None) -> None:
             except sqlite3.OperationalError:
                 pass
 
+        # Performance indexes
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_paper_trades_status_symbol ON paper_trades(status, symbol);")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_alerts_symbol_active ON alerts(symbol, active);")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_drawings_symbol ON drawings(symbol);")
+
         # Seed default workspace if empty
         ws_count = conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
         if ws_count == 0:
@@ -692,12 +700,12 @@ def init_db(db_path: str = None) -> None:
                 (sc["name"], sc["overlay"], sc["code"], json.dumps(sc["params"]), sc["enabled"], now)
             )
 
-        # Check and migrate default workspace if using legacy 1h/ema defaults
+        # Ensure default workspace has non-empty panes_json without overwriting user changes
         default_ws = conn.execute("SELECT id, panes_json FROM workspaces WHERE name = 'Default Pro Workspace'").fetchone()
         if default_ws:
             try:
                 pj = json.loads(default_ws["panes_json"] or "[]")
-                if pj and (pj[0].get("interval") == "1h" or not any(ind.get("type") == "GAUSSIAN" for ind in pj[0].get("indicators", []))):
+                if not pj:
                     conn.execute("UPDATE workspaces SET panes_json = ?, updated_at = ? WHERE id = ?", (json.dumps(DEFAULT_PANES), now, default_ws["id"]))
             except Exception:
                 pass
@@ -814,8 +822,11 @@ def delete_workspace(ws_id: int, db_path: str = None) -> bool:
 def activate_workspace(ws_id: int, db_path: str = None) -> bool:
     conn = get_db_connection(db_path)
     try:
+        exists = conn.execute("SELECT id FROM workspaces WHERE id = ?", (int(ws_id),)).fetchone()
+        if not exists:
+            return False
         conn.execute("UPDATE workspaces SET is_active = 0")
-        cur = conn.execute("UPDATE workspaces SET is_active = 1 WHERE id = ?", (ws_id,))
+        cur = conn.execute("UPDATE workspaces SET is_active = 1 WHERE id = ?", (int(ws_id),))
         conn.commit()
         return cur.rowcount > 0
     finally:
@@ -858,7 +869,7 @@ def save_drawing(drawing: dict, db_path: str = None) -> dict:
     conn = get_db_connection(db_path)
     try:
         now = utc_now_iso()
-        d_id = str(drawing.get("id") or f"drw_{int(datetime.now().timestamp() * 1000)}")
+        d_id = str(drawing.get("id") or f"drw_{int(datetime.now().timestamp() * 1000)}_{uuid.uuid4().hex[:6]}")
         symbol = (drawing.get("symbol") or "BTCUSDT").upper()
         interval = drawing.get("interval") or "ALL"
         pane_index = int(drawing.get("paneIndex") or 0)
@@ -892,14 +903,14 @@ def save_drawing(drawing: dict, db_path: str = None) -> dict:
 
 
 def delete_drawing(drawing_id: str = None, symbol: str = None, db_path: str = None) -> int:
+    if not drawing_id and not symbol:
+        return 0
     conn = get_db_connection(db_path)
     try:
         if drawing_id:
             cur = conn.execute("DELETE FROM drawings WHERE id = ?", (drawing_id,))
-        elif symbol:
-            cur = conn.execute("DELETE FROM drawings WHERE symbol = ?", (symbol.upper(),))
         else:
-            cur = conn.execute("DELETE FROM drawings")
+            cur = conn.execute("DELETE FROM drawings WHERE symbol = ?", (symbol.upper(),))
         conn.commit()
         return cur.rowcount
     finally:
@@ -1164,15 +1175,17 @@ def delete_paper_trade(trade_id: int, db_path: str = None) -> bool:
         conn.close()
 
 
-def update_paper_trade_levels(trade_id: int, entry_price: float = None, sl_price: float = None,
-                              tp_price: float = None, db_path: str = None) -> bool:
+def update_paper_trade_levels(trade_id: int, entry_price: float = _UNSET, sl_price: float = _UNSET,
+                              tp_price: float = _UNSET, db_path: str = None) -> bool:
     conn = get_db_connection(db_path)
     try:
         row = conn.execute("SELECT * FROM paper_trades WHERE id = ?", (int(trade_id),)).fetchone()
         if not row:
             return False
+        if row["status"] == "CLOSED":
+            return False
 
-        if entry_price is not None:
+        if entry_price is not _UNSET and entry_price is not None:
             new_entry = float(entry_price)
             if not math.isfinite(new_entry) or new_entry <= 0:
                 raise ValueError("entryPrice must be a finite positive number > 0")
@@ -1181,14 +1194,14 @@ def update_paper_trade_levels(trade_id: int, entry_price: float = None, sl_price
 
         new_qty = row["size_usd"] / new_entry if new_entry > 0 else row["qty"]
 
-        if sl_price is not None:
+        if sl_price is not _UNSET:
             new_sl = float(sl_price) if sl_price not in (None, "", 0, "0") else None
             if new_sl is not None and (not math.isfinite(new_sl) or new_sl <= 0):
                 raise ValueError("slPrice must be a finite positive number")
         else:
             new_sl = row["sl_price"]
 
-        if tp_price is not None:
+        if tp_price is not _UNSET:
             new_tp = float(tp_price) if tp_price not in (None, "", 0, "0") else None
             if new_tp is not None and (not math.isfinite(new_tp) or new_tp <= 0):
                 raise ValueError("tpPrice must be a finite positive number")
@@ -1196,6 +1209,16 @@ def update_paper_trade_levels(trade_id: int, entry_price: float = None, sl_price
             new_tp = row["tp_price"]
 
         side = row["side"]
+        if new_sl is not None:
+            if side == "LONG" and new_sl > new_entry:
+                raise ValueError(f"slPrice ({new_sl}) cannot be greater than entryPrice ({new_entry}) for LONG")
+            if side == "SHORT" and new_sl < new_entry:
+                raise ValueError(f"slPrice ({new_sl}) cannot be less than entryPrice ({new_entry}) for SHORT")
+        if new_tp is not None:
+            if side == "LONG" and new_tp < new_entry:
+                raise ValueError(f"tpPrice ({new_tp}) cannot be less than entryPrice ({new_entry}) for LONG")
+            if side == "SHORT" and new_tp > new_entry:
+                raise ValueError(f"tpPrice ({new_tp}) cannot be greater than entryPrice ({new_entry}) for SHORT")
 
         conn.execute(
             """
@@ -1307,7 +1330,7 @@ def add_alert(payload: dict, db_path: str = None) -> dict:
         now = utc_now_iso()
         symbol = (payload.get("symbol") or "BTCUSDT").upper()
         condition = (payload.get("condition") or "CROSS_ABOVE").upper()
-        target_price = float(payload.get("targetPrice") or 0.0)
+        target_price = float(payload.get("targetPrice") if payload.get("targetPrice") is not None else (payload.get("target_price") or 0.0))
         message = payload.get("message") or f"{symbol} {condition} {target_price}"
         alert_type = (payload.get("alertType") or payload.get("alert_type") or "PRICE").upper()
         repeat_mode = (payload.get("repeatMode") or payload.get("repeat_mode") or "ONCE").upper()
@@ -1541,9 +1564,50 @@ def import_full_backup(payload: dict, db_path: str = None) -> dict:
                 "symbol": al.get("symbol"),
                 "condition": al.get("condition", "CROSS_ABOVE"),
                 "targetPrice": al.get("target_price") if "target_price" in al else al.get("targetPrice", 0),
-                "message": al.get("message", "")
+                "message": al.get("message", ""),
+                "alertType": al.get("alert_type") or al.get("alertType", "PRICE"),
+                "config": al.get("config") or (json.loads(al.get("config_json")) if isinstance(al.get("config_json"), str) else {}),
+                "repeatMode": al.get("repeat_mode") or al.get("repeatMode", "ONCE"),
+                "cooldownSec": al.get("cooldown_sec") or al.get("cooldownSec", 60)
             }, db_path=db_path)
             counts["alerts"] += 1
+
+    for tr in payload.get("trades") or []:
+        if isinstance(tr, dict) and tr.get("symbol") and tr.get("side"):
+            conn = get_db_connection(db_path)
+            try:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO paper_trades (
+                        id, symbol, side, order_type, entry_price, qty, size_usd,
+                        sl_price, tp_price, status, exit_price, realized_pnl,
+                        exit_reason, notes, setup_tag, opened_at, closed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        tr.get("id"),
+                        str(tr.get("symbol")).upper(),
+                        str(tr.get("side")).upper(),
+                        tr.get("order_type", tr.get("orderType", "MARKET")),
+                        float(tr.get("entry_price", tr.get("entryPrice", 0.0))),
+                        float(tr.get("qty", 1.0)),
+                        float(tr.get("size_usd", tr.get("sizeUsd", 1000.0))),
+                        tr.get("sl_price", tr.get("slPrice")),
+                        tr.get("tp_price", tr.get("tpPrice")),
+                        tr.get("status", "OPEN"),
+                        tr.get("exit_price", tr.get("exitPrice")),
+                        float(tr.get("realized_pnl", tr.get("realizedPnl", 0.0))),
+                        tr.get("exit_reason", tr.get("exitReason")),
+                        str(tr.get("notes", "")),
+                        str(tr.get("setup_tag", tr.get("setupTag", ""))),
+                        tr.get("opened_at", tr.get("openedAt")) or utc_now_iso(),
+                        tr.get("closed_at", tr.get("closedAt"))
+                    )
+                )
+                conn.commit()
+                counts["trades"] += 1
+            finally:
+                conn.close()
 
     for ds in payload.get("customDatasets") or []:
         if isinstance(ds, dict) and ds.get("symbol") and isinstance(ds.get("candles"), list):

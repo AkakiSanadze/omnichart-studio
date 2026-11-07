@@ -20,6 +20,11 @@ body[data-theme="dark"] {
   --color-accent: #3b82f6;
   --color-accent-soft: rgba(59, 130, 246, 0.15);
 
+  --color-bull: var(--color-bullish);
+  --color-bear: var(--color-bearish);
+  --color-primary: var(--color-accent);
+  --bg-hover: var(--bg-card-hover);
+
   --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', monospace;
   --radius-sm: 6px;

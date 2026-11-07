@@ -2,7 +2,7 @@
  * OmniChart Studio - Service Worker for PWA (Offline & Fast App Shell Loading)
  */
 
-const CACHE_NAME = 'omnichart-pwa-v34';
+const CACHE_NAME = 'omnichart-pwa-v35';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -47,8 +47,8 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
 
-  // Ignore non-GET requests or websocket / cross-origin chrome-extensions
-  if (req.method !== 'GET' || !url.protocol.startsWith('http')) {
+  // Ignore non-GET requests or websocket / cross-origin requests
+  if (req.method !== 'GET' || !url.protocol.startsWith('http') || url.origin !== self.location.origin) {
     return;
   }
 
@@ -66,7 +66,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Static Assets (Network First, fallback to Cache)
+  // 2. Static Assets (Network First, fallback to Cache with ignoreSearch)
   if (
     url.origin === self.location.origin &&
     (url.pathname.endsWith('.css') ||
@@ -83,13 +83,18 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
         }
         return networkRes;
-      }).catch(() => caches.match(req))
+      }).catch(() => caches.match(req, { ignoreSearch: true }))
     );
     return;
   }
 
-  // 2. Market Data & API Endpoints (Network First, fallback to cached response if offline)
+  // 3. Market Data & API Endpoints (Network First, fallback to cached response if offline)
   if (url.pathname.startsWith('/api/')) {
+    // Never cache agent poll commands or live orderbook
+    if (url.pathname.startsWith('/api/agent/') || url.pathname === '/api/orderbook') {
+      event.respondWith(fetch(req));
+      return;
+    }
     event.respondWith(
       fetch(req).then((networkRes) => {
         if (networkRes && networkRes.ok) {

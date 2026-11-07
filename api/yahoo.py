@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import threading
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler
@@ -27,6 +28,7 @@ HEADERS = {
     "Accept-Language": "en-US,en;q=0.9"
 }
 
+_CACHE_LOCK = threading.Lock()
 _CACHE = {}
 _CACHE_TTL = 10.0  # seconds
 
@@ -117,18 +119,18 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
         if avg_step >= 2500:  # Already 45m bars
             return candles
         groups = {}
+        order = []
         for c in candles:
-            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
-            date_hour = dt.strftime("%Y-%m-%d_%H")
-            slot = dt.minute // 45
-            key = f"{date_hour}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
+            slot_ts = (int(c[0]) // 2700) * 2700
+            if slot_ts not in groups:
+                groups[slot_ts] = []
+                order.append(slot_ts)
+            groups[slot_ts].append(c)
         agg = []
-        for chunk in groups.values():
+        for slot_ts in order:
+            chunk = groups[slot_ts]
             agg.append([
-                chunk[0][0],
+                slot_ts,
                 chunk[0][1],
                 max(x[2] for x in chunk),
                 min(x[3] for x in chunk),
@@ -394,9 +396,10 @@ def _fetch_yahoo_chart(symbol: str, interval: str = "1d", range_param: str = Non
     yf_range = range_param.strip() if range_param else default_range
 
     cache_key = f"{sym}:{yf_int}:{yf_range}"
-    cached = _CACHE.get(cache_key)
-    if cached and (time.time() - cached["ts"]) < _CACHE_TTL:
-        return cached["data"]
+    with _CACHE_LOCK:
+        cached = _CACHE.get(cache_key)
+        if cached and (time.time() - cached["ts"]) < _CACHE_TTL:
+            return cached["data"]
 
     urls = [
         f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?interval={yf_int}&range={yf_range}&includePrePost=false",
@@ -409,7 +412,11 @@ def _fetch_yahoo_chart(symbol: str, interval: str = "1d", range_param: str = Non
             req = urllib.request.Request(u, headers=HEADERS)
             with urllib.request.urlopen(req, timeout=6.0, context=_get_ssl_context()) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                _CACHE[cache_key] = {"ts": time.time(), "data": data}
+                with _CACHE_LOCK:
+                    if len(_CACHE) > 512:
+                        for k in list(_CACHE.keys())[:100]:
+                            _CACHE.pop(k, None)
+                    _CACHE[cache_key] = {"ts": time.time(), "data": data}
                 return data
         except Exception as e:
             last_err = e
@@ -447,10 +454,10 @@ def get_klines_data(symbol: str, interval: str = "1d", range_param: str = None) 
             continue
         candles.append([
             int(ts),
-            round(float(o), 4),
-            round(float(h), 4),
-            round(float(l), 4),
-            round(float(c), 4),
+            round(float(o), 6),
+            round(float(h), 6),
+            round(float(l), 6),
+            round(float(c), 6),
             round(float(v), 2)
         ])
 
@@ -459,7 +466,7 @@ def get_klines_data(symbol: str, interval: str = "1d", range_param: str = None) 
         candles.pop()
 
     # Aggregate candles for intervals that require grouping (4h, 3d, 5d, 2w, 3M, 6M, 1Y)
-    candles = aggregate_yahoo_candles(candles, interval)
+    candles = aggregate_yahoo_candles(candles, _normalize_interval(interval))
 
     return {
         "candles": candles,
@@ -473,21 +480,23 @@ def get_single_quote(symbol: str) -> dict:
         data = _fetch_yahoo_chart(sym, interval="1d", range_param="1d")
         res_list = data.get("chart", {}).get("result") or []
         if not res_list:
-            return {"symbol": sym, "price": 0.0, "changePercent": 0.0}
+            return {"symbol": sym, "price": None, "changePercent": None}
         meta = res_list[0].get("meta") or {}
         price = meta.get("regularMarketPrice")
         prev = meta.get("chartPreviousClose") or meta.get("previousClose")
         if price is None:
             quote_obj = ((res_list[0].get("indicators") or {}).get("quote") or [{}])[0]
             closes = quote_obj.get("close") or []
-            price = closes[-1] if closes else 0.0
-        p = round(float(price or 0.0), 4)
+            price = closes[-1] if closes else None
+        if price is None:
+            return {"symbol": sym, "price": None, "changePercent": None}
+        p = round(float(price), 4)
         chg = 0.0
         if prev and float(prev) > 0:
             chg = round(((p - float(prev)) / float(prev) * 100.0), 2)
         return {"symbol": sym, "price": p, "changePercent": chg}
     except Exception:
-        return {"symbol": sym, "price": 0.0, "changePercent": 0.0}
+        return {"symbol": sym, "price": None, "changePercent": None}
 
 
 def get_quotes_batch(symbols: list) -> list:

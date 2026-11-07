@@ -35,12 +35,33 @@ from backend.database import (
     get_alerts, add_alert, mark_alert_triggered, delete_alert,
     get_watchlist, add_watchlist_symbol, remove_watchlist_symbol,
     save_custom_dataset, get_custom_dataset,
-    export_full_backup, import_full_backup
+    export_full_backup, import_full_backup, _UNSET
 )
 from backend.market_data import (
     get_klines, get_orderbook_walls, get_watchlist_tickers, parse_imported_candles,
     get_futures_metrics
 )
+import importlib
+from api.calendar import _fetch_calendar
+from api.sync import _handle_sync_request
+from api.yahoo import (
+    get_quotes_batch as yf_get_quotes,
+    get_klines_data as yf_get_klines,
+    SYMBOL_REGEX as YF_SYMBOL_REGEX,
+    ALLOWED_RANGES as YF_ALLOWED_RANGES
+)
+
+try:
+    _push_vapid_mod = importlib.import_module("api.push-vapid")
+    _get_vapid_data = getattr(_push_vapid_mod, "_get_vapid_data", None)
+except Exception:
+    _get_vapid_data = None
+
+try:
+    _push_send_mod = importlib.import_module("api.push-send")
+    _handle_push_send = getattr(_push_send_mod, "_handle_push_send", None)
+except Exception:
+    _handle_push_send = None
 
 logger = logging.getLogger("OmniChartServer")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -71,9 +92,11 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         host = self.headers.get("Host", "").strip().lower()
         if not host:
             return False
+        srv_port = getattr(getattr(self, "server", None), "server_port", PORT)
         allowed = {
-            f"127.0.0.1:{PORT}", f"localhost:{PORT}", "127.0.0.1", "localhost",
-            f"[::1]:{PORT}", "[::1]"
+            f"127.0.0.1:{srv_port}", f"localhost:{srv_port}", "127.0.0.1", "localhost",
+            f"[::1]:{srv_port}", "[::1]",
+            f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"
         }
         return host in allowed
 
@@ -92,9 +115,11 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         try:
             parsed = urlparse(origin)
             netloc = parsed.netloc.lower()
+            srv_port = getattr(getattr(self, "server", None), "server_port", PORT)
             allowed = {
-                f"127.0.0.1:{PORT}", f"localhost:{PORT}", "127.0.0.1", "localhost",
-                f"[::1]:{PORT}", "[::1]"
+                f"127.0.0.1:{srv_port}", f"localhost:{srv_port}", "127.0.0.1", "localhost",
+                f"[::1]:{srv_port}", "[::1]",
+                f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"
             }
             return netloc in allowed
         except Exception:
@@ -268,6 +293,50 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     "liveBrowser": live if live else None
                 })
 
+            elif path == "/api/calendar":
+                body, status = _fetch_calendar()
+                if isinstance(body, bytes):
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    origin = self.headers.get("Origin")
+                    if origin and self._is_safe_origin():
+                        self.send_header("Access-Control-Allow-Origin", origin)
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                return self._send_json(body, status=HTTPStatus(status))
+
+            elif path == "/api/push-vapid":
+                if _get_vapid_data:
+                    data, status = _get_vapid_data()
+                    return self._send_json(data, status=HTTPStatus(status))
+                key = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
+                if not key:
+                    return self._send_json({"error": "VAPID not configured"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return self._send_json({"publicKey": key})
+
+            elif path == "/api/yahoo":
+                if "quote" in qs:
+                    raw_quote = qs.get("quote", [""])[0]
+                    symbols = [s.strip().upper() for s in raw_quote.split(",") if s.strip()]
+                    if not symbols or len(symbols) > 50 or not all(YF_SYMBOL_REGEX.match(s) for s in symbols):
+                        return self._send_json({"error": "Invalid symbols in quote parameter"}, status=HTTPStatus.BAD_REQUEST)
+                    results = yf_get_quotes(symbols)
+                    return self._send_json(results)
+                symbol = qs.get("symbol", [None])[0]
+                if symbol:
+                    symbol = symbol.strip().upper()
+                    if not YF_SYMBOL_REGEX.match(symbol):
+                        return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
+                    interval = qs.get("interval", ["1d"])[0]
+                    range_param = qs.get("range", [None])[0]
+                    if range_param and range_param.strip().lower() not in YF_ALLOWED_RANGES:
+                        return self._send_json({"error": "Invalid range parameter"}, status=HTTPStatus.BAD_REQUEST)
+                    data = yf_get_klines(symbol, interval=interval, range_param=range_param)
+                    return self._send_json(data)
+                return self._send_json({"error": "Missing symbol or quote query parameter"}, status=HTTPStatus.BAD_REQUEST)
+
             # Static Files (index.html, styles.css, js files)
             return super().do_GET()
 
@@ -316,9 +385,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
             elif path == "/api/trades/update_levels":
                 trade_id = body.get("id")
-                entry_p = body.get("entryPrice")
-                sl_p = body.get("slPrice")
-                tp_p = body.get("tpPrice")
+                entry_p = body.get("entryPrice", _UNSET)
+                sl_p = body.get("slPrice", _UNSET)
+                tp_p = body.get("tpPrice", _UNSET)
                 ok = update_paper_trade_levels(trade_id, entry_price=entry_p, sl_price=sl_p, tp_price=tp_p)
                 return self._send_json({"success": ok})
 
@@ -379,6 +448,18 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 res = import_full_backup(body)
                 return self._send_json(res)
 
+            elif path == "/api/sync":
+                payload_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                res, status = _handle_sync_request(payload_bytes)
+                return self._send_json(res, status=HTTPStatus(status))
+
+            elif path == "/api/push-send":
+                if not _handle_push_send:
+                    return self._send_json({"ok": False, "error": "push-send module unavailable"}, status=HTTPStatus.NOT_IMPLEMENTED)
+                payload_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                res, status = _handle_push_send(payload_bytes)
+                return self._send_json(res, status=HTTPStatus(status))
+
             elif path == "/api/agent/command":
                 global _AGENT_CMD_COUNTER
                 action = body.get("action")
@@ -396,7 +477,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     _AGENT_CMD_QUEUE.append(cmd_item)
                     if len(_AGENT_CMD_QUEUE) > 100:
                         _AGENT_CMD_QUEUE.pop(0)
-                return self._send_json({"ok": True, "commandId": cmd_id, "queued": len(_AGENT_CMD_QUEUE)})
+                    queued_count = len(_AGENT_CMD_QUEUE)
+                return self._send_json({"ok": True, "commandId": cmd_id, "queued": queued_count})
 
             elif path == "/api/agent/state":
                 with _AGENT_LOCK:

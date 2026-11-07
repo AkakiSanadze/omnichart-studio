@@ -68,6 +68,7 @@
     obMode: 'ladder',
     obTickSize: 'auto',
     openTrades: [],
+    pendingTrades: [],
     alerts: [],
     customScripts: [],
     activeWebSockets: {},
@@ -2797,8 +2798,9 @@
           const endTimeMs = (oldestTime * 1000) - 1;
           const url = `/api/klines?symbol=${encodeURIComponent(pane.options.symbol)}&interval=${encodeURIComponent(pane.options.interval)}&limit=400&endTime=${endTimeMs}`;
           const res = await apiFetch(url);
-          if (res && res.candles && res.candles.length > 0) {
-            pane.prependCandles(res.candles);
+          const data = res && typeof res.json === 'function' ? await res.json() : res;
+          if (data && Array.isArray(data.candles) && data.candles.length > 0) {
+            pane.prependCandles(data.candles);
           } else {
             pane.noMoreHistory = true;
           }
@@ -3674,7 +3676,7 @@
     }
 
     async function pollAgentCommands() {
-      if (isPolling) return;
+      if (document.hidden || isPolling) return;
       isPolling = true;
       try {
         const resp = await apiFetch('/api/agent/poll');
@@ -4098,12 +4100,14 @@
   window.fetchActiveOrderbook = fetchActiveOrderbook;
 
   async function loadPaneData(pane, resetView = false) {
+    const reqId = (pane._loadReqId = (pane._loadReqId || 0) + 1);
     const symbol = pane.options.symbol;
     const interval = pane.options.interval;
 
     try {
       // 1. Fetch klines (with synthetic ratio pairs support e.g. ETHUSDT:BTCUSDT or ETH/BTC)
       const { candles, source } = await fetchCandles(symbol, interval);
+      if (pane._loadReqId !== reqId || pane.options.symbol !== symbol || pane.options.interval !== interval) return;
 
       if (candles.length > 0) {
         pane.setCandles(candles, resetView);
@@ -4148,13 +4152,16 @@
 
       // 2. Fetch drawings for this symbol
       const drwResp = await apiFetch(`/api/drawings?symbol=${encodeURIComponent(symbol)}`);
+      if (pane._loadReqId !== reqId || pane.options.symbol !== symbol || pane.options.interval !== interval) return;
       const drawings = await drwResp.json();
+      if (pane._loadReqId !== reqId) return;
       pane.setDrawings(drawings);
 
       // 3. Fetch orderbook if crypto or active slot
       const isActiveSlot = (pane === state.panes[state.activeSlotIndex]);
       if (isActiveSlot || pane.options.showOrderbookWalls) {
         await fetchActiveOrderbook(pane);
+        if (pane._loadReqId !== reqId) return;
       }
 
       // 4. Update open trade lines
@@ -4166,6 +4173,7 @@
       if (hasFuturesInd && (!pane._futuresMetrics || pane._futuresMetrics.symbol !== symbol)) {
         try {
           const fResp = await apiFetch(`/api/futures?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=200`);
+          if (pane._loadReqId !== reqId) return;
           if (fResp.ok) {
             pane._futuresMetrics = await fResp.json();
             // Never let fabricated derivatives data pass as the real thing
@@ -4181,12 +4189,17 @@
       const mtfInds = (pane.indicators || []).filter(ind => ind && ind.enabled && (ind.type === 'MTF_EMA' || ind.type === 'MTF_RSI'));
       for (const mtfInd of mtfInds) {
         const higherTF = mtfInd.params?.higherTF || getNextHigherTF(interval);
-        getHigherTfCandlesSync(symbol, higherTF, () => pane.render());
+        getHigherTfCandlesSync(symbol, higherTF, () => {
+          if (pane._loadReqId === reqId) pane.render();
+        });
       }
 
       // 5. Connect Binance Live WebSocket stream for crypto
-      connectLiveStream(pane);
+      if (pane._loadReqId === reqId) {
+        connectLiveStream(pane);
+      }
     } catch (err) {
+      if (pane._loadReqId !== reqId) return;
       console.error(`Failed to load data for ${symbol}:`, err);
       showToast(`ჩარტის ჩატვირთვა ვერ მოხერხდა (${symbol}): ${err.message}`, 'error', 4000);
       if (pane.canvas) {
@@ -4230,8 +4243,8 @@
     }
 
     const BINANCE_WS_STREAM_MAP = {
-      '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m',
-      '1h': '1h', '2h': '2h', '4h': '4h', '6h': '6h', '12h': '12h',
+      '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '45m': '15m',
+      '1h': '1h', '2h': '2h', '3h': '1h', '4h': '4h', '6h': '6h', '12h': '12h',
       '1d': '1d', '1D': '1d',
       '3d': '3d', '3D': '3d',
       '5d': '1d', '5D': '1d',
@@ -4317,7 +4330,7 @@
             const candles = pane.candles;
             if (candles.length > 0) {
               const last = candles[candles.length - 1];
-              if (['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '12h', '1d', '3d', '1w', '1M'].includes(interval)) {
+              if (['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '1D', '3d', '3D', '1w', '1W', '1M'].includes(interval)) {
                 const kTime = Math.floor(k.t / 1000);
                 if (last.time === kTime) {
                   candles[candles.length - 1] = {
@@ -4339,9 +4352,11 @@
                   });
                 }
               } else {
-                // Aggregated timeframe (5d, 2w, 3M, 6M, 1Y)
+                // Aggregated timeframe (45m, 3h, 5d, 2w, 3M, 6M, 1Y)
                 const kTime = Math.floor(k.t / 1000);
-                const step = (interval === '5d' || interval === '5D') ? 5 * 86400 : (interval === '2w' || interval === '2W' ? 14 * 86400 : 2592000);
+                const step = (typeof IndicatorsEngine !== 'undefined' && IndicatorsEngine.getTfSeconds)
+                  ? IndicatorsEngine.getTfSeconds(interval)
+                  : ((interval === '5d' || interval === '5D') ? 5 * 86400 : (interval === '2w' || interval === '2W' ? 14 * 86400 : 2592000));
                 if (kTime - last.time >= step) {
                   candles.push({
                     time: kTime,
@@ -4355,6 +4370,7 @@
                   last.close = liveClose;
                   if (liveHigh > last.high) last.high = liveHigh;
                   if (liveLow < last.low) last.low = liveLow;
+                  last.volume = (last.volume || 0) + liveVol;
                 }
               }
               pane.render();
@@ -4562,11 +4578,6 @@
 
     // Theme Switcher Menu
     setupThemeSwitcher();
-
-    // Indicators Modal Trigger
-    document.getElementById('btn-open-indicators').addEventListener('click', () => {
-      openIndicatorsModal();
-    });
 
     // Layout selector buttons
     document.querySelectorAll('#layout-selector button').forEach(btn => {
@@ -5281,10 +5292,28 @@
 
     document.getElementById('btn-submit-order').addEventListener('click', async () => {
       const activePane = state.panes[state.activeSlotIndex];
-      const symbol = document.getElementById('order-symbol').value.trim() || 'BTCUSDT';
+      const symbol = (document.getElementById('order-symbol').value.trim() || 'BTCUSDT').toUpperCase();
       const orderType = document.getElementById('order-type').value;
-      const lastCandle = activePane?.candles[activePane.candles.length - 1];
-      const marketPrice = lastCandle ? lastCandle.close : 68000;
+
+      let marketPrice = null;
+      if (activePane && activePane.options.symbol.toUpperCase() === symbol && activePane.candles?.length) {
+        marketPrice = activePane.candles[activePane.candles.length - 1].close;
+      } else {
+        const matchingPane = state.panes.find(p => p && p.options && p.options.symbol.toUpperCase() === symbol && p.candles?.length);
+        if (matchingPane) {
+          marketPrice = matchingPane.candles[matchingPane.candles.length - 1].close;
+        } else if (_lastSymbolPrices.has(symbol)) {
+          marketPrice = _lastSymbolPrices.get(symbol);
+        } else {
+          const item = (state.watchlist || []).find(w => w.symbol === symbol);
+          if (item && item.price) marketPrice = parseFloat(item.price);
+          else {
+            const ticker = (state.binanceTickers || []).find(t => t.symbol === symbol);
+            if (ticker && ticker.price) marketPrice = parseFloat(ticker.price);
+          }
+        }
+      }
+      if (!marketPrice || isNaN(marketPrice)) marketPrice = 68000;
 
       let entryPrice = parseFloat(document.getElementById('order-entry-price').value);
       if (isNaN(entryPrice) || entryPrice <= 0) entryPrice = marketPrice;
@@ -5310,7 +5339,7 @@
         const trade = await resp.json();
         playAudioPing('order');
         showToast(`Paper ${orderSide} trade #${trade.id} placed at $${entryPrice.toFixed(2)}`, 'success');
-        await loadOpenTrades();
+        await loadTrades();
       } catch (err) {
         showToast('Error opening trade', 'error');
       }
@@ -6511,8 +6540,11 @@
         if (e.changedTouches && e.changedTouches[0]) {
           const dy = e.changedTouches[0].clientY - touchStartY;
           if (dy > 40) {
-            const minBtn = document.getElementById('btn-dock-minimize');
-            if (minBtn) minBtn.click();
+            const dock = document.querySelector('.bottom-dock');
+            if (dock && !dock.classList.contains('collapsed')) {
+              const toggleBtn = document.getElementById('btn-toggle-bottom-dock');
+              if (toggleBtn) toggleBtn.click();
+            }
           }
         }
       }, { passive: true });
@@ -6566,18 +6598,14 @@
   function openQuickOrderDialog(symbol, side, price) {
     const symInput = document.getElementById('order-symbol');
     const entryInput = document.getElementById('order-entry-price');
-    const sideBuy = document.querySelector('.btn-side-buy');
-    const sideSell = document.querySelector('.btn-side-sell');
+    const sideBuy = document.getElementById('btn-side-buy') || document.querySelector('.btn-side[data-side="BUY"]');
+    const sideSell = document.getElementById('btn-side-sell') || document.querySelector('.btn-side[data-side="SELL"]');
     if (symInput) symInput.value = symbol;
     if (entryInput) entryInput.value = price ? Number(price).toFixed(2) : '';
     if (side === 'BUY' && sideBuy) sideBuy.click();
     else if (side === 'SELL' && sideSell) sideSell.click();
-    const paperTab = document.querySelector('.sidebar-tab[data-tab="paper"]');
+    const paperTab = document.querySelector('.dock-tab-btn[data-dock="paper-trading"]');
     if (paperTab) paperTab.click();
-    const sidebar = document.querySelector('.studio-sidebar');
-    if (sidebar && sidebar.classList.contains('collapsed')) {
-      sidebar.classList.remove('collapsed');
-    }
   }
 
   function openIndicatorSettingsDialog(ind, targetPane) {
@@ -8333,7 +8361,7 @@
           const emaFast = IndicatorsEngine.ema(closes, 9);
           const emaSlow = IndicatorsEngine.ema(closes, 21);
           const cross = IndicatorsEngine.crossover(emaFast, emaSlow);
-          if (cross[cross.length - 1] || cross[cross.length - 2]) {
+          if (cross[cross.length - 1]) {
             triggered = true;
             triggerDesc = `EMA 9-მ გადაკვეთა EMA 21 ზემოთ (Bullish Cross)`;
           }
@@ -8341,21 +8369,21 @@
           const emaFast = IndicatorsEngine.ema(closes, 9);
           const emaSlow = IndicatorsEngine.ema(closes, 21);
           const cross = IndicatorsEngine.crossunder(emaFast, emaSlow);
-          if (cross[cross.length - 1] || cross[cross.length - 2]) {
+          if (cross[cross.length - 1]) {
             triggered = true;
             triggerDesc = `EMA 9-მ გადაკვეთა EMA 21 ქვემოთ (Bearish Cross)`;
           }
         } else if (a.condition === 'MACD_BULL_CROSS') {
           const m = IndicatorsEngine.macd(closes, 12, 26, 9);
           const cross = IndicatorsEngine.crossover(m.macd, m.signal);
-          if (cross[cross.length - 1] || cross[cross.length - 2]) {
+          if (cross[cross.length - 1]) {
             triggered = true;
             triggerDesc = `MACD-მ გადაკვეთა Signal ხაზი ზემოთ (Bullish Cross)`;
           }
         } else if (a.condition === 'MACD_BEAR_CROSS') {
           const m = IndicatorsEngine.macd(closes, 12, 26, 9);
           const cross = IndicatorsEngine.crossunder(m.macd, m.signal);
-          if (cross[cross.length - 1] || cross[cross.length - 2]) {
+          if (cross[cross.length - 1]) {
             triggered = true;
             triggerDesc = `MACD-მ გადაკვეთა Signal ხაზი ქვემოთ (Bearish Cross)`;
           }
@@ -8376,7 +8404,7 @@
         } else if (a.condition === 'BLOODBATH_BUY') {
           const se = IndicatorsEngine.calculateSentimentExtreme(candles, { length: 20, rsiLength: 14, bloodLevel: targetP > 0 ? targetP : 15, tattooLevel: 85 }, pane._futuresMetrics);
           const sig = se.signals;
-          if (sig.bloodBuy[sig.bloodBuy.length - 1] || sig.bloodBuy[sig.bloodBuy.length - 2]) {
+          if (sig.bloodBuy[sig.bloodBuy.length - 1]) {
             const lastVal = se.sentiment[se.sentiment.length - 1];
             triggered = true;
             triggerDesc = `🩸 Bloodbath Capitulation Climax! სენტიმენტი: ${lastVal !== null ? lastVal.toFixed(1) : '<= 15'}`;
@@ -8384,15 +8412,14 @@
         } else if (a.condition === 'TATTOO_SELL') {
           const se = IndicatorsEngine.calculateSentimentExtreme(candles, { length: 20, rsiLength: 14, bloodLevel: 15, tattooLevel: targetP > 0 ? targetP : 85 }, pane._futuresMetrics);
           const sig = se.signals;
-          if (sig.tattooSell[sig.tattooSell.length - 1] || sig.tattooSell[sig.tattooSell.length - 2]) {
+          if (sig.tattooSell[sig.tattooSell.length - 1]) {
             const lastVal = se.sentiment[se.sentiment.length - 1];
             triggered = true;
             triggerDesc = `💀 Tattoo Euphoria Climax! სენტიმენტი: ${lastVal !== null ? lastVal.toFixed(1) : '>= 85'}`;
           }
         } else if (a.condition === 'DRAWING_CROSS') {
-          if (targetP > 0 && candles.length >= 2) {
-            const prevClose = candles[candles.length - 2].close;
-            if ((curPrice >= targetP && prevClose < targetP) || (curPrice <= targetP && prevClose > targetP)) {
+          if (targetP > 0 && prevAlertPrice !== null) {
+            if ((curPrice >= targetP && prevAlertPrice < targetP) || (curPrice <= targetP && prevAlertPrice > targetP)) {
               triggered = true;
               triggerDesc = `ფასმა გადაკვეთა ნახაზის დონე $${targetP.toFixed(2)}`;
             }
@@ -8452,6 +8479,7 @@
 
     // 2. Paper Trades TP / SL
     state.openTrades.forEach(async (t) => {
+      if (t._processing) return;
       if (t.symbol === symbol && t.status !== 'CLOSED' && !_inFlightTradeCloses.has(t.id)) {
         let closeReason = null;
         const isLong = (t.side || 'LONG').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
@@ -8464,6 +8492,7 @@
         }
 
         if (closeReason) {
+          t._processing = true;
           _inFlightTradeCloses.add(t.id);
           t.status = 'CLOSED';
           playAudioPing('alert');
@@ -8477,6 +8506,7 @@
             await loadTrades();
           } catch (e) {
             console.error('Error auto-closing trade:', e);
+            t._processing = false;
           } finally {
             _inFlightTradeCloses.delete(t.id);
           }
@@ -8487,12 +8517,14 @@
     // 3. Pending Limit Orders activation
     if (state.pendingTrades && state.pendingTrades.length > 0) {
       state.pendingTrades.forEach(async (pt) => {
+        if (pt._processing) return;
         if (pt.symbol === symbol && pt.status === 'PENDING' && !_inFlightOrderActivations.has(pt.id)) {
           const isLong = (pt.side || 'LONG').toUpperCase() === 'LONG' || (pt.side || '').toUpperCase() === 'BUY';
           let triggered = false;
           if (isLong && curPrice <= pt.entry_price) triggered = true;
           if (!isLong && curPrice >= pt.entry_price) triggered = true;
           if (triggered) {
+            pt._processing = true;
             _inFlightOrderActivations.add(pt.id);
             pt.status = 'OPEN';
             playAudioPing('order');
@@ -8506,6 +8538,7 @@
               await loadTrades();
             } catch (e) {
               console.error('Error activating pending trade:', e);
+              pt._processing = false;
             } finally {
               _inFlightOrderActivations.delete(pt.id);
             }
@@ -8568,8 +8601,8 @@
       const activeEl = document.activeElement;
       const isInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
 
-      // Alt+S or Ctrl+K: Quick Symbol Search Modal
-      if ((e.altKey && (e.key === 's' || e.key === 'S')) || ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K'))) {
+      // Alt+S: Quick Symbol Search Modal (Ctrl+K is reserved for Command Palette)
+      if (e.altKey && (e.key === 's' || e.key === 'S')) {
         e.preventDefault();
         const searchModal = document.getElementById('dialog-symbol-search');
         if (searchModal) {
@@ -9448,20 +9481,14 @@
   function startPollingLoops() {
     // Poll watchlist tickers and trades every 10 seconds
     setInterval(async () => {
+      if (document.hidden) return;
       await loadWatchlist();
       await loadTrades();
     }, 10000);
 
-    // Refresh non-active open position quotes every 30 seconds
-    setInterval(async () => {
-      if (state.openTrades && state.openTrades.length > 0) {
-        await loadWatchlist();
-        renderPortfolioDashboard();
-      }
-    }, 30000);
-
     // Refresh orderbook depth every 3 seconds for active symbol
     setInterval(async () => {
+      if (document.hidden) return;
       const activePane = state.panes[state.activeSlotIndex];
       const isObTabActive = document.getElementById('sb-panel-orderbook')?.classList.contains('active');
       if (activePane && (activePane.options.showOrderbookWalls || isObTabActive)) {

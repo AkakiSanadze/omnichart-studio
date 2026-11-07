@@ -62,6 +62,7 @@ def _handle_push_send(body_bytes: bytes):
     subscriptions = req_data.get("subscriptions")
     if not isinstance(subscriptions, list):
         subscriptions = []
+    subscriptions = subscriptions[:100]
 
     title = req_data.get("title") or "OmniChart Studio"
     body_text = req_data.get("body") or ""
@@ -86,7 +87,7 @@ def _handle_push_send(body_bytes: bytes):
             except Exception:
                 pass
 
-        if not sub_info:
+        if not sub_info or not endpoint or not str(endpoint).startswith("https://"):
             continue
 
         try:
@@ -120,7 +121,15 @@ class handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        content_length = int(self.headers.get("Content-Length", 0))
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+        except (ValueError, TypeError):
+            content_length = 0
+        if content_length > 10 * 1024 * 1024:
+            self.send_response(413)
+            self.end_headers()
+            self.wfile.write(b'{"ok": false, "error": "Payload too large"}')
+            return
         body = self.rfile.read(content_length) if content_length > 0 else b""
         res_data, status_code = _handle_push_send(body)
         res_bytes = json.dumps(res_data, ensure_ascii=False).encode("utf-8")

@@ -38,10 +38,12 @@ def _fetch_calendar():
                 _CACHE_BODY = body
                 _CACHE_TIME = now
                 return body, 200
-            else:
-                return json.dumps({"error": "calendar upstream failed"}).encode("utf-8"), 502
     except Exception:
-        return json.dumps({"error": "calendar upstream failed"}).encode("utf-8"), 502
+        pass
+
+    if _CACHE_BODY is not None:
+        return _CACHE_BODY, 200
+    return json.dumps({"error": "calendar upstream failed"}).encode("utf-8"), 502
 
 
 class handler(BaseHTTPRequestHandler):
@@ -60,7 +62,7 @@ class handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.send_header("Cache-Control", "public, max-age=600")
+        self.send_header("Cache-Control", "public, max-age=600" if status == 200 else "no-store")
         self.end_headers()
         self.wfile.write(body)
 
@@ -70,19 +72,27 @@ class handler(BaseHTTPRequestHandler):
 
 def app(environ, start_response):
     method = environ.get("REQUEST_METHOD", "GET")
+    if method == "OPTIONS":
+        headers = [
+            ("Content-Type", "application/json; charset=utf-8"),
+            ("Access-Control-Allow-Origin", "*"),
+            ("Access-Control-Allow-Methods", "GET, OPTIONS"),
+            ("Access-Control-Allow-Headers", "Content-Type, Authorization"),
+            ("Cache-Control", "public, max-age=600")
+        ]
+        start_response("200 OK", headers)
+        return [b""]
+
+    body, status = _fetch_calendar()
+    cache_ctrl = "public, max-age=600" if status == 200 else "no-store"
     headers = [
         ("Content-Type", "application/json; charset=utf-8"),
         ("Access-Control-Allow-Origin", "*"),
         ("Access-Control-Allow-Methods", "GET, OPTIONS"),
         ("Access-Control-Allow-Headers", "Content-Type, Authorization"),
-        ("Cache-Control", "public, max-age=600")
+        ("Cache-Control", cache_ctrl),
+        ("Content-Length", str(len(body)))
     ]
-    if method == "OPTIONS":
-        start_response("200 OK", headers)
-        return [b""]
-
-    body, status = _fetch_calendar()
-    headers.append(("Content-Length", str(len(body))))
     if status == 200:
         start_response("200 OK", headers)
     else:

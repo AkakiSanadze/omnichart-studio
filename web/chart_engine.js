@@ -864,27 +864,86 @@ class ChartPane {
     return num.toFixed(dec);
   }
 
-  _getMainAreaH() {
+  _computeSubpaneLayouts() {
     const chartArea = this.getChartArea();
-    const subpanes = (this.indicators || []).filter(ind => ind && ind.enabled !== false && ind.overlay === false && !ind.hidden);
-    if (!subpanes || subpanes.length === 0) {
-      return chartArea.h;
+    const subpanes = (this.indicators || []).filter(ind => ind && ind.enabled && ind.overlay === false && !ind.hidden);
+    if (this.customScriptResults && this.customScriptResults.success && this.customScriptResults.overlay === false && !this.customScriptResults.hidden) {
+      subpanes.push({
+        id: 'custom_script_subpane',
+        type: 'CUSTOM',
+        overlay: false,
+        scriptResult: this.customScriptResults
+      });
     }
-    const defaultSubH = Math.max(45, Math.floor(chartArea.h * 0.16));
-    const maxSubTotal = Math.floor(chartArea.h * 0.55);
-    let requestedTotal = 0;
-    const heights = subpanes.map(ind => {
-      const h = (typeof ind.paneHeight === 'number' && ind.paneHeight >= 35) ? ind.paneHeight : defaultSubH;
-      requestedTotal += h;
-      return h;
-    });
-    let actualHeights = heights;
-    if (requestedTotal > maxSubTotal) {
-      const scale = maxSubTotal / requestedTotal;
-      actualHeights = heights.map(h => Math.max(35, Math.floor(h * scale)));
+    const subpaneCount = subpanes.length;
+    let mainAreaH = Math.max(35, chartArea.h);
+    const layouts = [];
+
+    if (subpaneCount > 0) {
+      if (this.maximizedSubpaneId) {
+        const maxInd = subpanes.find(s => String(s.id || s.name || s.type) === this.maximizedSubpaneId);
+        if (maxInd) {
+          mainAreaH = Math.min(50, Math.floor(chartArea.h * 0.12));
+          const subH = Math.max(40, chartArea.h - mainAreaH);
+          layouts.push({
+            id: String(maxInd.id || maxInd.name || maxInd.type),
+            ind: maxInd,
+            topY: mainAreaH,
+            botY: mainAreaH + subH,
+            h: subH
+          });
+        } else {
+          this.maximizedSubpaneId = null;
+        }
+      }
+
+      if (!this.maximizedSubpaneId) {
+        const isMobileScreen = this.width < 600;
+        const minMainH = isMobileScreen
+          ? Math.max(60, Math.floor(chartArea.h * 0.58))
+          : Math.max(50, Math.floor(chartArea.h * 0.25));
+        const maxSubTotal = Math.max(40, chartArea.h - minMainH);
+        const defaultSubH = isMobileScreen ? 72 : (this.subpaneH || 110);
+
+        let requestedTotal = 0;
+        const heights = subpanes.map(ind => {
+          const h = (typeof ind.paneHeight === 'number' && ind.paneHeight >= 35) ? ind.paneHeight : defaultSubH;
+          requestedTotal += h;
+          return h;
+        });
+
+        let actualHeights = heights;
+        if (requestedTotal > maxSubTotal) {
+          const scale = maxSubTotal / requestedTotal;
+          actualHeights = heights.map(h => Math.max(35, Math.floor(h * scale)));
+        }
+
+        const totalActualSubH = actualHeights.reduce((sum, h) => sum + h, 0);
+        mainAreaH = Math.max(35, chartArea.h - totalActualSubH);
+
+        let currY = mainAreaH;
+        for (let s = 0; s < subpanes.length; s++) {
+          const h = actualHeights[s];
+          layouts.push({
+            id: String(subpanes[s].id || subpanes[s].name || subpanes[s].type),
+            ind: subpanes[s],
+            topY: currY,
+            botY: currY + h,
+            h: h
+          });
+          currY += h;
+        }
+      }
     }
-    const totalActualSubH = actualHeights.reduce((sum, h) => sum + h, 0);
-    return Math.max(35, chartArea.h - totalActualSubH);
+    return { mainAreaH, layouts, subpanes };
+  }
+
+  _getMainAreaH() {
+    if (typeof this._lastMainAreaH === 'number' && this._lastMainAreaH > 0) {
+      return this._lastMainAreaH;
+    }
+    const { mainAreaH } = this._computeSubpaneLayouts();
+    return mainAreaH;
   }
 
   _resolveChartPoint(x, y, options = {}) {
@@ -1133,77 +1192,7 @@ class ChartPane {
     }
 
     // Determine sub-pane allocations (e.g. RSI, MACD, and custom oscillator scripts)
-    const subpanes = this.indicators.filter(ind => ind.enabled && ind.overlay === false && !ind.hidden);
-    if (this.customScriptResults && this.customScriptResults.success && this.customScriptResults.overlay === false && !this.customScriptResults.hidden) {
-      subpanes.push({
-        id: 'custom_script_subpane',
-        type: 'CUSTOM',
-        overlay: false,
-        scriptResult: this.customScriptResults
-      });
-    }
-    const subpaneCount = subpanes.length;
-    let mainAreaH = Math.max(35, chartArea.h);
-    const layouts = [];
-
-    if (subpaneCount > 0) {
-      if (this.maximizedSubpaneId) {
-        const maxInd = subpanes.find(s => String(s.id || s.name || s.type) === this.maximizedSubpaneId);
-        if (maxInd) {
-          mainAreaH = Math.min(50, Math.floor(chartArea.h * 0.12));
-          const subH = Math.max(40, chartArea.h - mainAreaH);
-          layouts.push({
-            id: String(maxInd.id || maxInd.name || maxInd.type),
-            ind: maxInd,
-            topY: mainAreaH,
-            botY: mainAreaH + subH,
-            h: subH
-          });
-        } else {
-          this.maximizedSubpaneId = null;
-        }
-      }
-
-      if (!this.maximizedSubpaneId) {
-        const isMobileScreen = this.width < 600;
-        const minMainH = isMobileScreen
-          ? Math.max(60, Math.floor(chartArea.h * 0.58))
-          : Math.max(50, Math.floor(chartArea.h * 0.25));
-        const maxSubTotal = Math.max(40, chartArea.h - minMainH);
-        const defaultSubH = isMobileScreen ? 72 : (this.subpaneH || 110);
-
-        // Collect configured heights
-        let requestedTotal = 0;
-        const heights = subpanes.map(ind => {
-          const h = (typeof ind.paneHeight === 'number' && ind.paneHeight >= 35) ? ind.paneHeight : defaultSubH;
-          requestedTotal += h;
-          return h;
-        });
-
-        // Scale heights if they exceed maxSubTotal
-        let actualHeights = heights;
-        if (requestedTotal > maxSubTotal) {
-          const scale = maxSubTotal / requestedTotal;
-          actualHeights = heights.map(h => Math.max(35, Math.floor(h * scale)));
-        }
-
-        const totalActualSubH = actualHeights.reduce((sum, h) => sum + h, 0);
-        mainAreaH = Math.max(35, chartArea.h - totalActualSubH);
-
-        let currY = mainAreaH;
-        for (let s = 0; s < subpanes.length; s++) {
-          const h = actualHeights[s];
-          layouts.push({
-            id: String(subpanes[s].id || subpanes[s].name || subpanes[s].type),
-            ind: subpanes[s],
-            topY: currY,
-            botY: currY + h,
-            h: h
-          });
-          currY += h;
-        }
-      }
-    }
+    const { mainAreaH, layouts, subpanes } = this._computeSubpaneLayouts();
     this._lastSubpaneLayouts = layouts;
     this._lastSubpaneH = layouts.length > 0 ? layouts[0].h : 0;
     this._lastMainAreaH = mainAreaH;
@@ -1445,6 +1434,9 @@ class ChartPane {
         closes: null,
         overlays: new Map(),
         subpanes: new Map(),
+        heikin: null,
+        renko: null,
+        linebreak: null,
         vpvr: null,
         vpvrKey: ''
       };
@@ -1647,21 +1639,28 @@ class ChartPane {
     const ctx = this.ctx;
     const theme = this.options.theme;
     const type = this.options.chartType;
+    const cache = this._ensureIndicatorCache(candles);
 
     // Convert candles if Heikin-Ashi, Renko or Line Break
     let renderBars = candles;
     if (type === 'heikin') {
-      renderBars = this._computeHeikinAshi(candles);
+      if (!cache.heikin) cache.heikin = this._computeHeikinAshi(candles);
+      renderBars = cache.heikin;
     } else if (type === 'renko') {
-      renderBars = this._computeRenko(candles);
+      if (!cache.renko) cache.renko = this._computeRenko(candles);
+      renderBars = cache.renko;
     } else if (type === 'linebreak') {
-      renderBars = this._computeLineBreak(candles);
+      if (!cache.linebreak) cache.linebreak = this._computeLineBreak(candles);
+      renderBars = cache.linebreak;
     }
 
     if (type === 'renko' || type === 'linebreak') {
       ctx.save();
+      const offset = candles.length - renderBars.length;
       for (let i = visRange.start; i <= visRange.end; i++) {
-        const c = renderBars[i];
+        const brickIdx = i - offset;
+        if (brickIdx < 0 || brickIdx >= renderBars.length) continue;
+        const c = renderBars[brickIdx];
         if (!c) continue;
         const x = Math.floor(this.barIndexToX(i));
         const yOpen = Math.floor(this.priceToY(c.open, priceRange, areaH));
@@ -1869,8 +1868,11 @@ class ChartPane {
       const baseMainClose = activeCandles[vStart]?.close || 1;
       const csBaseClose = (csCandles[vStart] ? csCandles[vStart].close : csCandles[0].close) || 1;
 
-      ctx.strokeStyle = cs.color || '#f59e0b';
-      ctx.lineWidth = 2.0;
+      const color = typeof cs.color === 'string' ? cs.color : (cs.color?.color || '#f59e0b');
+      const lineWidth = typeof cs.color === 'object' ? (cs.color.lineWidth || 2.0) : (cs.lineWidth || 2.0);
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lineWidth;
       ctx.beginPath();
       let started = false;
       let lastX = 0, lastY = 0, lastPct = 0;
@@ -1887,7 +1889,7 @@ class ChartPane {
       ctx.stroke();
 
       if (started) {
-        ctx.fillStyle = cs.color || '#f59e0b';
+        ctx.fillStyle = color;
         ctx.font = 'bold 10px JetBrains Mono, monospace';
         const sign = lastPct >= 0 ? '+' : '';
         ctx.fillText(`${cs.symbol} (${sign}${lastPct.toFixed(1)}%)`, Math.min(chartW - 95, lastX + 6), lastY + 3);
@@ -1896,9 +1898,11 @@ class ChartPane {
     ctx.restore();
   }
 
-  addCompareSeries(symbol, candles, color = '#f59e0b') {
+  addCompareSeries(symbol, candles, colorOrOptions = '#f59e0b') {
     this.removeCompareSeries(symbol);
-    this.compareSeries.push({ symbol: symbol.toUpperCase(), candles, color });
+    const color = typeof colorOrOptions === 'string' ? colorOrOptions : (colorOrOptions?.color || '#f59e0b');
+    const lineWidth = typeof colorOrOptions === 'object' ? (colorOrOptions?.lineWidth || 2.0) : 2.0;
+    this.compareSeries.push({ symbol: symbol.toUpperCase(), candles, color, lineWidth });
     this.render();
   }
 
@@ -3113,9 +3117,16 @@ class ChartPane {
     if (type.includes('STOCH') || type.includes('MFI') || type.includes('ADX')) {
       return { min: 0, max: 100, isOscillator: true };
     }
+    const cache = this._ensureIndicatorCache(candles);
+    const indKey = `${ind.id || ind.type}_${JSON.stringify(ind.params || {})}`;
+    const closes = cache.closes;
+
     if (type.includes('MACD')) {
-      const closes = IndicatorsEngine.getCloses(candles);
-      const res = IndicatorsEngine.macd(closes, ind.params?.fast || 12, ind.params?.slow || 26, ind.params?.signal || 9);
+      let res = cache.subpanes.get(indKey);
+      if (!res) {
+        res = IndicatorsEngine.macd(closes, ind.params?.fast || 12, ind.params?.slow || 26, ind.params?.signal || 9);
+        cache.subpanes.set(indKey, res);
+      }
       let maxVal = 0.0001;
       const vStart = visRange?.start || 0;
       const vEnd = visRange?.end || candles.length - 1;
@@ -3127,7 +3138,11 @@ class ChartPane {
       return { min: -maxVal, max: maxVal, isSymmetric: true };
     }
     if (type.includes('AO')) {
-      const aoVals = IndicatorsEngine.awesomeOscillator(candles);
+      let aoVals = cache.subpanes.get(indKey);
+      if (!aoVals) {
+        aoVals = IndicatorsEngine.awesomeOscillator(candles);
+        cache.subpanes.set(indKey, aoVals);
+      }
       let maxVal = 0.0001;
       const vStart = visRange?.start || 0;
       const vEnd = visRange?.end || candles.length - 1;
@@ -3146,8 +3161,12 @@ class ChartPane {
       return { min: -0.5, max: 0.5, isSymmetric: true };
     }
     if (type.includes('FUNDING')) {
-      const fundData = this._futuresMetrics?.funding || [];
-      const res = IndicatorsEngine.calculateFundingRate(candles, fundData);
+      let res = cache.subpanes.get(indKey);
+      if (!res) {
+        const fundData = this._futuresMetrics?.funding || [];
+        res = IndicatorsEngine.calculateFundingRate(candles, fundData);
+        cache.subpanes.set(indKey, res);
+      }
       let maxVal = 0.0003;
       const vStart = visRange?.start || 0;
       const vEnd = visRange?.end || candles.length - 1;
@@ -3159,8 +3178,12 @@ class ChartPane {
       return { min: -maxVal * 1.25, max: maxVal * 1.25, isSymmetric: true };
     }
     if (type.includes('OPEN_INTEREST') || type === 'OI') {
-      const oiData = this._futuresMetrics?.openInterest || [];
-      const res = IndicatorsEngine.calculateOpenInterest(candles, oiData);
+      let res = cache.subpanes.get(indKey);
+      if (!res) {
+        const oiData = this._futuresMetrics?.openInterest || [];
+        res = IndicatorsEngine.calculateOpenInterest(candles, oiData);
+        cache.subpanes.set(indKey, res);
+      }
       let minVal = Infinity, maxVal = -Infinity;
       const vStart = visRange?.start || 0;
       const vEnd = visRange?.end || candles.length - 1;
@@ -3179,7 +3202,11 @@ class ChartPane {
       return { min: 0.5, max: 2.5, isOscillator: true };
     }
     if (type.includes('ATR')) {
-      const atrVals = IndicatorsEngine.atr(candles, ind.params?.length || 14);
+      let atrVals = cache.subpanes.get(indKey);
+      if (!atrVals) {
+        atrVals = IndicatorsEngine.atr(candles, ind.params?.length || 14);
+        cache.subpanes.set(indKey, atrVals);
+      }
       let minVal = Infinity, maxVal = -Infinity;
       const vStart = visRange?.start || 0;
       const vEnd = visRange?.end || candles.length - 1;
@@ -3195,7 +3222,11 @@ class ChartPane {
       return { min: minVal - pad, max: maxVal + pad };
     }
     if (type.includes('OBV')) {
-      const obvVals = IndicatorsEngine.obv(candles);
+      let obvVals = cache.subpanes.get(indKey);
+      if (!obvVals) {
+        obvVals = IndicatorsEngine.obv(candles);
+        cache.subpanes.set(indKey, obvVals);
+      }
       let minVal = Infinity, maxVal = -Infinity;
       const vStart = visRange?.start || 0;
       const vEnd = visRange?.end || candles.length - 1;
@@ -4662,7 +4693,9 @@ class ChartPane {
           const m = res.macd[hoverIdx];
           const sig = res.signal[hoverIdx];
           const h = res.hist[hoverIdx];
-          valText = m !== null && !isNaN(m) ? (isMobile ? `: ${m.toFixed(1)} / ${sig ? sig.toFixed(1) : '--'}` : `: ${m.toFixed(2)} / ${sig ? sig.toFixed(2) : '--'} / ${h ? h.toFixed(2) : '--'}`) : '';
+          const sigStr = (sig !== null && sig !== undefined && !isNaN(sig)) ? (isMobile ? sig.toFixed(1) : sig.toFixed(2)) : '--';
+          const hStr = (h !== null && h !== undefined && !isNaN(h)) ? h.toFixed(2) : '--';
+          valText = (m !== null && !isNaN(m)) ? (isMobile ? `: ${m.toFixed(1)} / ${sigStr}` : `: ${m.toFixed(2)} / ${sigStr} / ${hStr}`) : '';
         } else if (ind.type === 'STOCH_RSI') {
           let srsi = cache.subpanes.get(indKey);
           if (!srsi) {
@@ -4671,7 +4704,8 @@ class ChartPane {
           }
           const k = srsi.k[hoverIdx];
           const d = srsi.d[hoverIdx];
-          valText = k !== null && !isNaN(k) ? (isMobile ? `: K ${k.toFixed(0)} | D ${d ? d.toFixed(0) : '--'}` : `: K ${k.toFixed(1)} | D ${d ? d.toFixed(1) : '--'}`) : '';
+          const dStr = (d !== null && d !== undefined && !isNaN(d)) ? (isMobile ? d.toFixed(0) : d.toFixed(1)) : '--';
+          valText = (k !== null && !isNaN(k)) ? (isMobile ? `: K ${k.toFixed(0)} | D ${dStr}` : `: K ${k.toFixed(1)} | D ${dStr}`) : '';
         } else if (ind.type === 'ATR') {
           let atrVals = cache.subpanes.get(indKey);
           if (!atrVals) {
@@ -5128,9 +5162,9 @@ class ChartPane {
       this._hideContextMenu();
     });
 
-    window.addEventListener('click', () => this._hideContextMenu());
-    window.addEventListener('scroll', () => this._hideContextMenu(), { passive: true });
-    window.addEventListener('keydown', (e) => {
+    this._onWinClickBound = () => this._hideContextMenu();
+    this._onWinScrollBound = () => this._hideContextMenu();
+    this._onWinKeyDownBound = (e) => {
       if (e.key === 'Escape') this._hideContextMenu();
       const activeTag = document.activeElement?.tagName;
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
@@ -5155,7 +5189,11 @@ class ChartPane {
           this.redo();
         }
       }
-    });
+    };
+
+    window.addEventListener('click', this._onWinClickBound);
+    window.addEventListener('scroll', this._onWinScrollBound, { passive: true });
+    window.addEventListener('keydown', this._onWinKeyDownBound);
   }
 
   _hideContextMenu() {
@@ -5192,10 +5230,16 @@ class ChartPane {
   destroy() {
     if (this._countdownTimer) clearInterval(this._countdownTimer);
     if (this._resizeObserver) this._resizeObserver.disconnect();
+    if (this._glideRaf) cancelAnimationFrame(this._glideRaf);
+    if (this._resizeRaf) cancelAnimationFrame(this._resizeRaf);
+    if (this._longPressTimer) clearTimeout(this._longPressTimer);
     if (this.contextMenu && this.contextMenu.parentNode) this.contextMenu.parentNode.removeChild(this.contextMenu);
     if (this.subpaneHeadersContainer && this.subpaneHeadersContainer.parentNode) {
       this.subpaneHeadersContainer.parentNode.removeChild(this.subpaneHeadersContainer);
     }
+    if (this._onWinClickBound) window.removeEventListener('click', this._onWinClickBound);
+    if (this._onWinScrollBound) window.removeEventListener('scroll', this._onWinScrollBound);
+    if (this._onWinKeyDownBound) window.removeEventListener('keydown', this._onWinKeyDownBound);
     if (this._onMouseDownBound) this.canvas.removeEventListener('mousedown', this._onMouseDownBound);
     if (this._onMouseMoveBound) window.removeEventListener('mousemove', this._onMouseMoveBound);
     if (this._onMouseUpBound) window.removeEventListener('mouseup', this._onMouseUpBound);
@@ -5458,10 +5502,14 @@ class ChartPane {
     if (this.draggedTradeLevel) {
       const mainH = this._getMainAreaH();
       const curPrice = this.yToPrice(y, priceRange, mainH);
+      const absP = Math.abs(curPrice);
+      const dec = absP >= 1000 ? 2 : (absP >= 1 ? 2 : (absP >= 0.01 ? 4 : (absP >= 0.0001 ? 6 : 8)));
+      const mult = Math.pow(10, dec);
+      const roundedPrice = Math.round(curPrice * mult) / mult;
       if (this.draggedTradeLevel.type === 'tp') {
-        this.draggedTradeLevel.trade.tp_price = Math.round(curPrice * 100) / 100;
+        this.draggedTradeLevel.trade.tp_price = roundedPrice;
       } else {
-        this.draggedTradeLevel.trade.sl_price = Math.round(curPrice * 100) / 100;
+        this.draggedTradeLevel.trade.sl_price = roundedPrice;
       }
       this.render();
       return;
@@ -5938,6 +5986,7 @@ class ChartPane {
     // 2-finger centered pinch-to-zoom
     if (e.touches.length === 2) {
       e.preventDefault();
+      this.isDragging = false;
       if (this._longPressTimer) {
         clearTimeout(this._longPressTimer);
         this._longPressTimer = null;
@@ -6028,8 +6077,11 @@ class ChartPane {
       this._touchHistory.push({ x: touchX, time: now });
       if (this._touchHistory.length > 5) this._touchHistory.shift();
 
+      if (this.isDragging || this.isDraggingDrawing || this.draggedTradeLevel || this.currentDrawing || this._isLongPressCrosshair) {
+        if (e.cancelable) e.preventDefault();
+      }
+
       if (this._isLongPressCrosshair) {
-        e.preventDefault();
         this.isDragging = false;
         this._onMouseMove({ clientX: t.clientX, clientY: t.clientY });
         return;

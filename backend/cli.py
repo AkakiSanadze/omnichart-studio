@@ -94,6 +94,12 @@ def calc_rsi(values: List[float], period: int = 14) -> List[Optional[float]]:
     avg_loss = sum(losses[:period]) / float(period)
     res: List[Optional[float]] = [None] * period
 
+    if avg_loss == 0.0:
+        res.append(100.0)
+    else:
+        rs = avg_gain / avg_loss
+        res.append(100.0 - (100.0 / (1.0 + rs)))
+
     for i in range(period, len(gains)):
         avg_gain = (avg_gain * (period - 1) + gains[i]) / float(period)
         avg_loss = (avg_loss * (period - 1) + losses[i]) / float(period)
@@ -265,6 +271,7 @@ def cmd_state(args: argparse.Namespace):
 
 
 def cmd_market(args: argparse.Namespace):
+    init_db()
     action = args.market_action
     symbol = (args.symbol or "BTCUSDT").upper().strip()
 
@@ -283,14 +290,25 @@ def cmd_market(args: argparse.Namespace):
         if args.json:
             print(json.dumps(res, indent=2, ensure_ascii=False))
         else:
+            def _extract_ob_row(row):
+                if isinstance(row, dict):
+                    return row.get("price", 0), row.get("qty", 0), row.get("totalUsd", row.get("usd", 0))
+                elif isinstance(row, (list, tuple)) and len(row) >= 2:
+                    p = float(row[0])
+                    q = float(row[1])
+                    return p, q, round(p * q, 2)
+                return 0, 0, 0
+
             print(f"\n🧱 Orderbook Depth for {symbol}")
             print(f"Spread: ${res.get('spread', 0)} ({res.get('spreadPct', 0)}%) | Whale Threshold: ${res.get('whaleThreshold', 0)}")
             print("Top Bids:")
             for b in res.get("bids", [])[:5]:
-                print(f"  🟢 ${b['price']:<10} Qty: {b['qty']:<10} Total: ${b.get('totalUsd', 0):<12}")
+                bp, bq, bt = _extract_ob_row(b)
+                print(f"  🟢 ${bp:<10} Qty: {bq:<10} Total: ${bt:<12}")
             print("Top Asks:")
             for a in res.get("asks", [])[:5]:
-                print(f"  🔴 ${a['price']:<10} Qty: {a['qty']:<10} Total: ${a.get('totalUsd', 0):<12}")
+                ap, aq, at = _extract_ob_row(a)
+                print(f"  🔴 ${ap:<10} Qty: {aq:<10} Total: ${at:<12}")
 
     elif action == "tickers":
         res = get_watchlist_tickers()
@@ -394,6 +412,7 @@ def cmd_market(args: argparse.Namespace):
 
 
 def cmd_chart(args: argparse.Namespace):
+    init_db()
     action = args.chart_action
 
     if action == "switch":
@@ -477,6 +496,7 @@ def cmd_chart(args: argparse.Namespace):
 
 
 def cmd_trade(args: argparse.Namespace):
+    init_db()
     action = args.trade_action
 
     if action == "list":
@@ -486,15 +506,28 @@ def cmd_trade(args: argparse.Namespace):
         else:
             print(f"\n📈 Paper Trades ({len(trades)} records)")
             for t in trades:
-                pnl = t.get("realizedPnl") if t.get("status") == "CLOSED" else "OPEN"
-                print(f"  #{t['id']} [{t['status']}] {t['side']} {t['symbol']} | Size: ${t['sizeUsd']} | Entry: ${t['entryPrice']} | PnL: {pnl}")
+                pnl = t.get("realizedPnl", t.get("realized_pnl")) if t.get("status") == "CLOSED" else "OPEN"
+                sz = t.get("sizeUsd", t.get("size_usd", 0))
+                ep = t.get("entryPrice", t.get("entry_price", 0))
+                print(f"  #{t['id']} [{t['status']}] {t['side']} {t['symbol']} | Size: ${sz} | Entry: ${ep} | PnL: {pnl}")
 
     elif action == "open":
+        sym = (args.symbol or "BTCUSDT").upper().strip()
+        entry_p = float(args.entry) if args.entry else 0.0
+        if not entry_p:
+            try:
+                k = get_klines(sym, "1h", limit=5)
+                c = k.get("candles", [])
+                if c:
+                    entry_p = float(c[-1]["close"])
+            except Exception:
+                entry_p = 0.0
+
         payload = {
-            "symbol": (args.symbol or "BTCUSDT").upper().strip(),
+            "symbol": sym,
             "side": args.side.upper().strip(),
             "orderType": args.order_type.upper().strip(),
-            "entryPrice": float(args.entry) if args.entry else 0.0,
+            "entryPrice": entry_p,
             "slPrice": float(args.sl) if args.sl else None,
             "tpPrice": float(args.tp) if args.tp else None,
             "sizeUsd": float(args.size or 1000.0)
@@ -505,6 +538,19 @@ def cmd_trade(args: argparse.Namespace):
 
     elif action == "close":
         exit_p = float(args.exit_price) if args.exit_price else 0.0
+        if not exit_p:
+            try:
+                all_t = get_paper_trades()
+                matched = next((t for t in all_t if t["id"] == int(args.id)), None)
+                if matched:
+                    sym = matched.get("symbol", "BTCUSDT")
+                    k = get_klines(sym, "1h", limit=5)
+                    c = k.get("candles", [])
+                    if c:
+                        exit_p = float(c[-1]["close"])
+            except Exception:
+                exit_p = 0.0
+
         reason = args.reason or "CLI Close"
         res = close_paper_trade(int(args.id), exit_price=exit_p, reason=reason)
         send_browser_command("RELOAD_ALL")
@@ -526,6 +572,7 @@ def cmd_trade(args: argparse.Namespace):
 
 
 def cmd_alert(args: argparse.Namespace):
+    init_db()
     action = args.alert_action
 
     if action == "list":
@@ -535,7 +582,8 @@ def cmd_alert(args: argparse.Namespace):
         else:
             print(f"\n🔔 Price Alerts ({len(alerts)} records)")
             for a in alerts:
-                print(f"  #{a['id']} {a['symbol']} [{a['condition']}] @ ${a.get('targetPrice', 0)} ({a.get('message', '')})")
+                target_p = a.get("targetPrice", a.get("target_price", 0))
+                print(f"  #{a['id']} {a['symbol']} [{a['condition']}] @ ${target_p} ({a.get('message', '')})")
 
     elif action == "add":
         payload = {
@@ -590,18 +638,18 @@ def cmd_ai(args: argparse.Namespace):
             print(f"Error fetching Venice models: {e}")
 
     elif action in ("analyze", "ask"):
-        if not api_key:
-            print("Error: Venice API Key required. Set VENICE_API_KEY environment variable or pass --api-key.")
-            return
-
         sym = (args.symbol or "BTCUSDT").upper().strip()
         tf = args.tf or "1h"
         model = args.model or "gemini-3-8-flash"
 
-        # If browser bridge is open, we can ask browser directly
+        # If browser bridge is open, we can ask browser directly (it uses local browser API key)
         if args.browser:
             sent = send_browser_command("RUN_AI_ANALYSIS", {"prompt": args.prompt, "symbol": sym})
             print(f"Dispatched AI analysis to live browser ({sym}) -> {'Success ✅' if sent else 'Failed'}")
+            return
+
+        if not api_key:
+            print("Error: Venice API Key required. Set VENICE_API_KEY environment variable or pass --api-key.")
             return
 
         # Prepare context from market data

@@ -429,7 +429,7 @@
         const scanned = [];
         for (const sym of symbols) {
           try {
-            const resp = await this.app.apiFetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=60`);
+            const resp = await this.app.apiFetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=120`);
             if (!resp.ok) continue;
             const data = await resp.json();
             const candles = data.candles;
@@ -475,10 +475,10 @@
             // Composite technical score (-5 to +5)
             let score = 0;
             if (lastRsi !== null) {
-              if (lastRsi > 50) score += 1;
               if (lastRsi <= 35) score += 2; // oversold bounce opportunity
-              if (lastRsi < 50) score -= 1;
-              if (lastRsi >= 65) score -= 2; // overbought risk
+              else if (lastRsi >= 65) score -= 2; // overbought risk
+              else if (lastRsi > 55) score += 1;
+              else if (lastRsi < 45) score -= 1;
             }
             if (lastEma9 !== null && lastEma21 !== null) {
               if (lastEma9 > lastEma21) score += 2;
@@ -576,6 +576,10 @@
           }
           if (profitFactorEl) profitFactorEl.textContent = profitFactor.toFixed(2);
 
+          const esc = (this.app && typeof this.app.escapeHtml === 'function')
+            ? this.app.escapeHtml.bind(this.app)
+            : (s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
+
           // 2. Setup Tag Breakdown
           if (tagBreakdownEl) {
             const tags = ['Breakout', 'Pullback', 'MeanReversion', 'Scalp', 'Other'];
@@ -600,7 +604,7 @@
                 const pnlCol = s.pnl >= 0 ? '#10b981' : '#ef4444';
                 return `
                   <div style="display: flex; justify-content: space-between; align-items: center; padding: 3px 6px; background: rgba(255,255,255,0.02); border-radius: 4px;">
-                    <span style="font-weight: 600; color: #38bdf8;">🏷️ ${tg}</span>
+                    <span style="font-weight: 600; color: #38bdf8;">🏷️ ${esc(tg)}</span>
                     <span>${s.count} trades | WR: <strong style="color: ${wr >= 50 ? '#10b981' : '#ef4444'}">${wr.toFixed(0)}%</strong> | PnL: <strong style="color: ${pnlCol}">${s.pnl >= 0 ? '+' : ''}$${s.pnl.toFixed(2)}</strong></span>
                   </div>
                 `;
@@ -610,10 +614,19 @@
 
           // 3. Calendar Heatmap Grid (Last 28 Days)
           if (heatmapGridEl) {
+            const formatLocalDate = (d) => {
+              const y = d.getFullYear();
+              const m = String(d.getMonth() + 1).padStart(2, '0');
+              const day = String(d.getDate()).padStart(2, '0');
+              return `${y}-${m}-${day}`;
+            };
+
             const dailyPnl = {};
             closedTrades.forEach(t => {
-              const dateKey = (t.closed_at || t.opened_at || '').slice(0, 10);
-              if (dateKey) {
+              const ts = t.closed_at || t.opened_at;
+              if (ts) {
+                const d = new Date(ts);
+                const dateKey = !isNaN(d.getTime()) ? formatLocalDate(d) : String(ts).slice(0, 10);
                 dailyPnl[dateKey] = (dailyPnl[dateKey] || 0) + (t.realized_pnl || 0);
               }
             });
@@ -621,8 +634,8 @@
             const days = [];
             const now = new Date();
             for (let i = 27; i >= 0; i--) {
-              const d = new Date(now.getTime() - i * 86400000);
-              const key = d.toISOString().slice(0, 10);
+              const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+              const key = formatLocalDate(d);
               days.push({
                 date: key,
                 dayName: d.toLocaleDateString(undefined, { weekday: 'short' }),
@@ -671,7 +684,6 @@
             return;
           }
 
-          const esc = this.app.escapeHtml || (s => String(s));
           tbody.innerHTML = closedTrades.map(t => {
             const isLong = (t.side || '').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
             const pnl = t.realized_pnl || 0;
