@@ -5729,8 +5729,11 @@
     const indMappings = [
       // Overlays (19)
       { id: 'ind-ema-20', type: 'EMA', overlay: true, params: { length: 20, color: '#3b82f6', width: 1.8 } },
+      { id: 'ind-ema-21', type: 'EMA', overlay: true, params: { length: 21, color: '#38bdf8', width: 2.0 } },
       { id: 'ind-ema-50', type: 'EMA', overlay: true, params: { length: 50, color: '#f59e0b', width: 1.8 } },
+      { id: 'ind-ema-55', type: 'EMA', overlay: true, params: { length: 55, color: '#f59e0b', width: 2.0 } },
       { id: 'ind-ema-200', type: 'EMA', overlay: true, params: { length: 200, color: '#a855f7', width: 2.2 } },
+      { id: 'ind-ema-cross', type: 'EMA_CROSS', overlay: true, params: { fast: 21, slow: 55 } },
       { id: 'ind-sma-20', type: 'SMA', overlay: true, params: { length: 20, color: '#06b6d4', width: 1.8 } },
       { id: 'ind-sma-50', type: 'SMA', overlay: true, params: { length: 50, color: '#ec4899', width: 1.8 } },
       { id: 'ind-sma-200', type: 'SMA', overlay: true, params: { length: 200, color: '#eab308', width: 2.2 } },
@@ -6010,6 +6013,11 @@
           } else if (type === 'EMA') {
             const p = params.length || 20;
             indColumns.push({ label: `EMA(${p})`, values: IndicatorsEngine.ema(closes, p) });
+          } else if (type === 'EMA_CROSS') {
+            const f = params.fast || 21;
+            const s = params.slow || 55;
+            indColumns.push({ label: `EMA Fast(${f})`, values: IndicatorsEngine.ema(closes, f) });
+            indColumns.push({ label: `EMA Slow(${s})`, values: IndicatorsEngine.ema(closes, s) });
           } else if (type === 'SMA') {
             const p = params.length || 20;
             indColumns.push({ label: `SMA(${p})`, values: IndicatorsEngine.sma(closes, p) });
@@ -7342,6 +7350,17 @@
           <input type="number" id="ind-set-stoch-dsm" class="form-input" min="1" max="50" value="${p.smoothD || 3}">
         </div>
       `;
+    } else if (type === 'EMA_CROSS') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Fast EMA</label>
+          <input type="number" id="ind-set-cross-fast" class="form-input" min="2" max="200" value="${p.fast || 21}">
+        </div>
+        <div class="field">
+          <label>Slow EMA</label>
+          <input type="number" id="ind-set-cross-slow" class="form-input" min="5" max="500" value="${p.slow || 55}">
+        </div>
+      `;
     } else {
       if (p.length !== undefined || ind.length !== undefined) {
         fieldsHtml += `
@@ -7557,6 +7576,11 @@
         if (!isNaN(per)) p.period = per;
         if (!isNaN(k)) p.smoothK = k;
         if (!isNaN(d)) p.smoothD = d;
+      } else if (type === 'EMA_CROSS') {
+        const f = parseInt(dialog.querySelector('#ind-set-cross-fast')?.value);
+        const s = parseInt(dialog.querySelector('#ind-set-cross-slow')?.value);
+        if (!isNaN(f)) p.fast = f;
+        if (!isNaN(s)) p.slow = s;
       } else {
         const lenInput = dialog.querySelector('#ind-set-length');
         if (lenInput) {

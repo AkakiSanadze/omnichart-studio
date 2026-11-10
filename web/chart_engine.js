@@ -2013,6 +2013,62 @@ class ChartPane {
           cache.overlays.set(indKey, line);
         }
         this._drawLineSeries(line, visRange, priceRange, areaH, params.color || '#3b82f6', params.width || 1.8);
+      } else if (ind.type === 'EMA_CROSS') {
+        const fastPeriod = params.fast || 21;
+        const slowPeriod = params.slow || 55;
+        let crossData = cache.overlays.get(indKey);
+        if (!crossData) {
+          const fast = IndicatorsEngine.ema(closes, fastPeriod);
+          const slow = IndicatorsEngine.ema(closes, slowPeriod);
+          crossData = { fast, slow };
+          cache.overlays.set(indKey, crossData);
+        }
+        if (!candles || candles.length < 60) continue;
+
+        this._drawLineSeries(crossData.fast, visRange, priceRange, areaH, '#38bdf8', 2.0);
+        this._drawLineSeries(crossData.slow, visRange, priceRange, areaH, '#f59e0b', 2.0);
+
+        const ctx = this.ctx;
+        ctx.save();
+        for (let i = Math.max(1, visRange.start); i <= visRange.end; i++) {
+          if (i >= candles.length) continue;
+          const f = crossData.fast[i], fPrev = crossData.fast[i - 1];
+          const s = crossData.slow[i], sPrev = crossData.slow[i - 1];
+          if (f === null || fPrev === null || s === null || sPrev === null || isNaN(f) || isNaN(fPrev) || isNaN(s) || isNaN(sPrev)) continue;
+
+          const isBuy = f > s && fPrev <= sPrev;
+          const isSell = f < s && fPrev >= sPrev;
+          if (!isBuy && !isSell) continue;
+
+          const c = candles[i];
+          if (!c) continue;
+          const x = this.barIndexToX(i);
+          const color = isBuy ? '#22c55e' : '#ef4444';
+          const text = isBuy ? 'BUY' : 'SELL';
+          const isAbove = isSell;
+
+          const y = this.priceToY(isAbove ? c.high : c.low, priceRange, areaH);
+          const targetY = isAbove ? y - 16 : y + 16;
+
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          if (isAbove) {
+            ctx.moveTo(x, targetY + 6);
+            ctx.lineTo(x - 5, targetY - 4);
+            ctx.lineTo(x + 5, targetY - 4);
+          } else {
+            ctx.moveTo(x, targetY - 6);
+            ctx.lineTo(x - 5, targetY + 4);
+            ctx.lineTo(x + 5, targetY + 4);
+          }
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.font = '9px JetBrains Mono, monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(text, x, isAbove ? targetY - 8 : targetY + 16);
+        }
+        ctx.restore();
       } else if (ind.type === 'BB') {
         let bb = cache.overlays.get(indKey);
         if (!bb) {
@@ -4659,7 +4715,7 @@ class ChartPane {
         const isHidden = !!ind.hidden;
         const isSubpane = ind.overlay === false;
         const params = ind.params || {};
-        const color = ind.color || params.color || '#3b82f6';
+        const color = ind.color || params.color || (ind.type === 'EMA_CROSS' ? '#38bdf8' : '#3b82f6');
         let label = '';
         let valText = '';
 
@@ -4671,6 +4727,10 @@ class ChartPane {
           label = `MTF EMA(${period}, ${higherTF})${isLdg ? ' (loading…)' : ''}`;
         } else if (ind.type === 'HALVING_PROFIT') {
           label = 'Bitcoin Halving Profit Cycle';
+        } else if (ind.type === 'EMA_CROSS') {
+          const f = params.fast || 21;
+          const s = params.slow || 55;
+          label = ind.name || `EMA ${f}/${s} სიგნალი`;
         } else {
           const indName = String(ind.name || ind.title || ind.type || ind.id || 'Indicator').toUpperCase();
           const paramLen = params.length || params.period || params.fast || ind.length || ind.period || ind.fast || '';
@@ -4685,6 +4745,12 @@ class ChartPane {
               if (k.startsWith(indKey)) { series = v; break; }
             }
           }
+          if (!series && ind.type === 'EMA_CROSS' && cache.closes) {
+            const fast = IndicatorsEngine.ema(cache.closes, params.fast || 21);
+            const slow = IndicatorsEngine.ema(cache.closes, params.slow || 55);
+            series = { fast, slow };
+            cache.overlays.set(indKey, series);
+          }
           let v = null;
           if (Array.isArray(series)) {
             v = series[hoverIdx];
@@ -4692,6 +4758,13 @@ class ChartPane {
             if (Array.isArray(series.supertrend)) v = series.supertrend[hoverIdx];
             else if (Array.isArray(series.middle)) v = series.middle[hoverIdx];
             else if (Array.isArray(series.sar)) v = series.sar[hoverIdx];
+            else if (Array.isArray(series.fast) && Array.isArray(series.slow)) {
+              const fVal = series.fast[hoverIdx];
+              const sVal = series.slow[hoverIdx];
+              if (fVal !== null && sVal !== null && !isNaN(fVal) && !isNaN(sVal)) {
+                v = fVal - sVal;
+              }
+            }
           }
           if (v !== null && v !== undefined && !isNaN(v)) {
             valText = `: ${this.formatPrice(v)}`;
