@@ -73,320 +73,93 @@ YAHOO_INTERVAL_MAP = {
 }
 
 
+_CACHED_SSL_CTX = None
+
+
 def _get_ssl_context():
+    global _CACHED_SSL_CTX
+    if _CACHED_SSL_CTX is not None:
+        return _CACHED_SSL_CTX
     try:
         import certifi
-        return ssl.create_default_context(cafile=certifi.where())
+        _CACHED_SSL_CTX = ssl.create_default_context(cafile=certifi.where())
     except Exception:
-        pass
-    return ssl.create_default_context()
+        _CACHED_SSL_CTX = ssl.create_default_context()
+    return _CACHED_SSL_CTX
+
+
+def _yf_bucket_key(ts: int, tf: str):
+    dt = datetime.fromtimestamp(int(ts), tz=timezone.utc)
+    low_tf = tf.lower()
+    if low_tf == "3m":
+        return f"{dt.strftime('%Y-%m-%d_%H')}_{dt.minute // 3}"
+    if low_tf == "45m":
+        return (int(ts) // 2700) * 2700
+    if low_tf in ("2h", "3h", "4h", "6h", "12h"):
+        hrs = int(low_tf[:-1])
+        return f"{dt.strftime('%Y-%m-%d')}_{dt.hour // hrs}"
+    if low_tf == "3d":
+        return int(ts) // (3 * 86400)
+    if low_tf == "5d":
+        return int(ts) // (5 * 86400)
+    if low_tf == "2w":
+        return int(ts) // (14 * 86400)
+    if tf == "3M":
+        return f"{dt.year}-Q{(dt.month - 1) // 3}"
+    if tf == "6M":
+        return f"{dt.year}-H{(dt.month - 1) // 6}"
+    if low_tf == "1y":
+        return f"{dt.year}"
+    return None
+
+
+_YF_MIN_AVG_STEP = {
+    "3m": 160, "45m": 2500, "2h": 6500, "3h": 10000, "4h": 13000,
+    "6h": 20000, "12h": 40000, "3d": 200000, "3D": 200000,
+    "5d": 350000, "5D": 350000, "2w": 1000000, "2W": 1000000,
+    "3M": 6000000, "6M": 13000000, "1y": 28000000, "1Y": 28000000,
+}
 
 
 def aggregate_yahoo_candles(candles: list, interval: str) -> list:
-    if not candles:
+    if not candles or len(candles) < 2:
         return candles
 
-    raw_int = interval.strip()
-    avg_step = (candles[-1][0] - candles[0][0]) / (len(candles) - 1) if len(candles) > 1 else 0
+    raw_int = (interval or "").strip()
+    min_step = _YF_MIN_AVG_STEP.get(raw_int)
+    if min_step is None:
+        return candles
 
-    # 3m aggregation from 1m bars
-    if raw_int == "3m" and len(candles) > 1:
-        if avg_step >= 160:  # Already 3m bars
+    avg_step = (candles[-1][0] - candles[0][0]) / (len(candles) - 1)
+    if avg_step >= min_step:
+        return candles
+    if raw_int in ("3d", "3D") and (candles[1][0] - candles[0][0]) >= 170000:
+        return candles
+
+    groups = {}
+    order = []
+    for c in candles:
+        key = _yf_bucket_key(c[0], raw_int)
+        if key is None:
             return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
-            date_hour = dt.strftime("%Y-%m-%d_%H")
-            slot = dt.minute // 3
-            key = f"{date_hour}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append([
-                chunk[0][0],
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        return agg
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(c)
 
-    # 45m aggregation from 15m bars
-    if raw_int.lower() == "45m" and len(candles) > 1:
-        if avg_step >= 2500:  # Already 45m bars
-            return candles
-        groups = {}
-        order = []
-        for c in candles:
-            slot_ts = (int(c[0]) // 2700) * 2700
-            if slot_ts not in groups:
-                groups[slot_ts] = []
-                order.append(slot_ts)
-            groups[slot_ts].append(c)
-        agg = []
-        for slot_ts in order:
-            chunk = groups[slot_ts]
-            agg.append([
-                slot_ts,
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        return agg
-
-    # 2h aggregation from 1h bars
-    if raw_int.lower() == "2h" and len(candles) > 1:
-        if avg_step >= 6500:  # Already 2h bars
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
-            date_key = dt.strftime("%Y-%m-%d")
-            slot = dt.hour // 2
-            key = f"{date_key}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append([
-                chunk[0][0],
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        return agg
-
-    # 3h aggregation from 1h bars
-    if raw_int.lower() == "3h" and len(candles) > 1:
-        if avg_step >= 10000:  # Already 3h bars
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
-            date_key = dt.strftime("%Y-%m-%d")
-            slot = dt.hour // 3
-            key = f"{date_key}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append([
-                chunk[0][0],
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        return agg
-
-    # 4h aggregation from 1h bars respecting daily session boundaries
-    if raw_int.lower() == "4h" and len(candles) > 1:
-        if avg_step >= 13000:  # Already 4h bars
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
-            date_key = dt.strftime("%Y-%m-%d")
-            slot = dt.hour // 4
-            key = f"{date_key}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append([
-                chunk[0][0],
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        return agg
-
-    # 6h aggregation from 1h bars
-    if raw_int.lower() == "6h" and len(candles) > 1:
-        if avg_step >= 20000:  # Already 6h bars
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
-            date_key = dt.strftime("%Y-%m-%d")
-            slot = dt.hour // 6
-            key = f"{date_key}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append([
-                chunk[0][0],
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        return agg
-
-    # 12h aggregation from 1h bars
-    if raw_int.lower() == "12h" and len(candles) > 1:
-        if avg_step >= 40000:  # Already 12h bars
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
-            date_key = dt.strftime("%Y-%m-%d")
-            slot = dt.hour // 12
-            key = f"{date_key}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append([
-                chunk[0][0],
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        return agg
-
-    # 3d aggregation from 1d bars
-    if raw_int in ("3d", "3D") and len(candles) >= 3:
-        if avg_step >= 200000:  # Already 3d bars
-            return candles
-        agg = []
-        for idx in range(0, len(candles), 3):
-            chunk = candles[idx:idx + 3]
-            agg.append([
-                chunk[0][0],
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        return agg
-
-    # 5d aggregation from 1d bars
-    if raw_int in ("5d", "5D") and len(candles) >= 5:
-        if avg_step >= 350000:  # Already 5d bars
-            return candles
-        agg = []
-        for idx in range(0, len(candles), 5):
-            chunk = candles[idx:idx + 5]
-            agg.append([
-                chunk[0][0],
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        return agg
-
-    # 2w aggregation from 1wk bars
-    if raw_int in ("2w", "2W") and len(candles) >= 2:
-        if avg_step >= 1000000:  # Already 2w bars
-            return candles
-        agg = []
-        for idx in range(0, len(candles), 2):
-            chunk = candles[idx:idx + 2]
-            agg.append([
-                chunk[0][0],
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        return agg
-
-    # 3M aggregation from 1mo bars
-    if raw_int == "3M":
-        if avg_step >= 6000000:
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
-            q = (dt.month - 1) // 3
-            key = f"{dt.year}-Q{q}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append([
-                chunk[0][0],
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        return agg
-
-    # 6M aggregation from 1mo bars
-    if raw_int == "6M":
-        if avg_step >= 13000000:
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
-            half = (dt.month - 1) // 6
-            key = f"{dt.year}-H{half}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append([
-                chunk[0][0],
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        return agg
-
-    # 1Y aggregation from 1mo bars
-    if raw_int in ("1y", "1Y"):
-        if avg_step >= 28000000:
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c[0], tz=timezone.utc)
-            key = f"{dt.year}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append([
-                chunk[0][0],
-                chunk[0][1],
-                max(x[2] for x in chunk),
-                min(x[3] for x in chunk),
-                chunk[-1][4],
-                round(sum(x[5] for x in chunk), 2)
-            ])
-        return agg
-
-    return candles
+    agg = []
+    for key in order:
+        chunk = groups[key]
+        bar_time = key if (raw_int.lower() == "45m" and isinstance(key, int)) else chunk[0][0]
+        agg.append([
+            bar_time,
+            chunk[0][1],
+            max(x[2] for x in chunk),
+            min(x[3] for x in chunk),
+            chunk[-1][4],
+            round(sum(x[5] for x in chunk), 2)
+        ])
+    return agg
 
 
 def _fetch_yahoo_chart(symbol: str, interval: str = "1d", range_param: str = None) -> dict:

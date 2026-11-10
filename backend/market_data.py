@@ -46,15 +46,7 @@ def _get_ssl_context():
         return _CACHED_SSL_CTX
     except Exception:
         pass
-    try:
-        _CACHED_SSL_CTX = ssl.create_default_context()
-        return _CACHED_SSL_CTX
-    except Exception:
-        pass
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    _CACHED_SSL_CTX = ctx
+    _CACHED_SSL_CTX = ssl.create_default_context()
     return _CACHED_SSL_CTX
 
 
@@ -180,312 +172,76 @@ YAHOO_INTERVAL_MAP = {
 }
 
 
+def _candle_bucket_key(ts: int, tf: str):
+    dt = datetime.fromtimestamp(int(ts), tz=timezone.utc)
+    low_tf = tf.lower()
+    if low_tf == "3m":
+        return f"{dt.strftime('%Y-%m-%d_%H')}_{dt.minute // 3}"
+    if low_tf == "45m":
+        return (int(ts) // 2700) * 2700
+    if low_tf in ("2h", "3h", "4h", "6h", "12h"):
+        hrs = int(low_tf[:-1])
+        return f"{dt.strftime('%Y-%m-%d')}_{dt.hour // hrs}"
+    if low_tf == "3d":
+        return int(ts) // (3 * 86400)
+    if low_tf == "5d":
+        return int(ts) // (5 * 86400)
+    if low_tf == "2w":
+        return int(ts) // (14 * 86400)
+    if tf == "3M":
+        return f"{dt.year}-Q{(dt.month - 1) // 3}"
+    if tf == "6M":
+        return f"{dt.year}-H{(dt.month - 1) // 6}"
+    if low_tf == "1y":
+        return f"{dt.year}"
+    return None
+
+
+_MIN_AVG_STEP = {
+    "3m": 160, "45m": 2500, "2h": 6500, "3h": 10000, "4h": 13000,
+    "6h": 20000, "12h": 40000, "3d": 200000, "3D": 200000,
+    "5d": 350000, "5D": 350000, "2w": 1000000, "2W": 1000000,
+    "3M": 6000000, "6M": 13000000, "1y": 28000000, "1Y": 28000000,
+}
+
+
 def aggregate_candles(candles: list, interval: str) -> list:
-    if not candles:
+    if not candles or len(candles) < 2:
+        return candles
+    tf = (interval or "").strip()
+    min_step = _MIN_AVG_STEP.get(tf)
+    if min_step is None:
+        return candles
+    avg_step = (candles[-1]["time"] - candles[0]["time"]) / (len(candles) - 1)
+    if avg_step >= min_step:
+        return candles
+    if tf in ("3d", "3D") and (candles[1]["time"] - candles[0]["time"]) >= 170000:
         return candles
 
-    tf = interval.strip()
-    avg_step = (candles[-1]["time"] - candles[0]["time"]) / (len(candles) - 1) if len(candles) > 1 else 0
-
-    # 3m from 1m bars
-    if tf == "3m" and len(candles) > 1:
-        if avg_step >= 160:  # Already 3m bars
+    groups = {}
+    order = []
+    for c in candles:
+        key = _candle_bucket_key(c["time"], tf)
+        if key is None:
             return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
-            date_hour = dt.strftime("%Y-%m-%d_%H")
-            slot = dt.minute // 3
-            key = f"{date_hour}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append({
-                "time": chunk[0]["time"],
-                "open": chunk[0]["open"],
-                "high": max(x["high"] for x in chunk),
-                "low": min(x["low"] for x in chunk),
-                "close": chunk[-1]["close"],
-                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
-            })
-        return agg
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(c)
 
-    # 45m from 15m bars
-    if tf.lower() == "45m" and len(candles) > 1:
-        if avg_step >= 2500:  # Already 45m bars
-            return candles
-        groups = {}
-        order = []
-        for c in candles:
-            slot_ts = (int(c["time"]) // 2700) * 2700
-            if slot_ts not in groups:
-                groups[slot_ts] = []
-                order.append(slot_ts)
-            groups[slot_ts].append(c)
-        agg = []
-        for slot_ts in order:
-            chunk = groups[slot_ts]
-            agg.append({
-                "time": slot_ts,
-                "open": chunk[0]["open"],
-                "high": max(x["high"] for x in chunk),
-                "low": min(x["low"] for x in chunk),
-                "close": chunk[-1]["close"],
-                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
-            })
-        return agg
-
-    # 2h from 1h bars
-    if tf.lower() == "2h" and len(candles) > 1:
-        if avg_step >= 6500:  # Already 2h bars
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
-            date_key = dt.strftime("%Y-%m-%d")
-            slot = dt.hour // 2
-            key = f"{date_key}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append({
-                "time": chunk[0]["time"],
-                "open": chunk[0]["open"],
-                "high": max(x["high"] for x in chunk),
-                "low": min(x["low"] for x in chunk),
-                "close": chunk[-1]["close"],
-                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
-            })
-        return agg
-
-    # 3h from 1h bars
-    if tf.lower() == "3h" and len(candles) > 1:
-        if avg_step >= 10000:  # Already 3h bars
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
-            date_key = dt.strftime("%Y-%m-%d")
-            slot = dt.hour // 3
-            key = f"{date_key}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append({
-                "time": chunk[0]["time"],
-                "open": chunk[0]["open"],
-                "high": max(x["high"] for x in chunk),
-                "low": min(x["low"] for x in chunk),
-                "close": chunk[-1]["close"],
-                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
-            })
-        return agg
-
-    # 4h from 1h bars respecting daily session boundaries
-    if tf.lower() == "4h" and len(candles) > 1:
-        if avg_step >= 13000:  # Already 4h bars
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
-            date_key = dt.strftime("%Y-%m-%d")
-            slot = dt.hour // 4
-            key = f"{date_key}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append({
-                "time": chunk[0]["time"],
-                "open": chunk[0]["open"],
-                "high": max(x["high"] for x in chunk),
-                "low": min(x["low"] for x in chunk),
-                "close": chunk[-1]["close"],
-                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
-            })
-        return agg
-
-    # 6h from 1h bars
-    if tf.lower() == "6h" and len(candles) > 1:
-        if avg_step >= 20000:  # Already 6h bars
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
-            date_key = dt.strftime("%Y-%m-%d")
-            slot = dt.hour // 6
-            key = f"{date_key}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append({
-                "time": chunk[0]["time"],
-                "open": chunk[0]["open"],
-                "high": max(x["high"] for x in chunk),
-                "low": min(x["low"] for x in chunk),
-                "close": chunk[-1]["close"],
-                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
-            })
-        return agg
-
-    # 12h from 1h bars
-    if tf.lower() == "12h" and len(candles) > 1:
-        if avg_step >= 40000:  # Already 12h bars
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
-            date_key = dt.strftime("%Y-%m-%d")
-            slot = dt.hour // 12
-            key = f"{date_key}_{slot}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append({
-                "time": chunk[0]["time"],
-                "open": chunk[0]["open"],
-                "high": max(x["high"] for x in chunk),
-                "low": min(x["low"] for x in chunk),
-                "close": chunk[-1]["close"],
-                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
-            })
-        return agg
-
-    # 3d from 1d bars (when daily bars were fetched)
-    if tf in ("3d", "3D") and len(candles) >= 3:
-        if avg_step >= 200000:  # Already 3d bars
-            return candles
-        if len(candles) > 1 and (candles[1]["time"] - candles[0]["time"]) < 170000:
-            agg = []
-            for idx in range(0, len(candles), 3):
-                chunk = candles[idx:idx + 3]
-                agg.append({
-                    "time": chunk[0]["time"],
-                    "open": chunk[0]["open"],
-                    "high": max(x["high"] for x in chunk),
-                    "low": min(x["low"] for x in chunk),
-                    "close": chunk[-1]["close"],
-                    "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
-                })
-            return agg
-
-    # 5d from 1d bars
-    if tf in ("5d", "5D") and len(candles) >= 5:
-        if avg_step >= 350000:  # Already 5d bars
-            return candles
-        agg = []
-        for idx in range(0, len(candles), 5):
-            chunk = candles[idx:idx + 5]
-            agg.append({
-                "time": chunk[0]["time"],
-                "open": chunk[0]["open"],
-                "high": max(x["high"] for x in chunk),
-                "low": min(x["low"] for x in chunk),
-                "close": chunk[-1]["close"],
-                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
-            })
-        return agg
-
-    # 2w from 1w bars
-    if tf in ("2w", "2W") and len(candles) >= 2:
-        if avg_step >= 1000000:  # Already 2w bars
-            return candles
-        agg = []
-        for idx in range(0, len(candles), 2):
-            chunk = candles[idx:idx + 2]
-            agg.append({
-                "time": chunk[0]["time"],
-                "open": chunk[0]["open"],
-                "high": max(x["high"] for x in chunk),
-                "low": min(x["low"] for x in chunk),
-                "close": chunk[-1]["close"],
-                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
-            })
-        return agg
-
-    # 3M (quarterly) from 1M bars
-    if tf == "3M":
-        if avg_step >= 6000000:
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
-            q = (dt.month - 1) // 3
-            key = f"{dt.year}-Q{q}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append({
-                "time": chunk[0]["time"],
-                "open": chunk[0]["open"],
-                "high": max(x["high"] for x in chunk),
-                "low": min(x["low"] for x in chunk),
-                "close": chunk[-1]["close"],
-                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
-            })
-        return agg
-
-    # 6M (semi-annual) from 1M bars
-    if tf == "6M":
-        if avg_step >= 13000000:
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
-            half = (dt.month - 1) // 6
-            key = f"{dt.year}-H{half}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append({
-                "time": chunk[0]["time"],
-                "open": chunk[0]["open"],
-                "high": max(x["high"] for x in chunk),
-                "low": min(x["low"] for x in chunk),
-                "close": chunk[-1]["close"],
-                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
-            })
-        return agg
-
-    # 1Y (yearly) from 1M bars
-    if tf in ("1y", "1Y"):
-        if avg_step >= 28000000:
-            return candles
-        groups = {}
-        for c in candles:
-            dt = datetime.fromtimestamp(c["time"], tz=timezone.utc)
-            key = f"{dt.year}"
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(c)
-        agg = []
-        for chunk in groups.values():
-            agg.append({
-                "time": chunk[0]["time"],
-                "open": chunk[0]["open"],
-                "high": max(x["high"] for x in chunk),
-                "low": min(x["low"] for x in chunk),
-                "close": chunk[-1]["close"],
-                "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
-            })
-        return agg
-
-    return candles
+    agg = []
+    for key in order:
+        chunk = groups[key]
+        bar_time = key if (tf.lower() == "45m" and isinstance(key, int)) else chunk[0]["time"]
+        agg.append({
+            "time": bar_time,
+            "open": chunk[0]["open"],
+            "high": max(x["high"] for x in chunk),
+            "low": min(x["low"] for x in chunk),
+            "close": chunk[-1]["close"],
+            "volume": round(sum(x.get("volume", 0) for x in chunk), 2)
+        })
+    return agg
 
 
 def fetch_binance_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: int = None) -> list:
@@ -906,6 +662,10 @@ def _analyze_orderbook(symbol: str, bids: list, asks: list, source: str = "BINAN
     best_bid = bids[0][0] if bids else 0.0
     best_ask = asks[0][0] if asks else 0.0
     spread = best_ask - best_bid if (best_ask and best_bid) else 0.0
+    mid_price = ((best_bid + best_ask) / 2.0) if (best_bid and best_ask) else 0.0
+    spread_pct = round((spread / mid_price) * 100.0, 4) if mid_price > 0 else 0.0
+    avg_level_usd = (denom / max(1, len(bids) + len(asks))) if denom > 0 else 0.0
+    whale_threshold = round(avg_level_usd * 3.5, 2)
 
     return {
         "symbol": symbol,
@@ -913,6 +673,8 @@ def _analyze_orderbook(symbol: str, bids: list, asks: list, source: str = "BINAN
         "bestBid": best_bid,
         "bestAsk": best_ask,
         "spread": round(spread, 6),
+        "spreadPct": spread_pct,
+        "whaleThreshold": whale_threshold,
         "totalBidQty": round(total_bid_qty, 4),
         "totalAskQty": round(total_ask_qty, 4),
         "totalBidUsd": round(total_bid_usd, 2),
@@ -1406,5 +1168,4 @@ def get_futures_metrics(symbol: str = "BTCUSDT", metric: str = "all", interval: 
         result["longShortRatio"] = ls_data
 
     _cache_set(cache_key, result)
-    return result
     return result

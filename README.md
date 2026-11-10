@@ -155,23 +155,35 @@ OmniChart Studio შექმნილია უნიკალური ორ�
 
 ```
 Tradingview Copy/
+├── omnichart             # 🤖 CLI ხელსაწყო (ავტონომიური აგენტებისთვის & ტერმინალისთვის)
 ├── api/
+│   ├── calendar.py       # Vercel Serverless ეკონომიკური კალენდარი (ForexFactory / stdlib)
 │   └── yahoo.py          # Vercel Serverless პროქსი აქციებისა და ფორექსისთვის (Python stdlib)
 ├── backend/
+│   ├── cli.py            # CLI Runner & ავტონომიური აგენტის ბრძანებების ხიდი
 │   ├── database.py       # SQLite მოდული (Workspaces, Drawings, Scripts, Trades, Alerts)
-│   ├── market_data.py    # Multi-asset მონაცემთა აგრეგატორი (Crypto, Stocks, Forex, CSV)
+│   ├── market_data.py    # Multi-asset მონაცემთა აგრეგატორი (Crypto, Stocks, Forex, Orderbook)
 │   └── server.py         # Multi-threaded HTTP & REST API სერვერი (:8788)
 ├── web/
-│   ├── index.html        # სრული სამუშაო გარემო Native Dialog მოდალებით
-│   ├── styles.css        # მუქი ტერმინალის (#0b0e14/#151922) სტილები
-│   ├── indicators_engine.js # მათემატიკური ინდიკატორები და Custom Script DSL
-│   ├── chart_engine.js   # Canvas ჩარტ-ძრავა (VPVR, Walls, Drawings, Subpanes)
+│   ├── index.html        # სრული სამუშაო გარემო Native Dialog მოდალებით & დოკ-პანელებით
+│   ├── styles.css        # Dark & Light თემების სრული სტილები და კომპონენტები
 │   ├── app.js            # Workspace კოორდინატორი, ცენტრალური API ადაპტერი & WebSocket ნაკადები
-│   └── pro_features.js   # Backup, Smart Alerts 2.0, Screener, Journal, Palette & Timezone მოდულები
+│   ├── chart_engine.js   # Canvas ჩარტ-ძრავა (VPVR, Walls, Drawings, Subpanes, Replay)
+│   ├── indicators_engine.js # მათემატიკური ინდიკატორები და Custom Script DSL
+│   ├── pro_features.js   # Backup, Smart Alerts 2.0, Screener, Journal, Palette & Calendar
+│   ├── venice_ai.js      # Venice.ai ინტეგრაცია (AI Studio, Reasoning, Auto-draw)
+│   ├── sw.js             # PWA Service Worker (Offline & Cache ინვალიდაცია)
+│   ├── manifest.json     # PWA Web App Manifest
+│   └── icons/            # აპლიკაციის SVG & PNG იკონები
 ├── tests/
-│   └── test_studio.py    # ავტომატიზებული იუნიტ ტესტები
+│   ├── test_studio.py          # ბექენდისა და API-ის ძირითადი ტესტები
+│   ├── test_new_features.py    # მონაცემთა ბაზისა და სერვერის ახალი ფუნქციების ტესტები
+│   ├── test_venice_and_cli.py  # CLI-ისა და Venice.ai ბრიჯის ტესტები
+│   ├── test_indicators_engine.js # ინდიკატორების მათემატიკური ტესტები
+│   ├── test_auto_theme.js      # ავტო-თემის დეტექციის ტესტები
+│   └── test_orderbook_alerts.js # ორდერბუკისა და ალერტების ვალიდაცია
 ├── data/
-│   └── tradingview_studio.db # ლოკალური მონაცემთა ბაზა
+│   └── tradingview_studio.db # ლოკალური მონაცემთა ბაზა (WAL რეჟიმი)
 ├── start_server.sh       # 1-კლიკიანი გამშვები სკრიპტი
 ├── vercel.json           # Vercel უწყვეტი განთავსების (Zero-Build) კონფიგურაცია
 └── README.md             # სახელმძღვანელო

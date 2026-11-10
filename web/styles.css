@@ -28,6 +28,9 @@ body[data-theme="dark"] {
   --color-bear: var(--color-bearish);
   --color-primary: var(--color-accent);
   --bg-hover: var(--bg-card-hover);
+  --bg-primary: var(--bg-main);
+  --text-primary: var(--text-main);
+  --color-text: var(--text-muted);
 
   --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', monospace;
@@ -2432,6 +2435,15 @@ body:not([data-theme="light"]) .tag-volume {
 }
 body:not([data-theme="light"]) .tag-custom {
   color: #fbbf24;
+}
+
+.tag-mtf {
+  background: rgba(236, 72, 153, 0.12);
+  color: #db2777;
+  border: 1px solid rgba(236, 72, 153, 0.3);
+}
+body:not([data-theme="light"]) .tag-mtf {
+  color: #f472b6;
 }
 
 /* Empty Search State */

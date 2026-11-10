@@ -925,9 +925,14 @@
 
     if (rawTf === '3d' || rawTf === '3D') {
       if (candles.length < 2 || avgStep >= 200000) return candles; // Already 3d bars
+      const groups = new Map();
+      candles.forEach(c => {
+        const key = Math.floor(c.time / (3 * 86400));
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(c);
+      });
       const agg = [];
-      for (let i = 0; i < candles.length; i += 3) {
-        const chunk = candles.slice(i, i + 3);
+      groups.forEach(chunk => {
         agg.push({
           time: chunk[0].time,
           open: chunk[0].open,
@@ -936,15 +941,20 @@
           close: chunk[chunk.length - 1].close,
           volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
         });
-      }
+      });
       return agg;
     }
 
     if (rawTf === '5d' || rawTf === '5D') {
       if (candles.length < 2 || avgStep >= 350000) return candles; // Already 5d bars
+      const groups = new Map();
+      candles.forEach(c => {
+        const key = Math.floor(c.time / (5 * 86400));
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(c);
+      });
       const agg = [];
-      for (let i = 0; i < candles.length; i += 5) {
-        const chunk = candles.slice(i, i + 5);
+      groups.forEach(chunk => {
         agg.push({
           time: chunk[0].time,
           open: chunk[0].open,
@@ -953,15 +963,20 @@
           close: chunk[chunk.length - 1].close,
           volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
         });
-      }
+      });
       return agg;
     }
 
     if (rawTf === '2w' || rawTf === '2W') {
       if (candles.length < 2 || avgStep >= 1000000) return candles; // Already 2w bars
+      const groups = new Map();
+      candles.forEach(c => {
+        const key = Math.floor(c.time / (14 * 86400));
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(c);
+      });
       const agg = [];
-      for (let i = 0; i < candles.length; i += 2) {
-        const chunk = candles.slice(i, i + 2);
+      groups.forEach(chunk => {
         agg.push({
           time: chunk[0].time,
           open: chunk[0].open,
@@ -970,7 +985,7 @@
           close: chunk[chunk.length - 1].close,
           volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
         });
-      }
+      });
       return agg;
     }
 
@@ -1046,8 +1061,6 @@
     }
 
     return candles;
-
-    return candles;
   }
 
   function analyzeOrderbook(symbol, bids, asks, source = 'BINANCE') {
@@ -1087,12 +1100,12 @@
     const text = (rawText || '').trim();
     if (!text) throw new Error('Empty dataset content');
 
+    const candles = [];
     if (text.startsWith('[') || text.startsWith('{')) {
       let parsed = JSON.parse(text);
       if (parsed && !Array.isArray(parsed) && (parsed.candles || parsed.data)) {
         parsed = parsed.candles || parsed.data;
       }
-      const candles = [];
       for (const item of parsed) {
         if (Array.isArray(item) && item.length >= 5) {
           let t = item[0];
@@ -1120,35 +1133,32 @@
           });
         }
       }
-      candles.sort((a, b) => a.time - b.time);
-      return candles;
-    }
-
-    const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
-    if (lines.length === 0) throw new Error('No data lines in CSV');
-    let startIndex = 0;
-    const header = lines[0].toLowerCase();
-    if (header.includes('date') || header.includes('time') || header.includes('open')) {
-      startIndex = 1;
-    }
-    const candles = [];
-    for (let i = startIndex; i < lines.length; i++) {
-      const parts = lines[i].split(',').map(s => s.trim().replace(/^["']|["']$/g, ''));
-      if (parts.length >= 5) {
-        let t = parts[0];
-        let ts = Math.floor(new Date(t).getTime() / 1000);
-        if (isNaN(ts) || !isFinite(ts)) {
-          ts = parseFloat(t);
-          if (ts > 1e11) ts = Math.floor(ts / 1000);
+    } else {
+      const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
+      if (lines.length === 0) throw new Error('No data lines in CSV');
+      let startIndex = 0;
+      const header = lines[0].toLowerCase();
+      if (header.includes('date') || header.includes('time') || header.includes('open')) {
+        startIndex = 1;
+      }
+      for (let i = startIndex; i < lines.length; i++) {
+        const parts = lines[i].split(',').map(s => s.trim().replace(/^["']|["']$/g, ''));
+        if (parts.length >= 5) {
+          let t = parts[0];
+          let ts = Math.floor(new Date(t).getTime() / 1000);
+          if (isNaN(ts) || !isFinite(ts)) {
+            ts = parseFloat(t);
+            if (ts > 1e11) ts = Math.floor(ts / 1000);
+          }
+          candles.push({
+            time: Math.floor(ts),
+            open: parseFloat(parts[1]),
+            high: parseFloat(parts[2]),
+            low: parseFloat(parts[3]),
+            close: parseFloat(parts[4]),
+            volume: parts.length > 5 ? parseFloat(parts[5]) : 0
+          });
         }
-        candles.push({
-          time: Math.floor(ts),
-          open: parseFloat(parts[1]),
-          high: parseFloat(parts[2]),
-          low: parseFloat(parts[3]),
-          close: parseFloat(parts[4]),
-          volume: parts.length > 5 ? parseFloat(parts[5]) : 0
-        });
       }
     }
     // Filter and sanitize candles: finite numbers, OHLC invariants, positive timestamp, non-negative volume
@@ -1200,8 +1210,8 @@
     if (!STATIC_MODE) {
       return _nativeFetch(url, options);
     }
-    // Yahoo, Status, Calendar, Sync & Push serverless proxies must always hit the real backend, even in static mode
-    if (typeof url === 'string' && (url.startsWith('/api/yahoo') || url.startsWith('/api/status') || url.startsWith('/api/calendar') || url.startsWith('/api/sync') || url.startsWith('/api/push-'))) {
+    // Yahoo, Calendar, Sync & Push serverless proxies must always hit the real backend, even in static mode
+    if (typeof url === 'string' && (url.startsWith('/api/yahoo') || url.startsWith('/api/calendar') || url.startsWith('/api/sync') || url.startsWith('/api/push-'))) {
       return _nativeFetch(url, options);
     }
 
@@ -1277,9 +1287,11 @@
           let wl = safeGetJSON('ocs.watchlist', []);
           const sym = (payload.symbol || '').toUpperCase().trim();
           const existingIdx = wl.findIndex(item => item.symbol === sym);
+          const disp = payload.displayName || payload.display_name || sym;
           const item = {
             symbol: sym,
-            display_name: payload.displayName || sym,
+            display_name: disp,
+            displayName: disp,
             category: (payload.category || (isCryptoSymbol(sym) ? 'CRYPTO' : 'STOCKS')).toUpperCase(),
             source: (payload.source || (isCryptoSymbol(sym) ? 'BINANCE' : 'YAHOO')).toUpperCase(),
             sort_order: 99
@@ -1926,7 +1938,12 @@
         const tr = trades.find(t => t.id === tradeId);
         if (tr) {
           tr.status = 'OPEN';
-          if (fillP > 0) tr.entry_price = fillP;
+          if (fillP > 0) {
+            tr.entry_price = fillP;
+            if (tr.size_usd > 0) {
+              tr.qty = parseFloat((tr.size_usd / fillP).toFixed(6));
+            }
+          }
           safeSetItem('ocs.trades', JSON.stringify(trades));
         }
         return makeJsonResponse(tr || { success: false });
@@ -2269,17 +2286,6 @@
         }
 
         return makeJsonResponse(result);
-      }
-
-      if (path === '/api/calendar' && method === 'GET') {
-        try {
-          const resp = await _nativeFetch('/api/calendar');
-          if (resp.ok) {
-            const data = await resp.json();
-            return makeJsonResponse(data);
-          }
-        } catch (e) {}
-        return makeJsonResponse({ error: 'calendar upstream failed' }, 502);
       }
 
       return makeJsonResponse({ error: `Not found in static mode: ${path}` }, 404);
@@ -2660,9 +2666,19 @@
       switchSymbolOnActivePane: (sym, tf) => {
         const p = state.panes[state.activeSlotIndex];
         if (!p) return;
-        if (tf) p.options.interval = tf;
-        if (sym) p.options.symbol = sym;
+        if (tf) p.options.interval = normalizeTimeframe(tf);
+        if (sym) {
+          p.options.symbol = (sym || '').toUpperCase().trim();
+          const lbl = document.getElementById('lbl-symbol');
+          if (lbl) lbl.textContent = p.options.symbol;
+        }
         loadPaneData(p, true);
+        if (tf) renderTimeframeBar();
+        saveWorkspacePanesState();
+      },
+      switchIntervalOnActivePane: (tf) => {
+        if (!tf) return;
+        switchTimeframe(normalizeTimeframe(tf));
       },
       reloadActivePane: () => {
         const p = state.panes[state.activeSlotIndex];
@@ -3778,6 +3794,7 @@
           const l = p.layout || '1x1';
           if (typeof setLayout === 'function') {
             setLayout(l);
+            if (typeof saveWorkspacePanesState === 'function') saveWorkspacePanesState();
             showToast(`🤖 Hermes: განლაგება -> ${l}`, 'info', 2000);
           }
         } else if (action === 'SET_CHART_TYPE') {
@@ -3788,6 +3805,7 @@
             const lbl = document.getElementById('lbl-chart-type');
             if (lbl) lbl.textContent = ct.toUpperCase();
             targetPane.render();
+            if (typeof saveWorkspacePanesState === 'function') saveWorkspacePanesState();
             showToast(`🤖 Hermes: სტილი -> ${ct.toUpperCase()}`, 'info', 2000);
           }
         } else if (action === 'TOGGLE_INDICATOR') {
@@ -3795,14 +3813,17 @@
           const enable = p.enable !== undefined ? !!p.enable : true;
           const targetPane = state.panes[state.activeSlotIndex];
           if (targetPane && targetType) {
+            const isSubpaneType = ['RSI', 'MACD', 'ATR', 'OBV', 'STOCH', 'CMF', 'FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO'].includes(targetType);
+            const isOverlay = p.overlay !== undefined ? !!p.overlay : !isSubpaneType;
             let ind = (targetPane.indicators || []).find(i => i.type.toUpperCase() === targetType);
             if (ind) {
               ind.enabled = enable;
             } else if (enable) {
-              ind = { id: `ind_${Date.now()}`, type: targetType, overlay: p.overlay !== false, enabled: true, params: p.params || {} };
+              ind = { id: `ind_${Date.now()}`, type: targetType, overlay: isOverlay, enabled: true, params: p.params || {} };
               targetPane.indicators.push(ind);
             }
             targetPane.render();
+            if (typeof saveWorkspacePanesState === 'function') saveWorkspacePanesState();
             showToast(`🤖 Hermes: ინდიკატორი ${targetType} -> ${enable ? 'ჩაირთო' : 'გამოირთო'}`, 'info', 2500);
           }
         } else if (action === 'ADD_DRAWING') {
@@ -3821,12 +3842,17 @@
             showToast(`🤖 Hermes: ნახაზი დაემატა (${drw.type})`, 'info', 2000);
           }
         } else if (action === 'CLEAR_DRAWINGS') {
-          const targetPane = state.panes[state.activeSlotIndex];
-          const sym = (p.symbol || targetPane?.options?.symbol || 'BTCUSDT').toUpperCase();
-          if (targetPane && targetPane.options.symbol === sym) {
-            targetPane.drawings = [];
-            targetPane.render();
-          }
+          const sym = (p.symbol || state.panes[state.activeSlotIndex]?.options?.symbol || 'BTCUSDT').toUpperCase();
+          state.panes.forEach(pane => {
+            if (pane && (!sym || pane.options.symbol === sym)) {
+              if (typeof pane.setDrawings === 'function') {
+                pane.setDrawings([]);
+              } else {
+                pane.drawings = [];
+                pane.render();
+              }
+            }
+          });
           await apiFetch(`/api/drawings?symbol=${encodeURIComponent(sym)}`, { method: 'DELETE' });
           showToast(`🤖 Hermes: ნახაზები გასუფთავდა (${sym})`, 'info', 2000);
         } else if (action === 'OPEN_DOCK_TAB') {
@@ -4040,14 +4066,16 @@
   }
 
   function getNextHigherTF(currentTF) {
-    const norm = (currentTF || '1h').toLowerCase();
+    const raw = (currentTF || '1h').trim();
+    const isMonth = raw.endsWith('M') || raw === '1M';
+    const norm = isMonth ? raw.toUpperCase() : raw.toLowerCase();
     const tfSecMap = {
       '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800, '45m': 2700,
       '1h': 3600, '2h': 7200, '3h': 10800, '4h': 14400, '6h': 21600, '12h': 43200,
       '1d': 86400, '3d': 259200, '5d': 432000,
-      '1w': 604800, '2w': 1209600, '1m': 2592000, '1y': 31536000
+      '1w': 604800, '2w': 1209600, '1M': 2592000, '1y': 31536000
     };
-    const curSec = tfSecMap[norm] || 3600;
+    const curSec = tfSecMap[norm] || tfSecMap[raw.toLowerCase()] || 3600;
     const list = [
       { tf: '15m', sec: 900 },
       { tf: '1h', sec: 3600 },
@@ -6051,6 +6079,10 @@
           } else if (type === 'CMF') {
             const p = params.length || 20;
             indColumns.push({ label: `CMF(${p})`, values: IndicatorsEngine.cmf(candles, p) });
+          } else if (type === 'GAUSSIAN') {
+            const p = params.length || params.period || 20;
+            const poles = params.poles || 4;
+            indColumns.push({ label: `Gaussian Filter(${p}, ${poles})`, values: IndicatorsEngine.gaussianFilter(closes, p, poles) });
           } else if (type === 'SUPERTREND') {
             const p = params.atrPeriod || params.period || 10;
             const f = params.factor || 3.0;
@@ -7241,6 +7273,75 @@
           </select>
         </div>
       `;
+    } else if (type === 'SUPERTREND') {
+      fieldsHtml += `
+        <div class="field">
+          <label>ATR Period</label>
+          <input type="number" id="ind-set-st-period" class="form-input" min="1" max="100" value="${p.atrPeriod || p.period || 10}">
+        </div>
+        <div class="field">
+          <label>Factor (Multiplier)</label>
+          <input type="number" id="ind-set-st-factor" class="form-input" step="0.1" min="0.1" max="20" value="${p.factor || p.mult || 3.0}">
+        </div>
+      `;
+    } else if (type === 'ICHIMOKU') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Conversion Line Periods (Tenkan)</label>
+          <input type="number" id="ind-set-ichi-conv" class="form-input" min="1" max="100" value="${p.conversionPeriods || 9}">
+        </div>
+        <div class="field">
+          <label>Base Line Periods (Kijun)</label>
+          <input type="number" id="ind-set-ichi-base" class="form-input" min="1" max="200" value="${p.basePeriods || 26}">
+        </div>
+        <div class="field">
+          <label>Leading Span B Periods (Senkou Span B)</label>
+          <input type="number" id="ind-set-ichi-span" class="form-input" min="1" max="500" value="${p.spanPeriods || 52}">
+        </div>
+        <div class="field">
+          <label>Displacement</label>
+          <input type="number" id="ind-set-ichi-disp" class="form-input" min="1" max="100" value="${p.displacement || 26}">
+        </div>
+      `;
+    } else if (type === 'PIVOTS') {
+      const curType = (p.type || 'TRADITIONAL').toUpperCase();
+      const curTf = (p.timeframe || 'AUTO').toUpperCase();
+      fieldsHtml += `
+        <div class="field">
+          <label>Pivot Type</label>
+          <select id="ind-set-piv-type" class="form-select">
+            <option value="TRADITIONAL" ${curType === 'TRADITIONAL' ? 'selected' : ''}>Traditional</option>
+            <option value="FIBONACCI" ${curType === 'FIBONACCI' ? 'selected' : ''}>Fibonacci</option>
+            <option value="WOODIE" ${curType === 'WOODIE' ? 'selected' : ''}>Woodie</option>
+            <option value="CLASSIC" ${curType === 'CLASSIC' ? 'selected' : ''}>Classic</option>
+            <option value="CAMARILLA" ${curType === 'CAMARILLA' ? 'selected' : ''}>Camarilla</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Calculation Timeframe</label>
+          <select id="ind-set-piv-tf" class="form-select">
+            <option value="AUTO" ${curTf === 'AUTO' ? 'selected' : ''}>Auto</option>
+            <option value="1D" ${curTf === '1D' ? 'selected' : ''}>Daily (1D)</option>
+            <option value="1W" ${curTf === '1W' ? 'selected' : ''}>Weekly (1W)</option>
+            <option value="1M" ${curTf === '1M' ? 'selected' : ''}>Monthly (1M)</option>
+          </select>
+        </div>
+      `;
+    } else if (type === 'STOCH') {
+      fieldsHtml += `
+        <div class="field">
+          <label>%K Period</label>
+          <input type="number" id="ind-set-stoch-k" class="form-input" min="1" max="100" value="${p.period || 14}">
+        </div>
+        <div class="field">
+          <label>%K Smoothing</label>
+          <input type="number" id="ind-set-stoch-ksm" class="form-input" min="1" max="50" value="${p.smoothK || 3}">
+        </div>
+        <div class="field">
+          <label>%D Smoothing</label>
+          <input type="number" id="ind-set-stoch-dsm" class="form-input" min="1" max="50" value="${p.smoothD || 3}">
+        </div>
+      `;
     } else {
       if (p.length !== undefined || ind.length !== undefined) {
         fieldsHtml += `
@@ -7430,6 +7531,32 @@
         if (col) { p.color = col; ind.color = col; }
         if (!isNaN(w)) { p.width = w; ind.width = w; ind.lineWidth = w; }
         getHigherTfCandlesSync(targetPane.options.symbol, p.higherTF, () => targetPane.render());
+      } else if (type === 'SUPERTREND') {
+        const per = parseInt(dialog.querySelector('#ind-set-st-period')?.value);
+        const fac = parseFloat(dialog.querySelector('#ind-set-st-factor')?.value);
+        if (!isNaN(per)) { p.atrPeriod = per; p.period = per; }
+        if (!isNaN(fac)) { p.factor = fac; p.mult = fac; }
+      } else if (type === 'ICHIMOKU') {
+        const c = parseInt(dialog.querySelector('#ind-set-ichi-conv')?.value);
+        const b = parseInt(dialog.querySelector('#ind-set-ichi-base')?.value);
+        const s = parseInt(dialog.querySelector('#ind-set-ichi-span')?.value);
+        const d = parseInt(dialog.querySelector('#ind-set-ichi-disp')?.value);
+        if (!isNaN(c)) p.conversionPeriods = c;
+        if (!isNaN(b)) p.basePeriods = b;
+        if (!isNaN(s)) p.spanPeriods = s;
+        if (!isNaN(d)) p.displacement = d;
+      } else if (type === 'PIVOTS') {
+        const pt = dialog.querySelector('#ind-set-piv-type')?.value;
+        const tf = dialog.querySelector('#ind-set-piv-tf')?.value;
+        if (pt) p.type = pt;
+        if (tf) p.timeframe = tf;
+      } else if (type === 'STOCH') {
+        const per = parseInt(dialog.querySelector('#ind-set-stoch-k')?.value);
+        const k = parseInt(dialog.querySelector('#ind-set-stoch-ksm')?.value);
+        const d = parseInt(dialog.querySelector('#ind-set-stoch-dsm')?.value);
+        if (!isNaN(per)) p.period = per;
+        if (!isNaN(k)) p.smoothK = k;
+        if (!isNaN(d)) p.smoothD = d;
       } else {
         const lenInput = dialog.querySelector('#ind-set-length');
         if (lenInput) {
@@ -8114,8 +8241,9 @@
     const ctx = canvas.getContext('2d');
     ctx.scale(dpr, dpr);
 
-    // Dark background
-    ctx.fillStyle = '#0b1120';
+    // Background according to theme
+    const isLight = document.body.classList.contains('light-theme') || (typeof resolveTheme === 'function' && resolveTheme(state?.theme) === 'light');
+    ctx.fillStyle = isLight ? '#f8fafc' : '#0b1120';
     ctx.fillRect(0, 0, w, h);
 
     const minVal = Math.min(...cumVals);
@@ -8129,7 +8257,7 @@
 
     // Zero baseline
     const yZero = getY(0);
-    ctx.strokeStyle = '#1e293b';
+    ctx.strokeStyle = isLight ? '#cbd5e1' : '#1e293b';
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
@@ -9166,6 +9294,55 @@
           }
         });
       });
+    }
+
+    function handleHashNavigation() {
+      const hash = (window.location.hash || '').toLowerCase().replace('#', '').trim();
+      if (!hash) return;
+      if (hash === 'chart') {
+        closeAllMobileSheets();
+      } else if (hash === 'markets' || hash === 'watchlist') {
+        closeAllMobileSheets();
+        if (sidebar) {
+          sidebar.classList.add('mobile-open');
+          if (backdrop) backdrop.classList.add('active');
+        }
+      } else if (hash === 'draw') {
+        closeAllMobileSheets();
+        if (drawingToolbar) {
+          drawingToolbar.classList.add('mobile-open');
+          if (backdrop) backdrop.classList.add('active');
+        }
+      } else if (hash === 'trade' || hash === 'trades' || hash === 'paper-trading') {
+        closeAllMobileSheets();
+        if (window.OmniProFeatures?.openDockTab) {
+          window.OmniProFeatures.openDockTab('paper-trading');
+        } else if (bottomDock) {
+          bottomDock.classList.remove('collapsed');
+          bottomDock.classList.add('mobile-open');
+          document.querySelectorAll('.dock-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.dock === 'paper-trading'));
+          document.querySelectorAll('.dock-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-paper-trading'));
+          if (backdrop) backdrop.classList.add('active');
+        }
+      } else if (hash === 'studio' || hash === 'strategy-tester') {
+        closeAllMobileSheets();
+        if (window.OmniProFeatures?.openDockTab) {
+          window.OmniProFeatures.openDockTab('strategy-tester');
+        }
+      } else if (hash === 'indicators') {
+        closeAllMobileSheets();
+        openIndicatorsModal();
+      } else if (hash === 'ai' || hash === 'ai-studio') {
+        closeAllMobileSheets();
+        if (window.OmniProFeatures?.openDockTab) {
+          window.OmniProFeatures.openDockTab('ai-studio');
+        }
+      }
+    }
+
+    window.addEventListener('hashchange', handleHashNavigation);
+    if (window.location.hash) {
+      setTimeout(handleHashNavigation, 150);
     }
   }
 

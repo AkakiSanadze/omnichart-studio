@@ -36,7 +36,8 @@ from backend.database import (
     get_paper_trades, open_paper_trade, activate_pending_trade, delete_paper_trade,
     update_paper_trade_levels, close_paper_trade, update_paper_trade_journal,
     get_alerts, add_alert, delete_alert,
-    get_watchlist, add_watchlist_symbol, remove_watchlist_symbol
+    get_watchlist, add_watchlist_symbol, remove_watchlist_symbol,
+    _UNSET
 )
 from backend.market_data import (
     get_klines, get_orderbook_walls, get_watchlist_tickers, get_futures_metrics
@@ -156,73 +157,192 @@ def calc_macd(values: List[float], fast: int = 12, slow: int = 26, signal_period
     return macd_line, signal_line, hist
 
 
-def calc_supertrend(candles: List[Dict[str, Any]], atr_period: int = 10, factor: float = 3.0):
-    atr_vals = calc_atr(candles, atr_period)
-    trend: List[Optional[float]] = [None] * len(candles)
-    direction: List[int] = [1] * len(candles)
+def calc_sma(values: List[float], period: int) -> List[Optional[float]]:
+    if len(values) < period:
+        return [None] * len(values)
+    res: List[Optional[float]] = [None] * (period - 1)
+    window_sum = sum(values[:period])
+    res.append(window_sum / float(period))
+    for i in range(period, len(values)):
+        window_sum += values[i] - values[i - period]
+        res.append(window_sum / float(period))
+    return res
 
-    for i in range(len(candles)):
+
+def calc_stdev(values: List[float], period: int = 20) -> List[Optional[float]]:
+    if len(values) < period:
+        return [None] * len(values)
+    res: List[Optional[float]] = [None] * (period - 1)
+    for i in range(period - 1, len(values)):
+        chunk = values[i - period + 1: i + 1]
+        mean = sum(chunk) / float(period)
+        variance = sum((x - mean) ** 2 for x in chunk) / float(period)
+        res.append(math.sqrt(variance))
+    return res
+
+
+def calc_williams_r(candles: List[Dict[str, Any]], period: int = 14) -> List[Optional[float]]:
+    if len(candles) < period:
+        return [None] * len(candles)
+    res: List[Optional[float]] = [None] * (period - 1)
+    for i in range(period - 1, len(candles)):
+        chunk = candles[i - period + 1: i + 1]
+        max_h = max(c["high"] for c in chunk)
+        min_l = min(c["low"] for c in chunk)
+        rng = max_h - min_l
+        res.append(-50.0 if rng == 0 else ((max_h - candles[i]["close"]) / rng) * -100.0)
+    return res
+
+
+def calc_mfi(candles: List[Dict[str, Any]], period: int = 14) -> List[Optional[float]]:
+    n = len(candles)
+    if n <= period:
+        return [None] * n
+    tp = [(c["high"] + c["low"] + c["close"]) / 3.0 for c in candles]
+    res: List[Optional[float]] = [None] * period
+
+    for i in range(period, n):
+        pos_flow = 0.0
+        neg_flow = 0.0
+        for j in range(period):
+            idx = i - j
+            cur_tp = tp[idx]
+            prev_tp = tp[idx - 1]
+            raw_mf = cur_tp * float(candles[idx].get("volume", 1.0))
+            if cur_tp > prev_tp:
+                pos_flow += raw_mf
+            elif cur_tp < prev_tp:
+                neg_flow += raw_mf
+
+        if neg_flow == 0.0:
+            res.append(100.0)
+        else:
+            mr = pos_flow / neg_flow
+            res.append(100.0 - (100.0 / (1.0 + mr)))
+    return res
+
+
+def calc_supertrend(candles: List[Dict[str, Any]], atr_period: int = 10, factor: float = 3.0):
+    n = len(candles)
+    if n == 0:
+        return [], []
+    atr_vals = calc_atr(candles, atr_period)
+    upper_band: List[float] = [0.0] * n
+    lower_band: List[float] = [0.0] * n
+    trend: List[Optional[float]] = [None] * n
+    direction: List[int] = [1] * n
+
+    for i in range(n):
         if atr_vals[i] is None:
             continue
         c = candles[i]
-        hl2 = (c["high"] + c["low"]) / 2.0
-        up = hl2 - factor * atr_vals[i]
-        dn = hl2 + factor * atr_vals[i]
+        mid = (c["high"] + c["low"]) / 2.0
+        offset = factor * atr_vals[i]
+        basic_upper = mid + offset
+        basic_lower = mid - offset
 
-        if i == 0 or trend[i - 1] is None:
-            trend[i] = up
-            direction[i] = 1
-            continue
-
-        prev_trend = trend[i - 1]
-        prev_dir = direction[i - 1]
-        prev_close = candles[i - 1]["close"]
-
-        if prev_dir == 1:
-            up = max(up, prev_trend)
-            if c["close"] < up:
-                direction[i] = -1
-                trend[i] = dn
-            else:
-                direction[i] = 1
-                trend[i] = up
+        if i == 0 or upper_band[i - 1] == 0.0:
+            upper_band[i] = basic_upper
+            lower_band[i] = basic_lower
         else:
-            dn = min(dn, prev_trend)
-            if c["close"] > dn:
-                direction[i] = 1
-                trend[i] = up
-            else:
-                direction[i] = -1
-                trend[i] = dn
+            prev_close = candles[i - 1]["close"]
+            upper_band[i] = basic_upper if (basic_upper < upper_band[i - 1] or prev_close > upper_band[i - 1]) else upper_band[i - 1]
+            lower_band[i] = basic_lower if (basic_lower > lower_band[i - 1] or prev_close < lower_band[i - 1]) else lower_band[i - 1]
+
+        prev_dir = direction[i - 1] if i > 0 else 1
+        curr_dir = prev_dir
+        if prev_dir == 1 and c["close"] < lower_band[i]:
+            curr_dir = -1
+        elif prev_dir == -1 and c["close"] > upper_band[i]:
+            curr_dir = 1
+
+        direction[i] = curr_dir
+        trend[i] = lower_band[i] if curr_dir == 1 else upper_band[i]
 
     return trend, direction
 
 
 def calc_sentiment_extreme(candles: List[Dict[str, Any]]) -> float:
-    """Calculates Bloodbath & Tattoo Sentiment Index (0 - 100) on current candles."""
-    if len(candles) < 30:
+    """Calculates Bloodbath & Tattoo Sentiment Index (0 - 100) using institutional 5-pillar model."""
+    n = len(candles)
+    if n < 30:
         return 50.0
 
     closes = [c["close"] for c in candles]
-    rsi_vals = calc_rsi(closes, 14)
-    last_rsi = rsi_vals[-1] or 50.0
+    volumes = [float(c.get("volume", 1.0)) for c in candles]
 
-    # Distance from EMA 20
-    ema20 = calc_ema(closes, 20)
-    last_ema20 = ema20[-1] or closes[-1]
-    dist_pct = ((closes[-1] - last_ema20) / last_ema20) * 100.0 if last_ema20 else 0.0
+    # Pillar 1: Price Sigma Stretch
+    ma20 = calc_sma(closes, 20)
+    sd20 = calc_stdev(closes, 20)
+    ema50 = calc_ema(closes, 50)
+    atr14 = calc_atr(candles, 14)
 
-    # Volume pressure
-    vols = [c.get("volume", 1.0) for c in candles]
-    avg_vol = sum(vols[-20:]) / 20.0 if len(vols) >= 20 else vols[-1]
-    vol_ratio = (vols[-1] / avg_vol) if avg_vol > 0 else 1.0
+    # Pillar 2: Multi-Momentum & Money Flow Saturation
+    r_fast = calc_rsi(closes, 7)
+    r_std = calc_rsi(closes, 14)
+    mfi_vals = calc_mfi(candles, 14)
+    wr_vals = calc_williams_r(candles, 14)
 
-    # Composite sentiment 0 to 100
-    base = last_rsi * 0.5 + (dist_pct * 3.5 + 50.0) * 0.35 + (50.0 if closes[-1] >= closes[-2] else 40.0) * 0.15
-    if vol_ratio > 2.0:
-        base = base * 1.1 if closes[-1] > closes[-2] else base * 0.85
+    # Pillar 3: Volume Climax & Volatility Shock Amplifier
+    vol_sma = calc_sma(volumes, 20)
+    valid_atr = [a if a is not None else 0.0 for a in atr14]
+    atr_sma = calc_sma(valid_atr, 40)
 
-    return round(max(0.0, min(100.0, base)), 1)
+    cur_streak = 0
+    last_sentiment = 50.0
+
+    for i in range(n):
+        c = closes[i]
+        # 1. Stretch
+        z_short = 0.0
+        if sd20[i] is not None and sd20[i] > 0 and ma20[i] is not None:
+            z_short = (c - ma20[i]) / sd20[i]
+        z_med = z_short
+        if ema50[i] is not None and atr14[i] is not None and atr14[i] > 0:
+            z_med = (c - ema50[i]) / (atr14[i] * 2.5)
+        z_comb = 0.6 * z_short + 0.4 * z_med
+        stretch_score = max(0.0, min(100.0, 50.0 + (z_comb / 3.0) * 50.0))
+
+        # 2. Momentum
+        rf = r_fast[i] if (r_fast[i] is not None) else 50.0
+        rs = r_std[i] if (r_std[i] is not None) else 50.0
+        mf = mfi_vals[i] if (i < len(mfi_vals) and mfi_vals[i] is not None) else 50.0
+        wr = (wr_vals[i] + 100.0) if (i < len(wr_vals) and wr_vals[i] is not None) else 50.0
+        mom_score = max(0.0, min(100.0, 0.30 * rf + 0.30 * rs + 0.25 * mf + 0.15 * wr))
+
+        # 3. Volume & Volatility Shock
+        rvol = (volumes[i] / vol_sma[i]) if (vol_sma[i] is not None and vol_sma[i] > 0) else 1.0
+        ratr = (atr14[i] / atr_sma[i]) if (atr14[i] is not None and atr_sma[i] is not None and atr_sma[i] > 0) else 1.0
+        shock = max(-0.5, min(2.5, (rvol - 1.0) * 0.55 + (ratr - 1.0) * 0.45))
+
+        # 4. Streak & Velocity
+        if i > 0:
+            if closes[i] > closes[i - 1]:
+                cur_streak = min(8, max(1, cur_streak + 1))
+            elif closes[i] < closes[i - 1]:
+                cur_streak = max(-8, min(-1, cur_streak - 1))
+            else:
+                cur_streak = 0
+        past_idx5 = max(0, i - 5)
+        vel_atr = ((closes[i] - closes[past_idx5]) / (atr14[i] * 2.5)) if (atr14[i] is not None and atr14[i] > 0) else 0.0
+        vel = max(-2.5, min(2.5, vel_atr))
+        streak_score = max(0.0, min(100.0, 50.0 + cur_streak * 3.5 + vel * 18.0))
+
+        # Base aggregation
+        base_raw = 0.35 * stretch_score + 0.35 * mom_score + 0.30 * streak_score
+        dev = base_raw - 50.0
+        amp_mult = 1.0 + max(0.0, shock) * 0.25
+        raw = 50.0 + (dev * amp_mult)
+
+        # Tail-gate filter
+        if raw < 22.0 and (stretch_score > 32.0 or mom_score > 32.0):
+            raw = max(16.0, raw)
+        if raw > 78.0 and (stretch_score < 68.0 or mom_score < 68.0):
+            raw = min(84.0, raw)
+
+        last_sentiment = max(0.0, min(100.0, round(raw, 1)))
+
+    return last_sentiment
 
 
 # --- Subcommand Handlers ---
@@ -448,14 +568,31 @@ def cmd_chart(args: argparse.Namespace):
 
     elif action == "style":
         ct = args.style_type
+        workspaces = get_workspaces()
+        if workspaces:
+            active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0])
+            panes = active_ws.get("panes", [])
+            for p in panes:
+                p["chartType"] = ct
+            save_workspace(active_ws)
         sent = send_browser_command("SET_CHART_TYPE", {"chartType": ct})
-        print(f"Set chart style to {ct} -> {'Live browser updated ✅' if sent else 'Dispatched'}")
+        print(f"Set chart style to {ct} -> {'Live browser updated ✅' if sent else 'Saved to DB'}")
 
     elif action == "indicator":
         ind_type = args.indicator_type.upper().strip()
         enable = not args.off
-        sent = send_browser_command("TOGGLE_INDICATOR", {"type": ind_type, "enable": enable, "pane": args.pane or 0})
-        print(f"Toggle indicator {ind_type} (enable={enable}) -> {'Live browser updated ✅' if sent else 'Dispatched'}")
+        pane_idx = args.pane or 0
+        workspaces = get_workspaces()
+        if workspaces:
+            active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0])
+            panes = active_ws.get("panes", [])
+            for p in panes:
+                if p.get("paneIndex") == pane_idx:
+                    inds = p.setdefault("indicators", {})
+                    inds[ind_type] = enable
+            save_workspace(active_ws)
+        sent = send_browser_command("TOGGLE_INDICATOR", {"type": ind_type, "enable": enable, "pane": pane_idx})
+        print(f"Toggle indicator {ind_type} (enable={enable}) -> {'Live browser updated ✅' if sent else 'Saved to DB'}")
 
     elif action == "draw":
         sym = (args.symbol or "BTCUSDT").upper().strip()
@@ -534,7 +671,8 @@ def cmd_trade(args: argparse.Namespace):
         }
         res = open_paper_trade(payload)
         send_browser_command("RELOAD_ALL")
-        print(f"Opened paper trade #{res.get('id')} on {payload['symbol']} ({payload['side']} @ ${res.get('entryPrice')})")
+        ep_val = res.get('entryPrice') if res.get('entryPrice') is not None else res.get('entry_price', entry_p)
+        print(f"Opened paper trade #{res.get('id')} on {payload['symbol']} ({payload['side']} @ ${ep_val})")
 
     elif action == "close":
         exit_p = float(args.exit_price) if args.exit_price else 0.0
@@ -554,13 +692,17 @@ def cmd_trade(args: argparse.Namespace):
         reason = args.reason or "CLI Close"
         res = close_paper_trade(int(args.id), exit_price=exit_p, reason=reason)
         send_browser_command("RELOAD_ALL")
-        print(f"Closed trade #{args.id} -> PnL: ${res.get('realizedPnl')} ({res.get('realizedPnlPct')}%)")
+        pnl = res.get('realizedPnl') if res.get('realizedPnl') is not None else res.get('realized_pnl', 0.0)
+        pnl_pct = res.get('realizedPnlPct') if res.get('realizedPnlPct') is not None else res.get('realized_pnl_pct', 0.0)
+        print(f"Closed trade #{args.id} -> PnL: ${pnl} ({pnl_pct}%)")
 
     elif action == "update":
+        sl_val = float(args.sl) if args.sl is not None else _UNSET
+        tp_val = float(args.tp) if args.tp is not None else _UNSET
         ok = update_paper_trade_levels(
             int(args.id),
-            sl_price=float(args.sl) if args.sl else None,
-            tp_price=float(args.tp) if args.tp else None
+            sl_price=sl_val,
+            tp_price=tp_val
         )
         send_browser_command("RELOAD_ALL")
         print(f"Updated trade #{args.id} levels (success={ok})")
@@ -606,10 +748,6 @@ def cmd_alert(args: argparse.Namespace):
 
 def cmd_ai(args: argparse.Namespace):
     api_key = args.api_key or os.getenv("VENICE_API_KEY")
-    if not api_key:
-        # Check if saved in browser / localStorage state
-        live_resp = server_request("/api/agent/state")
-        pass
 
     action = args.ai_action
 
@@ -644,7 +782,12 @@ def cmd_ai(args: argparse.Namespace):
 
         # If browser bridge is open, we can ask browser directly (it uses local browser API key)
         if args.browser:
-            sent = send_browser_command("RUN_AI_ANALYSIS", {"prompt": args.prompt, "symbol": sym})
+            sent = send_browser_command("RUN_AI_ANALYSIS", {
+                "prompt": args.prompt,
+                "symbol": sym,
+                "timeframe": tf,
+                "model": model
+            })
             print(f"Dispatched AI analysis to live browser ({sym}) -> {'Success ✅' if sent else 'Failed'}")
             return
 
@@ -694,12 +837,14 @@ def cmd_ai(args: argparse.Namespace):
                 if args.draw and "<omnichart-actions>" in reply:
                     part = reply.split("<omnichart-actions>")[1].split("</omnichart-actions>")[0].strip()
                     actions = json.loads(part)
-                    for lvl in actions.get("levels", []):
+                    now_ts = int(time.time())
+                    for idx, lvl in enumerate(actions.get("levels", [])):
                         p = float(lvl["price"])
                         drw = {
-                            "id": f"ai_{int(p)}_{int(os.getpid())}",
+                            "id": f"ai_lvl_{idx}_{now_ts}",
                             "symbol": sym,
                             "type": "horizontal",
+                            "toolType": "horizontal",
                             "label": lvl.get("label", "AI Level"),
                             "color": lvl.get("color", "#38bdf8"),
                             "lineWidth": 2.0,

@@ -425,7 +425,8 @@
               const m = macdFn.call(IndicatorsEngine, closes, ind.params?.fast || 12, ind.params?.slow || 26, ind.params?.signal || 9);
               const lastM = m.macd[m.macd.length - 1];
               const lastS = m.signal[m.signal.length - 1];
-              const lastH = m.histogram[m.histogram.length - 1];
+              const histArr = m.hist || m.histogram;
+              const lastH = histArr ? histArr[histArr.length - 1] : 0;
               if (lastM !== undefined && lastS !== undefined) {
                 indicatorsSummary.push(`MACD: line=${lastM.toFixed(2)}, signal=${lastS.toFixed(2)}, hist=${lastH?.toFixed(2)} (${lastH >= 0 ? '🟢 Bullish' : '🔴 Bearish'})`);
               }
@@ -450,8 +451,9 @@
             const stFn = IndicatorsEngine.supertrend || IndicatorsEngine.calculateSuperTrend;
             if (stFn) {
               const st = stFn.call(IndicatorsEngine, candles, ind.params?.atrPeriod || 10, ind.params?.factor || 3.0);
-              const lastSt = st.trend[st.trend.length - 1];
-              const lastDir = st.direction[st.direction.length - 1];
+              const stArr = st.supertrend || st.trend;
+              const lastSt = stArr ? stArr[stArr.length - 1] : null;
+              const lastDir = st.direction ? st.direction[st.direction.length - 1] : 1;
               if (lastSt) indicatorsSummary.push(`SuperTrend: $${lastSt.toFixed(2)} (${lastDir === 1 ? '🟢 Bull' : '🔴 Bear'})`);
             }
           } else if (type === 'SENTIMENT_EXTREME' && typeof IndicatorsEngine !== 'undefined') {
@@ -489,7 +491,10 @@
               const srsi = srsiFn.call(IndicatorsEngine, closes, ind.params?.rsiPeriod || 14, ind.params?.stochPeriod || 14, ind.params?.kSmooth || 3, ind.params?.dSmooth || 3);
               const lastK = srsi.k[srsi.k.length - 1];
               const lastD = srsi.d[srsi.d.length - 1];
-              if (lastK !== undefined) indicatorsSummary.push(`Stoch RSI: K=${lastK.toFixed(1)}, D=${lastD?.toFixed(1)}`);
+              if (lastK !== undefined && lastK !== null) {
+                const dStr = (lastD !== undefined && lastD !== null) ? lastD.toFixed(1) : '--';
+                indicatorsSummary.push(`Stoch RSI: K=${lastK.toFixed(1)}, D=${dStr}`);
+              }
             }
           }
         } catch (indErr) {
@@ -626,7 +631,10 @@ ${recentCandles}
 
       const responseContainer = document.getElementById('ai-response-container');
       const actionsBar = document.getElementById('ai-actions-bar');
-      if (actionsBar) actionsBar.innerHTML = '';
+      if (actionsBar) {
+        actionsBar.innerHTML = '';
+        actionsBar.style.display = 'none';
+      }
       if (responseContainer) {
         responseContainer.innerHTML = `
           <div class="ai-stream-header">
@@ -1024,11 +1032,17 @@ ${recentCandles}
       const sideBuy = document.getElementById('btn-side-buy');
       const sideSell = document.getElementById('btn-side-sell');
       if (setup.side === 'SELL') {
-        sideSell?.classList.add('active-sell');
-        sideBuy?.classList.remove('active-buy');
+        if (sideSell) sideSell.click();
+        else {
+          sideSell?.classList.add('active-sell');
+          sideBuy?.classList.remove('active-buy');
+        }
       } else {
-        sideBuy?.classList.add('active-buy');
-        sideSell?.classList.remove('active-sell');
+        if (sideBuy) sideBuy.click();
+        else {
+          sideBuy?.classList.add('active-buy');
+          sideSell?.classList.remove('active-sell');
+        }
       }
 
       const typeSelect = document.getElementById('order-type');
@@ -1497,7 +1511,10 @@ ${recentCandles}
           const container = document.getElementById('ai-response-container');
           const actionsBar = document.getElementById('ai-actions-bar');
           if (container) container.innerHTML = '<div class="ai-empty-state">აირჩიეთ პრომპტი ან დასვით შეკითხვა და დააჭირეთ „🚀 ანალიზის გაშვება“-ს.</div>';
-          if (actionsBar) actionsBar.innerHTML = '';
+          if (actionsBar) {
+            actionsBar.innerHTML = '';
+            actionsBar.style.display = 'none';
+          }
         });
       }
 
@@ -1601,10 +1618,10 @@ ${recentCandles}
 
       // Restore inline codes and code blocks
       inlineCodes.forEach((code, i) => {
-        escaped = escaped.replace(`__INLINE_CODE_${i}__`, code);
+        escaped = escaped.replace(`__INLINE_CODE_${i}__`, () => code);
       });
       codeBlocks.forEach((block, i) => {
-        escaped = escaped.replace(`__CODE_BLOCK_${i}__`, block);
+        escaped = escaped.replace(`__CODE_BLOCK_${i}__`, () => block);
       });
 
       return escaped;

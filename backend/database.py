@@ -23,7 +23,7 @@ def utc_now_iso() -> str:
 
 
 def get_db_connection(db_path: str = None) -> sqlite3.Connection:
-    target_path = db_path or DB_PATH
+    target_path = db_path or os.environ.get("OMNICHART_DB_PATH") or DB_PATH
     os.makedirs(os.path.dirname(target_path), exist_ok=True)
     conn = sqlite3.connect(target_path, timeout=15.0)
     conn.row_factory = sqlite3.Row
@@ -644,7 +644,6 @@ def init_db(db_path: str = None) -> None:
         # Performance indexes
         conn.execute("CREATE INDEX IF NOT EXISTS idx_paper_trades_status_symbol ON paper_trades(status, symbol);")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_alerts_symbol_active ON alerts(symbol, active);")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_drawings_symbol ON drawings(symbol);")
 
         # Seed default workspace if empty
         ws_count = conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
@@ -863,21 +862,24 @@ def get_drawings(symbol: str = None, db_path: str = None) -> list:
         else:
             rows = conn.execute("SELECT * FROM drawings ORDER BY created_at ASC").fetchall()
 
-        return [
-            {
+        result = []
+        for r in rows:
+            style = json.loads(r["style_json"] or "{}")
+            result.append({
                 "id": r["id"],
                 "symbol": r["symbol"],
                 "interval": r["interval"],
                 "paneIndex": r["pane_index"],
                 "toolType": r["tool_type"],
                 "type": r["tool_type"],
-                "label": (json.loads(r["style_json"] or "{}")).get("label", ""),
+                "label": style.get("label", ""),
+                "text": style.get("text", style.get("label", "")),
+                "locked": bool(style.get("locked", False)),
                 "points": json.loads(r["points_json"] or "[]"),
-                "style": json.loads(r["style_json"] or "{}"),
+                "style": style,
                 "createdAt": r["created_at"]
-            }
-            for r in rows
-        ]
+            })
+        return result
     finally:
         conn.close()
 
@@ -897,6 +899,10 @@ def save_drawing(drawing: dict, db_path: str = None) -> dict:
             style["label"] = drawing["label"]
         if "color" in drawing and "color" not in style:
             style["color"] = drawing["color"]
+        if "text" in drawing and "text" not in style:
+            style["text"] = drawing["text"]
+        if "locked" in drawing:
+            style["locked"] = bool(drawing["locked"])
         style_json = json.dumps(style)
 
         conn.execute(
@@ -1142,12 +1148,17 @@ def open_paper_trade(payload: dict, db_path: str = None) -> dict:
             "symbol": symbol,
             "side": side,
             "order_type": order_type,
+            "orderType": order_type,
             "status": status,
             "entry_price": entry_price,
+            "entryPrice": entry_price,
             "size_usd": size_usd,
+            "sizeUsd": size_usd,
             "qty": qty,
             "sl_price": sl_price,
-            "tp_price": tp_price
+            "slPrice": sl_price,
+            "tp_price": tp_price,
+            "tpPrice": tp_price
         }
     finally:
         conn.close()
@@ -1258,10 +1269,17 @@ def close_paper_trade(trade_id: int, exit_price: float, reason: str = "Manual Cl
         if not row:
             raise ValueError(f"Trade #{trade_id} not found")
         if row["status"] != "OPEN":
+            already_pnl = float(row["realized_pnl"] or 0)
+            already_size = float(row["size_usd"] or 0)
+            already_pct = round(((already_pnl / already_size) * 100.0), 2) if already_size > 0 else 0.0
             return {
                 "id": int(trade_id),
                 "realized_pnl": row["realized_pnl"],
+                "realizedPnl": row["realized_pnl"],
+                "realized_pnl_pct": already_pct,
+                "realizedPnlPct": already_pct,
                 "exit_price": row["exit_price"],
+                "exitPrice": row["exit_price"],
                 "status": row["status"],
                 "already_closed": True
             }
@@ -1281,6 +1299,9 @@ def close_paper_trade(trade_id: int, exit_price: float, reason: str = "Manual Cl
         else:
             pnl = (entry - exit_p) * qty
 
+        size_usd_val = float(row["size_usd"] or 0)
+        pnl_pct = round(((pnl / size_usd_val) * 100.0), 2) if size_usd_val > 0 else 0.0
+
         now = utc_now_iso()
         cur = conn.execute(
             """
@@ -1293,14 +1314,30 @@ def close_paper_trade(trade_id: int, exit_price: float, reason: str = "Manual Cl
         conn.commit()
         if cur.rowcount == 0:
             refetched = conn.execute("SELECT * FROM paper_trades WHERE id = ?", (int(trade_id),)).fetchone()
+            ref_pnl = float(refetched["realized_pnl"] or 0)
+            ref_size = float(refetched["size_usd"] or 0)
+            ref_pct = round(((ref_pnl / ref_size) * 100.0), 2) if ref_size > 0 else 0.0
             return {
                 "id": int(trade_id),
                 "realized_pnl": refetched["realized_pnl"],
+                "realizedPnl": refetched["realized_pnl"],
+                "realized_pnl_pct": ref_pct,
+                "realizedPnlPct": ref_pct,
                 "exit_price": refetched["exit_price"],
+                "exitPrice": refetched["exit_price"],
                 "status": refetched["status"],
                 "already_closed": True
             }
-        return {"id": int(trade_id), "realized_pnl": round(pnl, 2), "exit_price": exit_p, "status": "CLOSED"}
+        return {
+            "id": int(trade_id),
+            "realized_pnl": round(pnl, 2),
+            "realizedPnl": round(pnl, 2),
+            "realized_pnl_pct": pnl_pct,
+            "realizedPnlPct": pnl_pct,
+            "exit_price": exit_p,
+            "exitPrice": exit_p,
+            "status": "CLOSED"
+        }
     finally:
         conn.close()
 
@@ -1593,16 +1630,51 @@ def import_full_backup(payload: dict, db_path: str = None) -> dict:
 
     for al in payload.get("alerts") or []:
         if isinstance(al, dict) and al.get("symbol"):
-            add_alert({
-                "symbol": al.get("symbol"),
-                "condition": al.get("condition", "CROSS_ABOVE"),
-                "targetPrice": al.get("target_price") if "target_price" in al else al.get("targetPrice", 0),
-                "message": al.get("message", ""),
-                "alertType": al.get("alert_type") or al.get("alertType", "PRICE"),
-                "config": al.get("config") or (json.loads(al.get("config_json")) if isinstance(al.get("config_json"), str) else {}),
-                "repeatMode": al.get("repeat_mode") or al.get("repeatMode", "ONCE"),
-                "cooldownSec": al.get("cooldown_sec") or al.get("cooldownSec", 60)
-            }, db_path=db_path)
+            al_id = al.get("id")
+            if al_id is not None:
+                conn = get_db_connection(db_path)
+                try:
+                    cfg_val = al.get("config")
+                    cfg_str = json.dumps(cfg_val) if isinstance(cfg_val, dict) else (al.get("config_json") or "{}")
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO alerts (
+                            id, symbol, condition, target_price, message, active, triggered,
+                            triggered_at, alert_type, config_json, repeat_mode, cooldown_sec,
+                            trigger_count, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            int(al_id),
+                            str(al.get("symbol")).upper(),
+                            str(al.get("condition", "CROSS_ABOVE")).upper(),
+                            float(al.get("target_price") if "target_price" in al else al.get("targetPrice", 0.0)),
+                            str(al.get("message", "")),
+                            int(al.get("active", 1)),
+                            int(al.get("triggered", 0)),
+                            al.get("triggered_at") or al.get("triggeredAt"),
+                            str(al.get("alert_type") or al.get("alertType", "PRICE")).upper(),
+                            cfg_str,
+                            str(al.get("repeat_mode") or al.get("repeatMode", "ONCE")).upper(),
+                            int(al.get("cooldown_sec") or al.get("cooldownSec", 60)),
+                            int(al.get("trigger_count") or al.get("triggerCount", 0)),
+                            al.get("created_at") or al.get("createdAt") or utc_now_iso()
+                        )
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            else:
+                add_alert({
+                    "symbol": al.get("symbol"),
+                    "condition": al.get("condition", "CROSS_ABOVE"),
+                    "targetPrice": al.get("target_price") if "target_price" in al else al.get("targetPrice", 0),
+                    "message": al.get("message", ""),
+                    "alertType": al.get("alert_type") or al.get("alertType", "PRICE"),
+                    "config": al.get("config") or (json.loads(al.get("config_json")) if isinstance(al.get("config_json"), str) else {}),
+                    "repeatMode": al.get("repeat_mode") or al.get("repeatMode", "ONCE"),
+                    "cooldownSec": al.get("cooldown_sec") or al.get("cooldownSec", 60)
+                }, db_path=db_path)
             counts["alerts"] += 1
 
     for tr in payload.get("trades") or []:

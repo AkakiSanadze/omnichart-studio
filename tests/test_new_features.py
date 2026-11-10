@@ -1,11 +1,30 @@
+import os
+import tempfile
 import unittest
 import json
 from backend.database import init_db, get_workspaces, save_workspace, delete_workspace, activate_workspace, DEFAULT_PANES
 from backend.market_data import get_klines
 
 class TestNewFeatures(unittest.TestCase):
-    def setUp(self):
-        init_db()
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp_fd, cls.tmp_db = tempfile.mkstemp(suffix=".db")
+        os.close(cls.tmp_fd)
+        cls._orig_env = os.environ.get("OMNICHART_DB_PATH")
+        os.environ["OMNICHART_DB_PATH"] = cls.tmp_db
+        init_db(cls.tmp_db)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._orig_env is not None:
+            os.environ["OMNICHART_DB_PATH"] = cls._orig_env
+        else:
+            os.environ.pop("OMNICHART_DB_PATH", None)
+        if os.path.exists(cls.tmp_db):
+            try:
+                os.remove(cls.tmp_db)
+            except OSError:
+                pass
 
     def test_default_workspace_config(self):
         ws = get_workspaces()

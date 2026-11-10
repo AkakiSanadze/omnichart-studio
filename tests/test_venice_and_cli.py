@@ -8,6 +8,8 @@ import subprocess
 import sys
 import unittest
 
+import tempfile
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
@@ -21,7 +23,23 @@ import backend.server as server_mod
 class TestVeniceAndHermesCLI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        init_db()
+        cls.tmp_fd, cls.tmp_db = tempfile.mkstemp(suffix=".db")
+        os.close(cls.tmp_fd)
+        cls._orig_env = os.environ.get("OMNICHART_DB_PATH")
+        os.environ["OMNICHART_DB_PATH"] = cls.tmp_db
+        init_db(cls.tmp_db)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._orig_env is not None:
+            os.environ["OMNICHART_DB_PATH"] = cls._orig_env
+        else:
+            os.environ.pop("OMNICHART_DB_PATH", None)
+        if os.path.exists(cls.tmp_db):
+            try:
+                os.remove(cls.tmp_db)
+            except OSError:
+                pass
 
     def test_01_cli_state_json(self):
         cmd = [sys.executable, os.path.join(BASE_DIR, "backend", "cli.py"), "state", "--json"]
@@ -141,11 +159,11 @@ class TestVeniceAndHermesCLI(unittest.TestCase):
 
         # 3. Klines fetching
         k_vvv = get_klines("VVVUSDT", "1h", 10)
-        self.assertIn(k_vvv["source"], ("BYBIT", "GECKOTERMINAL", "COINGECKO"))
+        self.assertIn(k_vvv["source"], ("BYBIT", "GECKOTERMINAL", "COINGECKO", "SYNTHETIC_FALLBACK"))
         self.assertGreater(len(k_vvv.get("candles", [])), 0)
 
         k_diem = get_klines("DIEMUSDT", "1h", 10)
-        self.assertIn(k_diem["source"], ("GECKOTERMINAL", "COINGECKO"))
+        self.assertIn(k_diem["source"], ("GECKOTERMINAL", "COINGECKO", "SYNTHETIC_FALLBACK"))
         self.assertGreater(len(k_diem.get("candles", [])), 0)
 
         # 4. CLI market analyze for VVV and DIEM

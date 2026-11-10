@@ -56,7 +56,7 @@
             this.app.showToast(`Export failed: ${e.message}`, 'error');
           } finally {
             btnExport.disabled = false;
-            btnExport.textContent = '⬇ Export Backup';
+            btnExport.textContent = '📦 Backup';
           }
         });
       }
@@ -115,7 +115,7 @@
             this.app.showToast(`Restore failed: ${err.message}`, 'error', 4000);
           } finally {
             btnImportTrigger.disabled = false;
-            btnImportTrigger.textContent = '⬆ Restore JSON';
+            btnImportTrigger.textContent = '📥 Restore';
           }
         });
       }
@@ -331,9 +331,9 @@
         tbody.innerHTML = filtered.map(d => {
           const chgSign = d.chg24h >= 0 ? '+' : '';
           const chgColor = d.chg24h >= 0 ? '#10b981' : '#ef4444';
-          const rsiBadgeColor = d.rsi <= 35 ? '#10b981' : (d.rsi >= 65 ? '#ef4444' : '#94a3b8');
-          const isEmaBull = d.emaFast > d.emaSlow;
-          const isMacdBull = d.macdVal > d.macdSig;
+          const rsiBadgeColor = (d.rsi !== null && d.rsi <= 35) ? '#10b981' : ((d.rsi !== null && d.rsi >= 65) ? '#ef4444' : '#94a3b8');
+          const isEmaBull = (d.emaFast !== null && d.emaSlow !== null) ? d.emaFast > d.emaSlow : false;
+          const isMacdBull = (d.macdVal !== null && d.macdSig !== null) ? d.macdVal > d.macdSig : false;
           const isStBull = d.stDir === 1;
 
           let ratingBadge = '';
@@ -383,7 +383,7 @@
           b.addEventListener('click', (e) => {
             e.stopPropagation();
             const s = b.dataset.openSym;
-            const tf = tfSelect ? tfSelect.value : '1d';
+            const tf = tfSelect ? tfSelect.value : '1D';
             this.app.switchSymbolOnActivePane(s, tf);
             this.app.showToast(`Switched active chart to ${s}`, 'info');
           });
@@ -392,7 +392,7 @@
         tbody.querySelectorAll('tr[data-sym]').forEach(tr => {
           tr.addEventListener('click', () => {
             const s = tr.dataset.sym;
-            const tf = tfSelect ? tfSelect.value : '1d';
+            const tf = tfSelect ? tfSelect.value : '1D';
             this.app.switchSymbolOnActivePane(s, tf);
             this.app.showToast(`Switched active chart to ${s}`, 'info');
           });
@@ -401,7 +401,7 @@
 
       const runScan = async () => {
         const cat = catSelect ? catSelect.value : 'CRYPTO';
-        const tf = tfSelect ? tfSelect.value : '1d';
+        const tf = tfSelect ? tfSelect.value : '1D';
         let symbols = [];
 
         if (cat === 'ALL') {
@@ -427,13 +427,13 @@
         tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">Scanning ${symbols.length} market assets...</td></tr>`;
 
         const scanned = [];
-        for (const sym of symbols) {
+        const processSymbol = async (sym) => {
           try {
             const resp = await this.app.apiFetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=120`);
-            if (!resp.ok) continue;
+            if (!resp.ok) return;
             const data = await resp.json();
             const candles = data.candles;
-            if (!Array.isArray(candles) || candles.length < 15) continue;
+            if (!Array.isArray(candles) || candles.length < 15) return;
 
             const n = candles.length;
             const curClose = candles[n - 1].close;
@@ -516,6 +516,12 @@
           } catch (e) {
             // Ignore single ticker failure
           }
+        };
+
+        const BATCH_SIZE = 6;
+        for (let i = 0; i < symbols.length; i += BATCH_SIZE) {
+          const chunk = symbols.slice(i, i + BATCH_SIZE);
+          await Promise.all(chunk.map(sym => processSymbol(sym)));
         }
 
         // Sort by composite technical score descending (best opportunities first)
@@ -828,6 +834,7 @@
         { title: '📊 Open Market Screener', category: 'Dock', icon: '📊', action: () => this.openDockTab('market-screener') },
         { title: '📓 Open Trading Journal', category: 'Dock', icon: '📓', action: () => this.openDockTab('trading-journal') },
         { title: '💼 Open Portfolio Dashboard', category: 'Dock', icon: '💼', action: () => this.openDockTab('portfolio') },
+        { title: '📅 Open Economic Calendar', category: 'Dock', icon: '📅', action: () => this.openDockTab('calendar') },
         { title: '🧪 Run Strategy Backtest', category: 'Dock', icon: '🧪', action: () => { this.openDockTab('strategy-tester'); document.getElementById('btn-run-backtest')?.click(); } },
         { title: '💻 Open Pine Script Studio', category: 'Dock', icon: '💻', action: () => this.openDockTab('script-studio') },
         { title: '📈 Open Paper Trading Terminal', category: 'Dock', icon: '📈', action: () => this.openDockTab('paper-trading') },
@@ -991,9 +998,17 @@
           window.OmniStudioApp.renderPortfolio();
         }
       }
+      if (dockName === 'calendar') {
+        if (typeof window.loadEconomicCalendar === 'function') {
+          window.loadEconomicCalendar();
+        } else if (typeof loadEconomicCalendar === 'function') {
+          loadEconomicCalendar();
+        }
+      }
       if (dockName === 'ai-studio' && window.OmniVeniceAI?.onTabOpened) {
         window.OmniVeniceAI.onTabOpened();
       }
+      window.dispatchEvent(new Event('resize'));
     },
 
     // --- 6. Timezone & Quick Tools Wireup ---

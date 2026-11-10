@@ -5,6 +5,7 @@ Zero external dependencies (Python stdlib urllib only).
 """
 
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -13,6 +14,7 @@ from http.server import BaseHTTPRequestHandler
 UPSTREAM_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 CACHE_TTL = 600  # 10 minutes
 
+_CACHE_LOCK = threading.Lock()
 _CACHE_BODY = None
 _CACHE_TIME = 0
 
@@ -25,8 +27,9 @@ HEADERS = {
 def _fetch_calendar():
     global _CACHE_BODY, _CACHE_TIME
     now = time.time()
-    if _CACHE_BODY is not None and (now - _CACHE_TIME) < CACHE_TTL:
-        return _CACHE_BODY, 200
+    with _CACHE_LOCK:
+        if _CACHE_BODY is not None and (now - _CACHE_TIME) < CACHE_TTL:
+            return _CACHE_BODY, 200
 
     try:
         req = urllib.request.Request(UPSTREAM_URL, headers=HEADERS)
@@ -35,14 +38,16 @@ def _fetch_calendar():
                 body = resp.read()
                 # Verify valid JSON
                 json.loads(body.decode("utf-8"))
-                _CACHE_BODY = body
-                _CACHE_TIME = now
+                with _CACHE_LOCK:
+                    _CACHE_BODY = body
+                    _CACHE_TIME = now
                 return body, 200
     except Exception:
         pass
 
-    if _CACHE_BODY is not None:
-        return _CACHE_BODY, 200
+    with _CACHE_LOCK:
+        if _CACHE_BODY is not None:
+            return _CACHE_BODY, 200
     return json.dumps({"error": "calendar upstream failed"}).encode("utf-8"), 502
 
 

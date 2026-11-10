@@ -161,9 +161,13 @@ class ChartPane {
       }
     }, options);
 
-    if (typeof this.options.theme === 'string') {
-      this.options.theme = ChartPane.THEMES[this.options.theme] || ChartPane.THEMES.dark;
+    let mergedTheme = Object.assign({}, ChartPane.THEMES.dark);
+    if (typeof options.theme === 'string') {
+      mergedTheme = Object.assign(mergedTheme, ChartPane.THEMES[options.theme] || {});
+    } else if (typeof options.theme === 'object' && options.theme !== null) {
+      mergedTheme = Object.assign(mergedTheme, options.theme);
     }
+    this.options.theme = mergedTheme;
 
     this.candles = [];
     this.drawings = [];
@@ -573,7 +577,13 @@ class ChartPane {
   }
 
   setDrawings(drawings) {
-    this.drawings = Array.isArray(drawings) ? drawings : [];
+    this.drawings = Array.isArray(drawings) ? drawings.map(d => {
+      d.locked = d.locked ?? d.style?.locked ?? false;
+      d.text = d.text ?? d.style?.text ?? '';
+      d.toolType = d.toolType || d.type;
+      d.type = d.type || d.toolType;
+      return d;
+    }) : [];
     this.render();
   }
 
@@ -606,10 +616,13 @@ class ChartPane {
 
   setTheme(theme) {
     if (!theme) return;
+    let newTheme = {};
     if (typeof theme === 'string') {
-      theme = ChartPane.THEMES[theme] || ChartPane.THEMES.dark;
+      newTheme = ChartPane.THEMES[theme] || ChartPane.THEMES.dark;
+    } else if (typeof theme === 'object') {
+      newTheme = theme;
     }
-    this.options.theme = Object.assign({}, this.options.theme, theme);
+    this.options.theme = Object.assign({}, ChartPane.THEMES.dark, this.options.theme, newTheme);
     this.render();
   }
 
@@ -2616,7 +2629,7 @@ class ChartPane {
         barIndex: bIdx,
         time: pts[1].time
       });
-      if (d.points.length === 2) {
+      if (d.points.length === 2 && !isPreview) {
         d.points.push({ barIndex: bIdx, time: pts[1].time, price: stopP });
       }
     }
@@ -2964,7 +2977,9 @@ class ChartPane {
       if (t.symbol !== this.options.symbol) continue;
       const side = (t.side || 'LONG').toUpperCase();
       const isLong = side === 'LONG' || side === 'BUY';
-      const amount = parseFloat(t.amount) || 1.0;
+      const entryPrice = parseFloat(t.entry_price || t.entryPrice) || 1.0;
+      const sizeUsd = parseFloat(t.size_usd || t.sizeUsd) || 1000.0;
+      const amount = parseFloat(t.qty || t.amount) || (sizeUsd / entryPrice);
 
       // Entry line
       const yEntry = this.priceToY(t.entry_price, priceRange, areaH);
@@ -3096,19 +3111,8 @@ class ChartPane {
       const isLong = (t.side || 'LONG').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
       const isProfitable = (t.pnl || 0) >= 0;
 
-      let entryIdx = -1, exitIdx = -1;
-      let minEntryDiff = Infinity, minExitDiff = Infinity;
-      for (let i = 0; i < candles.length; i++) {
-        const ct = candles[i].time;
-        if (t.entryTime) {
-          const d = Math.abs(ct - t.entryTime);
-          if (d < minEntryDiff) { minEntryDiff = d; entryIdx = i; }
-        }
-        if (t.exitTime) {
-          const d = Math.abs(ct - t.exitTime);
-          if (d < minExitDiff) { minExitDiff = d; exitIdx = i; }
-        }
-      }
+      const entryIdx = t.entryTime ? this.timeToBarIndex(t.entryTime) : -1;
+      const exitIdx = t.exitTime ? this.timeToBarIndex(t.exitTime) : -1;
 
       const xEntry = entryIdx >= 0 ? this.barIndexToX(entryIdx) : -100;
       const yEntry = this.priceToY(t.entryPrice, priceRange, areaH);
@@ -3603,7 +3607,11 @@ class ChartPane {
         ctx.restore();
       } else if (ind.type === 'ATR') {
         const bounds = this._getSubpaneNaturalBounds(ind, candles, visRange);
-        const atrVals = IndicatorsEngine.atr(candles, ind.params?.length || 14);
+        let atrVals = cache.subpanes.get(indKey);
+        if (!atrVals) {
+          atrVals = IndicatorsEngine.atr(candles, ind.params?.length || 14);
+          cache.subpanes.set(indKey, atrVals);
+        }
 
         ctx.save();
         ctx.beginPath();
@@ -3626,7 +3634,11 @@ class ChartPane {
         ctx.restore();
       } else if (ind.type === 'OBV') {
         const bounds = this._getSubpaneNaturalBounds(ind, candles, visRange);
-        const obvVals = IndicatorsEngine.obv(candles);
+        let obvVals = cache.subpanes.get(indKey);
+        if (!obvVals) {
+          obvVals = IndicatorsEngine.obv(candles);
+          cache.subpanes.set(indKey, obvVals);
+        }
 
         ctx.save();
         ctx.beginPath();
@@ -3648,7 +3660,11 @@ class ChartPane {
         ctx.stroke();
         ctx.restore();
       } else if (ind.type === 'STOCH') {
-        const stoch = IndicatorsEngine.stochastic(candles, ind.params?.period || 14, ind.params?.smoothK || 3, ind.params?.smoothD || 3);
+        let stoch = cache.subpanes.get(indKey);
+        if (!stoch) {
+          stoch = IndicatorsEngine.stochastic(candles, ind.params?.period || 14, ind.params?.smoothK || 3, ind.params?.smoothD || 3);
+          cache.subpanes.set(indKey, stoch);
+        }
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, topY, chartW, h);
@@ -3873,7 +3889,11 @@ class ChartPane {
         }
         ctx.restore();
       } else if (ind.type === 'CMF') {
-        const cmfVals = IndicatorsEngine.cmf(candles, ind.params?.period || 20);
+        let cmfVals = cache.subpanes.get(indKey);
+        if (!cmfVals) {
+          cmfVals = IndicatorsEngine.cmf(candles, ind.params?.period || 20);
+          cache.subpanes.set(indKey, cmfVals);
+        }
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, topY, chartW, h);
@@ -3900,8 +3920,12 @@ class ChartPane {
         ctx.stroke();
         ctx.restore();
       } else if (ind.type === 'FUNDING_RATE') {
-        const fundData = this._futuresMetrics?.funding || [];
-        const res = IndicatorsEngine.calculateFundingRate(candles, fundData);
+        let res = cache.subpanes.get(indKey);
+        if (!res) {
+          const fundData = this._futuresMetrics?.funding || [];
+          res = IndicatorsEngine.calculateFundingRate(candles, fundData);
+          cache.subpanes.set(indKey, res);
+        }
         const bounds = this._getSubpaneNaturalBounds(ind, candles, visRange);
 
         ctx.save();
@@ -3930,8 +3954,12 @@ class ChartPane {
         }
         ctx.restore();
       } else if (ind.type === 'OPEN_INTEREST') {
-        const oiData = this._futuresMetrics?.openInterest || [];
-        const res = IndicatorsEngine.calculateOpenInterest(candles, oiData);
+        let res = cache.subpanes.get(indKey);
+        if (!res) {
+          const oiData = this._futuresMetrics?.openInterest || [];
+          res = IndicatorsEngine.calculateOpenInterest(candles, oiData);
+          cache.subpanes.set(indKey, res);
+        }
         const bounds = this._getSubpaneNaturalBounds(ind, candles, visRange);
 
         ctx.save();
@@ -3964,8 +3992,12 @@ class ChartPane {
         }
         ctx.restore();
       } else if (ind.type === 'LS_RATIO') {
-        const lsData = this._futuresMetrics?.longShortRatio || [];
-        const res = IndicatorsEngine.calculateLongShortRatio(candles, lsData);
+        let res = cache.subpanes.get(indKey);
+        if (!res) {
+          const lsData = this._futuresMetrics?.longShortRatio || [];
+          res = IndicatorsEngine.calculateLongShortRatio(candles, lsData);
+          cache.subpanes.set(indKey, res);
+        }
         const bounds = this._getSubpaneNaturalBounds(ind, candles, visRange);
 
         ctx.save();
@@ -4647,9 +4679,22 @@ class ChartPane {
 
         if (!isSubpane && !isHidden && !this.indValuesHidden && candles.length > 0) {
           const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}`;
-          const series = cache.overlays.get(indKey);
-          if (Array.isArray(series) && series[hoverIdx] !== null && series[hoverIdx] !== undefined && !isNaN(series[hoverIdx])) {
-            valText = `: ${this.formatPrice(series[hoverIdx])}`;
+          let series = cache.overlays.get(indKey);
+          if (!series && ind.type === 'MTF_EMA') {
+            for (const [k, v] of cache.overlays.entries()) {
+              if (k.startsWith(indKey)) { series = v; break; }
+            }
+          }
+          let v = null;
+          if (Array.isArray(series)) {
+            v = series[hoverIdx];
+          } else if (series && typeof series === 'object') {
+            if (Array.isArray(series.supertrend)) v = series.supertrend[hoverIdx];
+            else if (Array.isArray(series.middle)) v = series.middle[hoverIdx];
+            else if (Array.isArray(series.sar)) v = series.sar[hoverIdx];
+          }
+          if (v !== null && v !== undefined && !isNaN(v)) {
+            valText = `: ${this.formatPrice(v)}`;
           }
         }
 
@@ -4956,21 +5001,33 @@ class ChartPane {
           const v = cmfVals[hoverIdx];
           valText = v !== null && !isNaN(v) ? `: ${v.toFixed(2)}` : '';
         } else if (ind.type === 'FUNDING_RATE') {
-          const fundData = this._futuresMetrics?.funding || [];
-          const res = IndicatorsEngine.calculateFundingRate(candles, fundData);
+          let res = cache.subpanes.get(indKey);
+          if (!res) {
+            const fundData = this._futuresMetrics?.funding || [];
+            res = IndicatorsEngine.calculateFundingRate(candles, fundData);
+            cache.subpanes.set(indKey, res);
+          }
           const r = res.rates[hoverIdx];
           const pct = ((r !== undefined ? r : 0.0001) * 100).toFixed(4);
           valText = `: ${r >= 0 ? '+' : ''}${pct}%`;
         } else if (ind.type === 'OPEN_INTEREST') {
-          const oiData = this._futuresMetrics?.openInterest || [];
-          const res = IndicatorsEngine.calculateOpenInterest(candles, oiData);
+          let res = cache.subpanes.get(indKey);
+          if (!res) {
+            const oiData = this._futuresMetrics?.openInterest || [];
+            res = IndicatorsEngine.calculateOpenInterest(candles, oiData);
+            cache.subpanes.set(indKey, res);
+          }
           const v = res.values[hoverIdx] || 0;
           const usd = res.usdValues[hoverIdx] || 0;
           const usdStr = usd >= 1e9 ? `$${(usd / 1e9).toFixed(2)}B` : `$${(usd / 1e6).toFixed(1)}M`;
           valText = `: ${Math.round(v).toLocaleString()} (${usdStr})`;
         } else if (ind.type === 'LS_RATIO') {
-          const lsData = this._futuresMetrics?.longShortRatio || [];
-          const res = IndicatorsEngine.calculateLongShortRatio(candles, lsData);
+          let res = cache.subpanes.get(indKey);
+          if (!res) {
+            const lsData = this._futuresMetrics?.longShortRatio || [];
+            res = IndicatorsEngine.calculateLongShortRatio(candles, lsData);
+            cache.subpanes.set(indKey, res);
+          }
           const r = res.ratios[hoverIdx] || 1.0;
           const lPct = ((res.longPcts[hoverIdx] || 0.5) * 100).toFixed(1);
           const sPct = ((res.shortPcts[hoverIdx] || 0.5) * 100).toFixed(1);
@@ -5109,6 +5166,8 @@ class ChartPane {
       if (!this.selectedDrawing) return;
       this.pushDrawingSnapshot();
       this.selectedDrawing.locked = !this.selectedDrawing.locked;
+      if (!this.selectedDrawing.style) this.selectedDrawing.style = {};
+      this.selectedDrawing.style.locked = this.selectedDrawing.locked;
       lockBtn.textContent = this.selectedDrawing.locked ? '🔒' : '🔓';
       lockBtn.title = this.selectedDrawing.locked ? 'Unlock Drawing' : 'Lock Drawing';
       if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
@@ -5311,7 +5370,9 @@ class ChartPane {
 
       if (action === 'toggle-lock-drawing' && this.selectedDrawing) {
         this.selectedDrawing.locked = !this.selectedDrawing.locked;
-        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+        if (!this.selectedDrawing.style) this.selectedDrawing.style = {};
+        this.selectedDrawing.style.locked = this.selectedDrawing.locked;
+        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
         this.render();
       } else if (action === 'clone-drawing') {
         this.cloneSelectedDrawing();

@@ -19,23 +19,32 @@ const IndicatorsEngine = (function () {
 
   // --- 1. Basic Moving Averages ---
   function sma(series, period) {
-    const res = new Array(series.length).fill(null);
-    if (!series || period <= 0) return res;
-    let windowVals = [];
+    if (!series || !series.length) return [];
+    const n = series.length;
+    const res = new Array(n).fill(null);
+    if (period <= 0) return res;
+    const buffer = new Float64Array(period);
+    let bufIndex = 0;
+    let validCount = 0;
     let sum = 0;
-    for (let i = 0; i < series.length; i++) {
+    for (let i = 0; i < n; i++) {
       const v = series[i];
       if (v === null || v === undefined || isNaN(v)) {
-        windowVals = [];
+        bufIndex = 0;
+        validCount = 0;
         sum = 0;
         continue;
       }
-      windowVals.push(v);
-      sum += v;
-      if (windowVals.length > period) {
-        sum -= windowVals.shift();
+      if (validCount < period) {
+        buffer[bufIndex] = v;
+        sum += v;
+        validCount++;
+      } else {
+        sum += v - buffer[bufIndex];
+        buffer[bufIndex] = v;
       }
-      if (windowVals.length === period) {
+      bufIndex = (bufIndex + 1) % period;
+      if (validCount === period) {
         res[i] = sum / period;
       }
     }
@@ -43,16 +52,19 @@ const IndicatorsEngine = (function () {
   }
 
   function ema(series, period) {
-    const res = new Array(series.length).fill(null);
+    if (!series || !series.length) return [];
+    const n = series.length;
+    const res = new Array(n).fill(null);
+    if (period <= 0) return res;
     const k = 2 / (period + 1);
     let prevEma = null;
 
     // Find first valid window for seed
     let sum = 0;
     let count = 0;
-    for (let i = 0; i < series.length; i++) {
+    for (let i = 0; i < n; i++) {
       const v = series[i];
-      if (v === null || isNaN(v)) continue;
+      if (v === null || v === undefined || isNaN(v)) continue;
       sum += v;
       count++;
       if (count === period) {
@@ -138,12 +150,16 @@ const IndicatorsEngine = (function () {
   }
 
   function crossover(s1, s2) {
+    if (!s1 || !s1.length) return [];
     const res = new Array(s1.length).fill(false);
+    const isNum = typeof s2 === 'number';
+    if (!isNum && (!s2 || !s2.length)) return res;
     for (let i = 1; i < s1.length; i++) {
       const v1 = s1[i], v1Prev = s1[i - 1];
-      const v2 = typeof s2 === 'number' ? s2 : s2[i];
-      const v2Prev = typeof s2 === 'number' ? s2 : s2[i - 1];
-      if (v1 !== null && v1Prev !== null && v2 !== null && v2Prev !== null) {
+      const v2 = isNum ? s2 : s2[i];
+      const v2Prev = isNum ? s2 : s2[i - 1];
+      if (v1 !== null && v1 !== undefined && v1Prev !== null && v1Prev !== undefined &&
+          v2 !== null && v2 !== undefined && v2Prev !== null && v2Prev !== undefined) {
         res[i] = v1Prev <= v2Prev && v1 > v2;
       }
     }
@@ -151,12 +167,16 @@ const IndicatorsEngine = (function () {
   }
 
   function crossunder(s1, s2) {
+    if (!s1 || !s1.length) return [];
     const res = new Array(s1.length).fill(false);
+    const isNum = typeof s2 === 'number';
+    if (!isNum && (!s2 || !s2.length)) return res;
     for (let i = 1; i < s1.length; i++) {
       const v1 = s1[i], v1Prev = s1[i - 1];
-      const v2 = typeof s2 === 'number' ? s2 : s2[i];
-      const v2Prev = typeof s2 === 'number' ? s2 : s2[i - 1];
-      if (v1 !== null && v1Prev !== null && v2 !== null && v2Prev !== null) {
+      const v2 = isNum ? s2 : s2[i];
+      const v2Prev = isNum ? s2 : s2[i - 1];
+      if (v1 !== null && v1 !== undefined && v1Prev !== null && v1Prev !== undefined &&
+          v2 !== null && v2 !== undefined && v2Prev !== null && v2Prev !== undefined) {
         res[i] = v1Prev >= v2Prev && v1 < v2;
       }
     }
@@ -265,6 +285,7 @@ const IndicatorsEngine = (function () {
   }
 
   function roc(series, period = 14) {
+    if (!series || !series.length) return [];
     const res = new Array(series.length).fill(null);
     for (let i = period; i < series.length; i++) {
       const cur = series[i];
@@ -272,7 +293,7 @@ const IndicatorsEngine = (function () {
       if (cur !== null && prev !== null && prev !== 0 && !isNaN(cur) && !isNaN(prev)) {
         res[i] = ((cur - prev) / prev) * 100;
       } else {
-        res[i] = 0;
+        res[i] = null;
       }
     }
     return res;
@@ -329,12 +350,9 @@ const IndicatorsEngine = (function () {
     let cumVol = 0;
     let cumVolPrice = 0;
 
-    let isDailyOrHigher = false;
+    let avgStep = 0;
     if (candles.length > 1) {
-      const avgStep = (candles[candles.length - 1].time - candles[0].time) / (candles.length - 1);
-      if (avgStep >= 86400) {
-        isDailyOrHigher = true;
-      }
+      avgStep = (candles[candles.length - 1].time - candles[0].time) / (candles.length - 1);
     }
 
     let lastPeriodKey = null;
@@ -342,9 +360,16 @@ const IndicatorsEngine = (function () {
     for (let i = 0; i < candles.length; i++) {
       const c = candles[i];
       const dt = new Date(c.time * 1000);
-      const periodKey = isDailyOrHigher
-        ? `${dt.getUTCFullYear()}-${dt.getUTCMonth()}`
-        : `${dt.getUTCFullYear()}-${dt.getUTCMonth()}-${dt.getUTCDate()}`;
+      let periodKey;
+      if (avgStep >= 86400 * 28) {
+        periodKey = `${dt.getUTCFullYear()}`;
+      } else if (avgStep >= 86400 * 6) {
+        periodKey = `${dt.getUTCFullYear()}-M${dt.getUTCMonth()}`;
+      } else if (avgStep >= 86400) {
+        periodKey = `${dt.getUTCFullYear()}-${dt.getUTCMonth()}`;
+      } else {
+        periodKey = `${dt.getUTCFullYear()}-${dt.getUTCMonth()}-${dt.getUTCDate()}`;
+      }
 
       if (lastPeriodKey === null || periodKey !== lastPeriodKey) {
         lastPeriodKey = periodKey;
@@ -422,7 +447,15 @@ const IndicatorsEngine = (function () {
       supertrend[i] = (currDir === 1) ? lowerBand[i] : upperBand[i];
     }
 
-    return { supertrend, direction };
+    return {
+      supertrend,
+      direction,
+      trend: supertrend,
+      [Symbol.iterator]: function* () {
+        yield supertrend;
+        yield direction;
+      }
+    };
   }
 
   function pivotPoints(candles, leftBars = 8, rightBars = 8) {
@@ -663,6 +696,49 @@ const IndicatorsEngine = (function () {
       let i = 0;
       const len = transformed.length;
       while (i < len) {
+        // Line comment
+        if (transformed[i] === '/' && transformed[i + 1] === '/') {
+          const nextNl = transformed.indexOf('\n', i + 2);
+          if (nextNl === -1) {
+            out += transformed.slice(i);
+            break;
+          } else {
+            out += transformed.slice(i, nextNl + 1);
+            i = nextNl + 1;
+            continue;
+          }
+        }
+        // Block comment
+        if (transformed[i] === '/' && transformed[i + 1] === '*') {
+          const endComment = transformed.indexOf('*/', i + 2);
+          if (endComment === -1) {
+            out += transformed.slice(i);
+            break;
+          } else {
+            out += transformed.slice(i, endComment + 2);
+            i = endComment + 2;
+            continue;
+          }
+        }
+        // Strings
+        if (transformed[i] === '"' || transformed[i] === "'" || transformed[i] === '`') {
+          const quote = transformed[i];
+          out += quote;
+          i++;
+          while (i < len) {
+            const ch = transformed[i];
+            out += ch;
+            i++;
+            if (ch === '\\' && i < len) {
+              out += transformed[i];
+              i++;
+            } else if (ch === quote) {
+              break;
+            }
+          }
+          continue;
+        }
+
         const sub = transformed.slice(i);
         const match = sub.match(/^(\b(?:for|while)\s*)\(/);
         if (match) {
@@ -685,6 +761,17 @@ const IndicatorsEngine = (function () {
             while (k < len && /\s/.test(transformed[k])) k++;
             if (k < len && transformed[k] === '{') {
               out += transformed.slice(i, k + 1) + " __loopGuard(); ";
+              i = k + 1;
+            } else if (k < len && transformed[k] !== ';') {
+              out += transformed.slice(i, k) + " { __loopGuard(); ";
+              i = k;
+              let semi = transformed.indexOf(';', i);
+              if (semi !== -1) {
+                out += transformed.slice(i, semi + 1) + " } ";
+                i = semi + 1;
+              }
+            } else if (k < len && transformed[k] === ';') {
+              out += transformed.slice(i, k) + " { __loopGuard(); }";
               i = k + 1;
             }
           }
@@ -772,6 +859,7 @@ const IndicatorsEngine = (function () {
     const alertConditions = [];
     const buySignals = new Array(candles.length).fill(false);
     const sellSignals = new Array(candles.length).fill(false);
+    const closeSignals = new Array(candles.length).fill(false);
 
     const colorDef = {
       blue: '#2563eb',
@@ -868,7 +956,20 @@ const IndicatorsEngine = (function () {
       },
       roc: (s, len) => roc(s, len),
       correlation: (s1, s2, len) => correlation(s1, s2, len),
-      supertrend: (src, len = 10, factor = 3.0) => supertrend(Array.isArray(src) && src[0] && src[0].high ? src : candles, len, factor)
+      supertrend: (...args) => {
+        let c = candles, period = 10, factor = 3.0;
+        if (args.length === 2) {
+          factor = Number(args[0]) || 3.0;
+          period = Number(args[1]) || 10;
+        } else if (args.length >= 3) {
+          c = Array.isArray(args[0]) ? args[0] : candles;
+          period = Number(args[1]) || 10;
+          factor = Number(args[2]) || 3.0;
+        } else if (args.length === 1 && typeof args[0] === 'number') {
+          period = Number(args[0]) || 10;
+        }
+        return supertrend(c, period, factor);
+      }
     };
 
     // Helper functions exposed directly inside user scripts
@@ -913,7 +1014,20 @@ const IndicatorsEngine = (function () {
       accdist: () => accdist(candles),
       roc: (s, len) => roc(s, len),
       correlation: (s1, s2, len) => correlation(s1, s2, len),
-      supertrend: (src, len = 10, factor = 3.0) => supertrend(Array.isArray(src) && src[0] && src[0].high ? src : candles, len, factor),
+      supertrend: (...args) => {
+        let c = candles, period = 10, factor = 3.0;
+        if (args.length === 2) {
+          factor = Number(args[0]) || 3.0;
+          period = Number(args[1]) || 10;
+        } else if (args.length >= 3) {
+          c = Array.isArray(args[0]) ? args[0] : candles;
+          period = Number(args[1]) || 10;
+          factor = Number(args[2]) || 3.0;
+        } else if (args.length === 1 && typeof args[0] === 'number') {
+          period = Number(args[0]) || 10;
+        }
+        return supertrend(c, period, factor);
+      },
 
       // Trading Strategy API (Pine strategy.entry / strategy.close + buy() / sell())
       strategy: {
@@ -936,10 +1050,10 @@ const IndicatorsEngine = (function () {
         close: (id, when = true) => {
           if (Array.isArray(when)) {
             for (let i = 0; i < candles.length; i++) {
-              if (when[i]) sellSignals[i] = true;
+              if (when[i]) closeSignals[i] = true;
             }
           } else if (when) {
-            sellSignals[sellSignals.length - 1] = true;
+            closeSignals[closeSignals.length - 1] = true;
           }
         }
       },
@@ -1107,9 +1221,9 @@ const IndicatorsEngine = (function () {
       const isOverlay = params.overlay !== undefined
         ? !!params.overlay
         : (code.includes('overlay: true') || code.includes('overlay=true') || code.includes('overlay = true'));
-      return { success: true, overlay: isOverlay, plots, hlines, bands, shapes, lines, labels, fills, bgcolors, alertConditions, buySignals, sellSignals };
+      return { success: true, overlay: isOverlay, plots, hlines, bands, shapes, lines, labels, fills, bgcolors, alertConditions, buySignals, sellSignals, closeSignals };
     } catch (err) {
-      return { success: false, error: err.message, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [] };
+      return { success: false, error: err.message, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: [] };
     }
   }
 
@@ -2151,7 +2265,6 @@ const IndicatorsEngine = (function () {
       adjLiq[i] = cbLiq * relPrice;
     }
 
-    const smaVal = sma(adjLiq, smaLen);
     const rocVal = roc(adjLiq, rocLen);
     const smaRoc = sma(rocVal, smaLen);
 
@@ -2907,12 +3020,14 @@ const IndicatorsEngine = (function () {
 
     const buySignals = new Array(candles.length).fill(false);
     const sellSignals = new Array(candles.length).fill(false);
+    const closeSignals = new Array(candles.length).fill(false);
 
     let hasDirectSignals = false;
     if (Array.isArray(scriptResult.buySignals) && Array.isArray(scriptResult.sellSignals)) {
       for (let i = 0; i < candles.length; i++) {
         if (scriptResult.buySignals[i]) { buySignals[i] = true; hasDirectSignals = true; }
         if (scriptResult.sellSignals[i]) { sellSignals[i] = true; hasDirectSignals = true; }
+        if (scriptResult.closeSignals && scriptResult.closeSignals[i]) { closeSignals[i] = true; hasDirectSignals = true; }
       }
     }
 
@@ -3031,8 +3146,8 @@ const IndicatorsEngine = (function () {
       // 3. Evaluate new signals at current bar's close for execution at next bar's open
       if (i < candles.length - 1) {
         if (currentPosition) {
-          const shouldClose = (currentPosition.side === 'LONG' && sellSignals[i]) ||
-                              (currentPosition.side === 'SHORT' && buySignals[i]);
+          const shouldClose = (currentPosition.side === 'LONG' && (sellSignals[i] || closeSignals[i])) ||
+                              (currentPosition.side === 'SHORT' && (buySignals[i] || closeSignals[i]));
           if (shouldClose) {
             pendingSignal = { action: 'CLOSE', signalBarIndex: i };
           }
@@ -3093,7 +3208,7 @@ const IndicatorsEngine = (function () {
     const hasEnoughSample = sampleYears >= 0.02;
     let sharpeRatio = 0.0;
     let sortinoRatio = 0.0;
-    if (nRet > 1) {
+    if (nRet > 1 && hasEnoughSample) {
       const meanR = returns.reduce((a, b) => a + b, 0) / nRet;
       const variance = returns.reduce((a, b) => a + Math.pow(b - meanR, 2), 0) / (nRet - 1);
       const stdR = Math.sqrt(variance);

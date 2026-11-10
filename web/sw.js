@@ -2,7 +2,7 @@
  * OmniChart Studio - Service Worker for PWA (Offline & Fast App Shell Loading)
  */
 
-const CACHE_NAME = 'omnichart-pwa-v35';
+const CACHE_NAME = 'omnichart-pwa-v36';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -47,6 +47,29 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
 
+  // Invalidate cached GET queries when mutations occur
+  if (['POST', 'PUT', 'DELETE'].includes(req.method) && url.origin === self.location.origin && url.pathname.startsWith('/api/')) {
+    event.waitUntil(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        try {
+          const keys = await cache.keys();
+          for (const k of keys) {
+            const kUrl = new URL(k.url);
+            if (kUrl.pathname === url.pathname ||
+                (url.pathname.startsWith('/api/trades') && kUrl.pathname.startsWith('/api/trades')) ||
+                (url.pathname.startsWith('/api/watchlist') && kUrl.pathname.startsWith('/api/watchlist')) ||
+                (url.pathname.startsWith('/api/drawings') && kUrl.pathname.startsWith('/api/drawings')) ||
+                (url.pathname.startsWith('/api/workspaces') && kUrl.pathname.startsWith('/api/workspaces')) ||
+                (url.pathname.startsWith('/api/alerts') && kUrl.pathname.startsWith('/api/alerts'))) {
+              await cache.delete(k);
+            }
+          }
+        } catch (_) {}
+      })
+    );
+    return;
+  }
+
   // Ignore non-GET requests or websocket / cross-origin requests
   if (req.method !== 'GET' || !url.protocol.startsWith('http') || url.origin !== self.location.origin) {
     return;
@@ -61,7 +84,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
         }
         return networkRes;
-      }).catch(() => caches.match(req))
+      }).catch(() => caches.match(req, { ignoreSearch: true }))
     );
     return;
   }
