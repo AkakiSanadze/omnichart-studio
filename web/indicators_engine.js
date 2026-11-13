@@ -3014,6 +3014,7 @@ const IndicatorsEngine = (function () {
     const raw = String(tf || '').trim();
     if (raw === '1M' || raw.toLowerCase() === '1mo' || raw.toLowerCase() === '1month') return 2592000;
     if (raw === '3M') return 7776000;
+    if (raw === '6M') return 15552000;
     if (raw === '1Y' || raw.toLowerCase() === '1y') return 31536000;
     const s = raw.toLowerCase();
     if (s === '1m') return 60;
@@ -3088,16 +3089,41 @@ const IndicatorsEngine = (function () {
       };
     }
 
-    const t0 = candles[0].time > 1e11 ? candles[0].time / 1000 : candles[0].time;
-    const t1 = candles[1].time > 1e11 ? candles[1].time / 1000 : candles[1].time;
-    const dt = Math.max(60, Math.round(Math.abs(t1 - t0)));
+    const toSec = (t) => (t > 1e11 ? t / 1000 : t);
+    const diffs = [];
+    const sampleLim = Math.min(n, 25);
+    for (let k = 1; k < sampleLim; k++) {
+      const d = Math.round(Math.abs(toSec(candles[k].time) - toSec(candles[k - 1].time)));
+      if (d > 0) diffs.push(d);
+    }
+    diffs.sort((a, b) => a - b);
+    const dt = diffs.length > 0 ? Math.max(60, diffs[Math.floor(diffs.length / 2)]) : 86400;
     const isDailyOrHigher = dt >= 86400;
     const isSwing4h = dt >= 14400 && dt < 86400;
     const mode = isDailyOrHigher ? '1D+' : (isSwing4h ? '4H' : 'INTRADAY');
 
-    const fastLen = Math.max(2, Number(params.fastLen) || 16);
-    const slowLen = Math.max(3, Number(params.slowLen) || 50);
-    const macroLen = Math.max(10, Number(params.macroLen) || (isDailyOrHigher ? 120 : (isSwing4h ? 200 : 100)));
+    const formatTfLabel = (sec) => {
+      if (sec >= 28000000) return '1Y';
+      if (sec >= 13000000) return '6M';
+      if (sec >= 6900000) return '3M';
+      if (sec >= 2419200) return '1M';
+      if (sec >= 604800) return `${Math.round(sec / 604800)}W`;
+      if (sec >= 86400) return `${Math.round(sec / 86400)}D`;
+      if (sec >= 3600) return `${Math.round(sec / 3600)}H`;
+      return `${Math.max(1, Math.round(sec / 60))}m`;
+    };
+    const tfLabel = (typeof params.interval === 'string' && params.interval.trim())
+      ? params.interval.trim()
+      : formatTfLabel(dt);
+
+    const rawFastLen = Math.max(2, Number(params.fastLen) || 16);
+    const rawSlowLen = Math.max(3, Number(params.slowLen) || 50);
+    const useCompactDailyLens = (dt >= 2419200 && n < 70) || n <= rawSlowLen;
+    const fastLen = useCompactDailyLens ? Math.min(rawFastLen, Math.max(3, Math.floor(n * 0.12))) : rawFastLen;
+    const slowLen = useCompactDailyLens ? Math.min(rawSlowLen, Math.max(6, Math.floor(n * 0.28))) : rawSlowLen;
+    const rawMacroLen = Math.max(10, Number(params.macroLen) || (isDailyOrHigher ? 120 : (isSwing4h ? 200 : 100)));
+    const macroLen = (useCompactDailyLens || !params.macroLen) ? Math.min(rawMacroLen, Math.max(12, Math.floor(n * 0.45))) : rawMacroLen;
+    const auxLen = useCompactDailyLens ? Math.max(6, Math.min(14, Math.floor(n * 0.2))) : 14;
     const adxMin = params.adxMin !== undefined && params.adxMin !== null ? Number(params.adxMin) : (isDailyOrHigher ? 15 : 18);
     const longTrail = params.longTrail !== undefined && params.longTrail !== null ? Number(params.longTrail) : 4.5;
     const euphoriaTrail = params.euphoriaTrail !== undefined && params.euphoriaTrail !== null ? Number(params.euphoriaTrail) : 5.5;
@@ -3113,8 +3139,8 @@ const IndicatorsEngine = (function () {
     const lows = getLows(candles);
     const closes = getCloses(candles);
 
-    const atrArr = atr(candles, 14);
-    const dmiRes = adx(candles, 14);
+    const atrArr = atr(candles, auxLen);
+    const dmiRes = adx(candles, auxLen);
     const adxArr = dmiRes.adx;
     const pdi = dmiRes.plusDI;
     const mdi = dmiRes.minusDI;
@@ -3131,10 +3157,17 @@ const IndicatorsEngine = (function () {
     let slowEma = null;
     let hmaLine = null;
 
+    const clampLongStop = (refPx, rawDist) => {
+      const maxPct = dt >= 2419200 ? 0.42 : 0.90;
+      const dist = Math.min(rawDist, Math.max(0, refPx * maxPct));
+      return Math.max(1e-8, refPx - dist);
+    };
+
     if (isDailyOrHigher) {
       fastEma = ema(closes, fastLen);
       slowEma = ema(closes, slowLen);
-      const r = rsi(closes, 14);
+      const r = rsi(closes, auxLen);
+      const dailyWarmup = useCompactDailyLens ? Math.max(slowLen, auxLen * 2 - 1) : Math.max(slowLen, 30);
       let pos = 0, trail = 0, pending = 0, peakRsi = 0;
 
       for (let i = 1; i < n; i++) {
@@ -3144,7 +3177,7 @@ const IndicatorsEngine = (function () {
           peakRsi = 0;
         } else if (pending === 1 && pos === 0) {
           pos = 1;
-          trail = opens[i] - (atrArr[i] || 0) * longTrail;
+          trail = clampLongStop(opens[i], (atrArr[i] || 0) * longTrail);
           peakRsi = r[i] !== null ? r[i] : 50;
         } else if (pending === -1 && pos === 0) {
           pos = -1;
@@ -3153,7 +3186,7 @@ const IndicatorsEngine = (function () {
         }
         pending = 0;
 
-        if (i < Math.max(slowLen, 30) || fastEma[i] === null || slowEma[i] === null || atrArr[i] === null || adxArr[i] === null || r[i] === null) {
+        if (i < dailyWarmup || fastEma[i] === null || slowEma[i] === null || atrArr[i] === null || adxArr[i] === null || r[i] === null) {
           position[i] = pos;
           continue;
         }
@@ -3166,7 +3199,7 @@ const IndicatorsEngine = (function () {
           const isEuph = peakRsi >= euphoriaRsi;
           euphoriaActive[i] = isEuph;
           const mult = isEuph ? euphoriaTrail : longTrail;
-          trail = Math.max(trail, highs[i] - a * mult);
+          trail = Math.max(trail, clampLongStop(highs[i], a * mult));
           position[i] = 1;
           trailStop[i] = trail;
           const crossDn = fastEma[i] < slowEma[i] && fastEma[i - 1] >= slowEma[i - 1];
@@ -3211,7 +3244,7 @@ const IndicatorsEngine = (function () {
           trail = 0;
         } else if (pending === 1 && pos === 0) {
           pos = 1;
-          trail = opens[i] - (atrArr[i] || 0) * atrMult;
+          trail = clampLongStop(opens[i], (atrArr[i] || 0) * atrMult);
         } else if (pending === -1 && pos === 0) {
           pos = -1;
           trail = opens[i] + (atrArr[i] || 0) * atrMult;
@@ -3228,7 +3261,7 @@ const IndicatorsEngine = (function () {
         const hTurnDn = hmaLine[i] < hmaLine[i - 1] && hmaLine[i - 1] >= hmaLine[i - 2];
 
         if (pos === 1) {
-          trail = Math.max(trail, highs[i] - a * atrMult);
+          trail = Math.max(trail, clampLongStop(highs[i], a * atrMult));
           position[i] = 1;
           trailStop[i] = trail;
           if (closes[i] < trail || (hmaLine[i] < hmaLine[i - 1] && macdRes.hist[i] < 0)) {
@@ -3256,21 +3289,176 @@ const IndicatorsEngine = (function () {
       }
     }
 
+    const slip = params.slippagePct !== undefined && params.slippagePct !== null ? Math.max(0, Number(params.slippagePct)) : 0.0002;
+    const feePct = params.feePct !== undefined && params.feePct !== null ? Math.max(0, Number(params.feePct)) : 0.06;
+    const feeRate = feePct / 100;
+    const showStatsHud = params.showStatsHud !== undefined ? Boolean(params.showStatsHud) : true;
+    const showTradeLines = params.showTradeLines !== undefined ? Boolean(params.showTradeLines) : true;
+
+    // Causal trade P&L reconstruction (executes next-bar open, identical to runStrategyBacktest)
+    const trades = [];
+    const exitPnlByBar = new Array(n).fill(null);
+    let activeTrade = null;
+    let pendingAction = 0; // 1 = enter LONG, -1 = enter SHORT, 9 = exit
+    let pendingSignalBar = -1;
+    let equityMult = 1.0;
+    let peakMult = 1.0;
+    let maxDrawdownPct = 0;
+    let wins = 0;
+    let losses = 0;
+    let grossWinPct = 0;
+    let grossLossAbsPct = 0;
+    let sumPct = 0;
+    let bestTradePct = null;
+    let worstTradePct = null;
+
+    const recordClosedTrade = (tr, exitBarIdx, rawExitPrice, signalExitBarIdx, isPendingExit) => {
+      const isLong = tr.side === 'LONG';
+      const exitPrice = isLong ? rawExitPrice * (1 - slip) : rawExitPrice * (1 + slip);
+      const grossRet = isLong
+        ? (exitPrice - tr.entryPrice) / tr.entryPrice
+        : (tr.entryPrice - exitPrice) / tr.entryPrice;
+      const feeDrag = feeRate + (exitPrice / tr.entryPrice) * feeRate;
+      const netRet = grossRet - feeDrag;
+      const grossPct = Math.round(grossRet * 10000) / 100;
+      const netPct = Math.round(netRet * 10000) / 100;
+
+      equityMult = Math.max(0.0001, equityMult * (1 + netRet));
+      if (equityMult > peakMult) peakMult = equityMult;
+      const ddPct = peakMult > 0 ? ((peakMult - equityMult) / peakMult) * 100 : 0;
+      if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
+
+      if (netPct > 0) {
+        wins++;
+        grossWinPct += netPct;
+      } else {
+        losses++;
+        grossLossAbsPct += Math.abs(netPct);
+      }
+      sumPct += netPct;
+      if (bestTradePct === null || netPct > bestTradePct) bestTradePct = netPct;
+      if (worstTradePct === null || netPct < worstTradePct) worstTradePct = netPct;
+
+      const closed = {
+        id: trades.length + 1,
+        side: tr.side,
+        signalEntryBar: tr.signalEntryBar,
+        entryBar: tr.entryBar,
+        entryPrice: tr.entryPrice,
+        signalExitBar: signalExitBarIdx,
+        exitBar: exitBarIdx,
+        exitPrice,
+        grossPct,
+        netPct,
+        isPendingExit: !!isPendingExit
+      };
+      trades.push(closed);
+      if (signalExitBarIdx >= 0 && signalExitBarIdx < n) {
+        exitPnlByBar[signalExitBarIdx] = closed;
+      }
+    };
+
+    for (let i = 0; i < n; i++) {
+      if (pendingAction === 9 && activeTrade) {
+        recordClosedTrade(activeTrade, i, opens[i], pendingSignalBar, false);
+        activeTrade = null;
+      } else if (pendingAction === 1 && !activeTrade) {
+        activeTrade = {
+          side: 'LONG',
+          signalEntryBar: pendingSignalBar,
+          entryBar: i,
+          entryPrice: opens[i] * (1 + slip)
+        };
+      } else if (pendingAction === -1 && !activeTrade) {
+        activeTrade = {
+          side: 'SHORT',
+          signalEntryBar: pendingSignalBar,
+          entryBar: i,
+          entryPrice: opens[i] * (1 - slip)
+        };
+      }
+      pendingAction = 0;
+      pendingSignalBar = -1;
+
+      if (closeSignals[i] && activeTrade) {
+        pendingAction = 9;
+        pendingSignalBar = i;
+      } else if (buySignals[i] && !activeTrade) {
+        pendingAction = 1;
+        pendingSignalBar = i;
+      } else if (sellSignals[i] && !activeTrade) {
+        pendingAction = -1;
+        pendingSignalBar = i;
+      }
+    }
+
+    // If an exit signal fired on the final forming/closed bar, preview its mark-to-market exit PnL
+    if (pendingAction === 9 && activeTrade) {
+      recordClosedTrade(activeTrade, n - 1, closes[n - 1], pendingSignalBar, true);
+      activeTrade = null;
+    }
+
+    let openTrade = null;
+    if (activeTrade) {
+      const curClose = closes[n - 1];
+      const isLong = activeTrade.side === 'LONG';
+      const estExitPrice = isLong ? curClose * (1 - slip) : curClose * (1 + slip);
+      const grossRet = isLong
+        ? (estExitPrice - activeTrade.entryPrice) / activeTrade.entryPrice
+        : (activeTrade.entryPrice - estExitPrice) / activeTrade.entryPrice;
+      const feeDrag = feeRate + (estExitPrice / activeTrade.entryPrice) * feeRate;
+      const unrealizedPct = Math.round((grossRet - feeDrag) * 10000) / 100;
+      openTrade = {
+        side: activeTrade.side,
+        signalEntryBar: activeTrade.signalEntryBar,
+        entryBar: activeTrade.entryBar,
+        entryPrice: activeTrade.entryPrice,
+        currentPrice: curClose,
+        unrealizedPct,
+        barsHeld: Math.max(1, (n - 1) - activeTrade.entryBar + 1)
+      };
+    }
+
+    const totalTrades = trades.length;
+    const stats = {
+      totalTrades,
+      wins,
+      losses,
+      winRate: totalTrades > 0 ? Math.round((wins / totalTrades) * 1000) / 10 : 0,
+      cumulativePct: Math.round((equityMult - 1) * 10000) / 100,
+      sumPct: Math.round(sumPct * 100) / 100,
+      profitFactor: grossLossAbsPct > 0
+        ? Math.round((grossWinPct / grossLossAbsPct) * 100) / 100
+        : (grossWinPct > 0 ? 99.9 : 0),
+      maxDrawdownPct: Math.round(maxDrawdownPct * 100) / 100,
+      bestTradePct: bestTradePct !== null ? bestTradePct : 0,
+      worstTradePct: worstTradePct !== null ? worstTradePct : 0,
+      feePct,
+      openTrade
+    };
+
     const shapes = [];
     for (let i = 0; i < n; i++) {
       if (buySignals[i]) shapes.push({ index: i, text: 'BUY', location: 'belowbar', color: '#10b981', shape: 'triangleup' });
       else if (sellSignals[i]) shapes.push({ index: i, text: 'SHORT', location: 'abovebar', color: '#ef4444', shape: 'triangledown' });
-      if (closeSignals[i]) shapes.push({ index: i, text: 'EXIT', location: 'abovebar', color: '#f59e0b', shape: 'circle' });
+      if (closeSignals[i]) {
+        const ep = exitPnlByBar[i];
+        const pnlText = ep ? `${ep.netPct >= 0 ? '+' : ''}${ep.netPct.toFixed(2)}%` : 'EXIT';
+        const pnlColor = ep ? (ep.netPct >= 0 ? '#10b981' : '#ef4444') : '#f59e0b';
+        shapes.push({ index: i, text: pnlText, location: 'abovebar', color: pnlColor, shape: 'circle' });
+      }
     }
 
     return {
       success: true,
       overlay: true,
       mode,
+      tfLabel,
+      dt,
       isDailyOrHigher,
       isSwing4h,
       allowShort,
-      params: { fastLen, slowLen, macroLen, adxMin, longTrail, euphoriaTrail, euphoriaRsi, shortTrail, hmaLen, atrMult, allowShort, showEmas },
+      params: { fastLen, slowLen, macroLen, adxMin, longTrail, euphoriaTrail, euphoriaRsi, shortTrail, hmaLen, atrMult, allowShort, showEmas, feePct, showStatsHud, showTradeLines },
       fastEma,
       slowEma,
       macroEma,
@@ -3282,6 +3470,9 @@ const IndicatorsEngine = (function () {
       buySignals,
       sellSignals,
       closeSignals,
+      trades,
+      exitPnlByBar,
+      stats,
       plots: [
         { name: 'Apex Trail Stop', series: trailStop, color: '#10b981', lineWidth: 2.2 },
         ...(isDailyOrHigher ? [
@@ -3294,6 +3485,85 @@ const IndicatorsEngine = (function () {
       ],
       shapes
     };
+  }
+
+  /**
+   * Evaluates whether the latest bars triggered an Apex Cycle alert
+   * ('APEX_ALL', 'APEX_BUY', 'APEX_SHORT', 'APEX_EXIT') with optional per-bar deduplication.
+   */
+  function evaluateApexAlertSignal(candles, condition = 'APEX_ALL', params = {}, seenKeys = null, baselineBarTime = 0) {
+    const cond = String(condition || 'APEX_ALL').toUpperCase().trim();
+    const apex = calculateApexCycle(candles, params);
+    if (!apex || !apex.success || !candles || candles.length < 2) {
+      return { triggered: false, apex };
+    }
+    const n = candles.length;
+    const toSec = (t) => (t > 1e11 ? Math.floor(t / 1000) : Math.floor(t));
+    const fmtPx = (v) => {
+      const num = Number(v);
+      if (!isFinite(num)) return String(v);
+      if (Math.abs(num) >= 100) return num.toFixed(2);
+      if (Math.abs(num) >= 1) return num.toFixed(3);
+      return num.toFixed(5);
+    };
+
+    const checkIndices = [n - 1, n - 2];
+    for (const idx of checkIndices) {
+      if (idx < 0) continue;
+      const barTime = toSec(candles[idx].time);
+      if (baselineBarTime > 0 && barTime < baselineBarTime) continue;
+
+      const candidates = [];
+      if ((cond === 'APEX_ALL' || cond === 'APEX_EXIT') && apex.closeSignals[idx]) {
+        const ep = apex.exitPnlByBar ? apex.exitPnlByBar[idx] : null;
+        candidates.push({
+          type: 'EXIT',
+          price: candles[idx].close,
+          trail: apex.trailStop[idx],
+          pnlPct: ep ? ep.netPct : null,
+          side: ep ? ep.side : null
+        });
+      }
+      if ((cond === 'APEX_ALL' || cond === 'APEX_BUY') && apex.buySignals[idx]) {
+        candidates.push({ type: 'BUY', price: candles[idx].close, trail: apex.trailStop[idx] });
+      }
+      if ((cond === 'APEX_ALL' || cond === 'APEX_SHORT') && apex.sellSignals[idx]) {
+        candidates.push({ type: 'SHORT', price: candles[idx].close, trail: apex.trailStop[idx] });
+      }
+
+      for (const sig of candidates) {
+        const dedupKey = `${barTime}:${sig.type}`;
+        if (seenKeys && seenKeys.has(dedupKey)) continue;
+        if (seenKeys) seenKeys.add(dedupKey);
+        const tf = apex.tfLabel || apex.mode || '';
+        const trailStr = sig.trail ? ` | Trail $${fmtPx(sig.trail)}` : '';
+        let description = '';
+        if (sig.type === 'BUY') {
+          description = `⚡ Apex (${tf}) BUY ▲ @ $${fmtPx(sig.price)}${trailStr}`;
+        } else if (sig.type === 'SHORT') {
+          description = `⚡ Apex (${tf}) SHORT ▼ @ $${fmtPx(sig.price)}${trailStr}`;
+        } else {
+          const pnlStr = typeof sig.pnlPct === 'number'
+            ? ` (${sig.pnlPct >= 0 ? '+' : ''}${sig.pnlPct.toFixed(2)}%)`
+            : '';
+          description = `⚡ Apex (${tf}) EXIT ✕${pnlStr} @ $${fmtPx(sig.price)}`;
+        }
+        return {
+          triggered: true,
+          signalType: sig.type,
+          barIndex: idx,
+          barTime,
+          dedupKey,
+          price: sig.price,
+          trail: sig.trail,
+          pnlPct: sig.pnlPct !== undefined ? sig.pnlPct : null,
+          tfLabel: tf,
+          description,
+          apex
+        };
+      }
+    }
+    return { triggered: false, apex };
   }
 
   function runStrategyBacktest(code, candles, options = {}) {
@@ -3654,6 +3924,7 @@ const IndicatorsEngine = (function () {
     calculateHalvingProfit,
     calculateSentimentExtreme,
     calculateApexCycle,
+    evaluateApexAlertSignal,
     // Crypto Derivatives Financial Metrics
     calculateFundingRate,
     calculateOpenInterest,

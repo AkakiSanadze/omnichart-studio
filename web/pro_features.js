@@ -210,10 +210,34 @@
       const condSelect = document.getElementById('alert-condition');
       const priceLabel = document.getElementById('alert-price-label');
       const priceInput = document.getElementById('alert-price');
+      const priceField = document.getElementById('field-alert-price');
+      const tfField = document.getElementById('field-alert-tf');
+      const tfSelect = document.getElementById('alert-timeframe');
+      const repeatSelect = document.getElementById('alert-repeat-mode');
 
       if (condSelect && priceLabel && priceInput) {
         condSelect.addEventListener('change', () => {
           const val = condSelect.value;
+          const isPriceCond = val === 'PRICE_CROSS' || val.startsWith('CROSS_') || val === 'DRAWING_CROSS';
+          const isApexCond = val.startsWith('APEX_');
+
+          if (tfField) {
+            tfField.style.display = !isPriceCond && val !== 'SCRIPT_ALERT' ? '' : 'none';
+            if (tfSelect && this.app.state) {
+              const activePane = this.app.state.panes[this.app.state.activeSlotIndex];
+              if (activePane?.options?.interval) {
+                const matchOpt = Array.from(tfSelect.options).find(o => o.value.toLowerCase() === String(activePane.options.interval).toLowerCase());
+                if (matchOpt) tfSelect.value = matchOpt.value;
+              }
+            }
+          }
+          if (priceField) {
+            priceField.style.display = isApexCond ? 'none' : '';
+          }
+          if (isApexCond && repeatSelect) {
+            repeatSelect.value = 'REPEAT';
+          }
+
           if (val === 'RSI_ABOVE') {
             priceLabel.textContent = 'RSI Overbought დონე (≥)';
             priceInput.value = '70';
@@ -222,7 +246,7 @@
             priceLabel.textContent = 'RSI Oversold დონე (≤)';
             priceInput.value = '30';
             priceInput.placeholder = 'მაგ. 30';
-          } else if (val === 'PRICE_CROSS' || val.startsWith('CROSS_') || val === 'DRAWING_CROSS') {
+          } else if (isPriceCond) {
             priceLabel.textContent = 'სამიზნე ფასი ($)';
             const activePane = this.app.state ? this.app.state.panes[this.app.state.activeSlotIndex] : null;
             const lastCandle = activePane?.candles[activePane.candles.length - 1];
@@ -461,13 +485,14 @@
               chg24h = Number(tickerObj.changePct);
             } else {
               const lastTime = candles[n - 1].time;
-              const tfSecMap = {
-                '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800, '45m': 2700,
-                '1h': 3600, '2h': 7200, '3h': 10800, '4h': 14400, '6h': 21600, '12h': 43200,
-                '1d': 86400, '1D': 86400, '3d': 259200, '3D': 259200,
-                '1w': 604800, '1W': 604800, '1M': 2592000
-              };
-              const tfSec = tfSecMap[tf] || 86400;
+              const tfSec = (window.IndicatorsEngine && typeof window.IndicatorsEngine.getTfSeconds === 'function')
+                ? window.IndicatorsEngine.getTfSeconds(tf)
+                : ({
+                  '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800, '45m': 2700,
+                  '1h': 3600, '2h': 7200, '3h': 10800, '4h': 14400, '6h': 21600, '12h': 43200,
+                  '1d': 86400, '1D': 86400, '3d': 259200, '3D': 259200, '5d': 432000, '5D': 432000,
+                  '1w': 604800, '1W': 604800, '2w': 1209600, '2W': 1209600, '1M': 2592000, '3M': 7776000
+                }[tf] || 86400);
               if (tfSec >= 86400) {
                 chg24h = barChg;
               } else {

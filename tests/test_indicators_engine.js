@@ -666,14 +666,135 @@ console.log('Testing OmniChart Indicators Engine...');
   assert(Array.isArray(apexInd4h.hmaLine) && apexInd4h.hmaLine.some(v => v !== null), '4H mode must compute hmaLine');
   assert(!apexInd4h.sellSignals.some(Boolean), 'allowShort=false must suppress SHORT signals');
 
-  // Test millisecond timestamps on 1H intraday
-  const intraday1hMs = swing4h.map((c, idx) => ({ ...c, time: 1700000000000 + idx * 3600000 }));
-  const apexInd1h = IndicatorsEngine.calculateApexCycle(intraday1hMs);
-  assert.strictEqual(apexInd1h.mode, 'INTRADAY', 'Millisecond 1H timestamps must be normalized and trigger INTRADAY mode');
+  // Test millisecond timestamps on 1H intraday + gap resilience + PnL stats across all timeframes (1m..1M)
+  const tfCases = [
+    { sec: 60, expectMode: 'INTRADAY', expectLabel: '1m' },
+    { sec: 300, expectMode: 'INTRADAY', expectLabel: '5m' },
+    { sec: 900, expectMode: 'INTRADAY', expectLabel: '15m' },
+    { sec: 3600, expectMode: 'INTRADAY', expectLabel: '1H' },
+    { sec: 14400, expectMode: '4H', expectLabel: '4H' },
+    { sec: 86400, expectMode: '1D+', expectLabel: '1D' },
+    { sec: 604800, expectMode: '1D+', expectLabel: '1W' },
+    { sec: 2592000, expectMode: '1D+', expectLabel: '1M' }
+  ];
+  for (const tc of tfCases) {
+    const tfBars = swing4h.map((c, idx) => ({
+      ...c,
+      // Inject a synthetic timestamp gap at index 1 to ensure median-dt resists outliers
+      time: (idx === 0 ? 1700000000000 : 1700000000000 + (idx + 3) * tc.sec * 1000)
+    }));
+    const tfRes = IndicatorsEngine.calculateApexCycle(tfBars);
+    assert.strictEqual(tfRes.success, true, `TF ${tc.expectLabel} must succeed`);
+    assert.strictEqual(tfRes.mode, tc.expectMode, `TF ${tc.expectLabel} mode mismatch`);
+    assert.strictEqual(tfRes.tfLabel, tc.expectLabel, `TF label mismatch for ${tc.sec}s`);
+    assert(tfRes.stats && typeof tfRes.stats.cumulativePct === 'number', `TF ${tc.expectLabel} must include stats.cumulativePct`);
+    assert(Array.isArray(tfRes.trades), `TF ${tc.expectLabel} must include trades array`);
+    assert.strictEqual(tfRes.exitPnlByBar.length, tfBars.length, `TF ${tc.expectLabel} exitPnlByBar length mismatch`);
+  }
+
+  // Verify PnL statistics invariants & zero-fee vs non-zero-fee impact on Daily cycle
+  assert(apexIndDaily.stats.totalTrades >= 1, 'Daily cycle indicator must track >= 1 closed trade');
+  assert(apexIndDaily.stats.cumulativePct > 0, `Expected positive compounded PnL on daily uptrend cycle, got ${apexIndDaily.stats.cumulativePct}%`);
+  assert(apexIndDaily.stats.winRate >= 0 && apexIndDaily.stats.winRate <= 100, 'winRate must stay within [0, 100]');
+  const apexZeroFee = IndicatorsEngine.calculateApexCycle(dailyCycle, { feePct: 0, slippagePct: 0 });
+  assert(apexZeroFee.stats.cumulativePct > apexIndDaily.stats.cumulativePct, 'Zero-fee cumulativePct must exceed fee-adjusted cumulativePct');
+  for (const tr of apexIndDaily.trades) {
+    assert(apexIndDaily.exitPnlByBar[tr.signalExitBar] === tr, 'exitPnlByBar must point to corresponding closed trade on exit signal bar');
+  }
+
+  // Short-history 4H slice (e.g. 160 bars < default 200 macroLen) must still compute macroEma without returning empty series
+  const short4h = swing4h.slice(0, 160);
+  const short4hRes = IndicatorsEngine.calculateApexCycle(short4h);
+  assert.strictEqual(short4hRes.success, true, 'Short 160-bar 4H slice must succeed');
+  assert(short4hRes.macroEma.some(v => v !== null), 'Short 4H slice must adapt macroLen so macroEma is populated');
 
   const apexTooShort = IndicatorsEngine.calculateApexCycle(dailyCycle.slice(0, 3));
   assert.strictEqual(apexTooShort.success, false, 'Short candle array must gracefully return success=false');
-  console.log('✔ APEX_CYCLE built-in indicator engine tests passed');
+
+  // Test evaluateApexAlertSignal across APEX_ALL / APEX_BUY / APEX_EXIT / APEX_SHORT + seenKeys + baseline
+  const buyIdx = apexIndDaily.buySignals.findIndex(Boolean);
+  assert(buyIdx > 20, 'Daily cycle should produce at least one APEX BUY bar');
+  const buySlice = dailyCycle.slice(0, buyIdx + 1);
+  const seen = new Set();
+  const buyRes = IndicatorsEngine.evaluateApexAlertSignal(buySlice, 'APEX_ALL', {}, seen, 0);
+  assert.strictEqual(buyRes.triggered, true, 'APEX_ALL should trigger on BUY bar');
+  assert.strictEqual(buyRes.signalType, 'BUY');
+  assert.strictEqual(buyRes.barTime, buySlice[buyIdx].time);
+  assert(buyRes.description && buyRes.description.includes('BUY'), 'BUY alert description should mention BUY');
+
+  // Same bar must deduplicate when reusing seen Set
+  const buyDup = IndicatorsEngine.evaluateApexAlertSignal(buySlice, 'APEX_ALL', {}, seen, 0);
+  assert.strictEqual(buyDup.triggered, false, 'Duplicate APEX signal on same barTime must be suppressed via seenKeys');
+
+  // Wrong filter condition must not trigger on a BUY bar
+  const exitOnBuy = IndicatorsEngine.evaluateApexAlertSignal(buySlice, 'APEX_EXIT', {}, null, 0);
+  assert.strictEqual(exitOnBuy.triggered, false, 'APEX_EXIT must not trigger on a BUY bar');
+
+  // Baseline timestamp filter must ignore older historical bars
+  const staleBuy = IndicatorsEngine.evaluateApexAlertSignal(buySlice, 'APEX_BUY', {}, null, buyRes.barTime + 1);
+  assert.strictEqual(staleBuy.triggered, false, 'Baseline timestamp filter should skip alerts older than alert creation');
+
+  const exitIdx = apexIndDaily.closeSignals.findIndex(Boolean);
+  assert(exitIdx > buyIdx, 'Daily cycle should produce an EXIT bar after BUY');
+  const exitSlice = dailyCycle.slice(0, exitIdx + 1);
+  const exitRes = IndicatorsEngine.evaluateApexAlertSignal(exitSlice, 'APEX_EXIT', {}, new Set(), 0);
+  assert.strictEqual(exitRes.triggered, true, 'APEX_EXIT should trigger on EXIT bar');
+  assert.strictEqual(exitRes.signalType, 'EXIT');
+  assert(Number.isFinite(exitRes.pnlPct), 'EXIT alert should report finite realized pnlPct');
+  assert(exitRes.description && exitRes.description.includes('%'), 'EXIT alert description should include % PnL');
+
+  // Test APEX_SHORT (allowShort: true on bear flip with deterministic macroLen across slices)
+  const shortParams = { allowShort: true, macroLen: 80 };
+  const bothInd = IndicatorsEngine.calculateApexCycle(dailyCycle, shortParams);
+  const dailyShortIdx = bothInd.sellSignals.findIndex(Boolean);
+  let shortSlice = null;
+  if (dailyShortIdx > 0) {
+    shortSlice = dailyCycle.slice(0, dailyShortIdx + 1);
+  } else {
+    const crashCandles = [];
+    const t0 = 1600000000;
+    for (let i = 0; i < 260; i++) {
+      const px = i < 190
+        ? 30000 + i * 120 + Math.sin(i * 0.4) * 350
+        : 52800 - (i - 190) * 520 + Math.sin(i * 0.35) * 150;
+      const o = Math.max(5000, px + 80);
+      const c = Math.max(5000, px - 80);
+      crashCandles.push({ time: t0 + i * 86400, open: o, high: Math.max(o, c) + 220, low: Math.min(o, c) - 220, close: c, volume: 1500 });
+    }
+    const crashInd = IndicatorsEngine.calculateApexCycle(crashCandles, shortParams);
+    const crashShortIdx = crashInd.sellSignals.findIndex(Boolean);
+    assert(crashShortIdx > 0, 'Bear crash sequence should trigger APEX SHORT with allowShort=true');
+    shortSlice = crashCandles.slice(0, crashShortIdx + 1);
+  }
+  const shortRes = IndicatorsEngine.evaluateApexAlertSignal(shortSlice, 'APEX_SHORT', shortParams, new Set(), 0);
+  assert.strictEqual(shortRes.triggered, true, 'APEX_SHORT should trigger on SHORT bar');
+  assert.strictEqual(shortRes.signalType, 'SHORT');
+  assert(shortRes.description && shortRes.description.includes('SHORT'), 'SHORT alert description should mention SHORT');
+
+  // Verify 3D, 5D, 2W, 3M timeframe support (getTfSeconds + auto tfLabel + compact 3M signals)
+  assert.strictEqual(IndicatorsEngine.getTfSeconds('3D'), 259200);
+  assert.strictEqual(IndicatorsEngine.getTfSeconds('5D'), 432000);
+  assert.strictEqual(IndicatorsEngine.getTfSeconds('2W'), 1209600);
+  assert.strictEqual(IndicatorsEngine.getTfSeconds('3M'), 7776000);
+  const mkTfSeries = (count, stepSec) => Array.from({ length: count }, (_, idx) => {
+    const px = 20000 + Math.sin(idx * 0.28) * 9000 + idx * 450;
+    const o = Math.max(4000, px - 180);
+    const c = Math.max(4000, px + 220);
+    return { time: 1500000000 + idx * stepSec, open: o, high: Math.max(o, c) + 450, low: Math.min(o, c) - 450, close: c, volume: 1200 };
+  });
+  for (const [label, step, cnt] of [['3D', 259200, 120], ['5D', 432000, 110], ['2W', 1209600, 95], ['3M', 7776000, 38]]) {
+    const tfCandles = mkTfSeries(cnt, step);
+    const tfApex = IndicatorsEngine.calculateApexCycle(tfCandles);
+    assert.strictEqual(tfApex.success, true, `${label} Apex calculation should succeed`);
+    assert.strictEqual(tfApex.tfLabel, label, `${label} auto tfLabel should match`);
+    assert(Number.isFinite(tfApex.stats.cumulativePct), `${label} cumulativePct should be finite`);
+    assert(tfApex.buySignals.some(Boolean) || tfApex.stats.openTrade || tfApex.stats.totalTrades > 0, `${label} should produce signals even on compact bar count`);
+    for (const ts of tfApex.trailStop) {
+      if (ts !== null) assert(ts > 0, `${label} trailStop must remain strictly positive, got ${ts}`);
+    }
+  }
+
+  console.log(`✔ APEX_CYCLE built-in indicator + Multi-TF (incl. 3D/5D/2W/3M) PnL + Alert signal tests passed (Daily PnL=+${apexIndDaily.stats.cumulativePct}%, trades=${apexIndDaily.stats.totalTrades})`);
 }
 
 console.log('\nAll Indicator, Math, Security & 10 Custom Indicators test suites passed successfully! 🎉');

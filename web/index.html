@@ -41,7 +41,11 @@
           <button class="btn btn-tf" data-tf="1h">1h</button>
           <button class="btn btn-tf" data-tf="4h">4h</button>
           <button class="btn btn-tf" data-tf="1D">1D</button>
+          <button class="btn btn-tf" data-tf="3D">3D</button>
+          <button class="btn btn-tf" data-tf="5D">5D</button>
           <button class="btn btn-tf active" data-tf="1W">1W</button>
+          <button class="btn btn-tf" data-tf="2W">2W</button>
+          <button class="btn btn-tf" data-tf="3M">3M</button>
         </div>
         <button id="btn-tf-dropdown" class="btn btn-tf-more" type="button" title="More Timeframes">
           <span id="lbl-active-tf">1W</span> <span>▾</span>
@@ -712,9 +716,16 @@
                   <div class="field-inline">
                     <label>Timeframe:</label>
                     <select id="screener-timeframe" class="form-select" style="min-width: 70px;">
+                      <option value="15m">15m</option>
                       <option value="1h">1h</option>
                       <option value="4h">4h</option>
                       <option value="1D" selected>1D</option>
+                      <option value="3D">3D</option>
+                      <option value="5D">5D</option>
+                      <option value="1W">1W</option>
+                      <option value="2W">2W</option>
+                      <option value="1M">1M</option>
+                      <option value="3M">3M</option>
                     </select>
                   </div>
                   <button id="btn-scan-market" class="btn btn-primary btn-sm">🔄 Scan Market</button>
@@ -1132,6 +1143,7 @@
       <div class="sb-panel" id="sb-panel-alerts">
         <div class="alerts-header">
           <button id="btn-open-alert-modal" class="btn btn-primary btn-block">+ New Smart Alert</button>
+          <button id="btn-quick-apex-alert" class="btn btn-xs btn-toolbar" style="width: 100%; margin-top: 6px; justify-content: center;" title="ჩართეთ მიმდინარე სიმბოლოსა და თაიმფრეიმზე Apex ყიდვა/შორტ/გამოსვლის ავტომატური ალერტები">⚡ + Apex ყიდვა/გაყიდვის სიგნალები</button>
         </div>
         <div class="alerts-list" id="alerts-container">
           <!-- Populated by JavaScript -->
@@ -1907,9 +1919,30 @@
             <option value="MACD_BEAR_CROSS">MACD კვეთს სიგნალს ქვემოთ 🔴 (Bearish)</option>
             <option value="SUPERTREND_BULL">SuperTrend აღმავალი ფლიპი 🟢 (Bull)</option>
             <option value="SUPERTREND_BEAR">SuperTrend დაღმავალი ფლიპი 🔴 (Bear)</option>
+            <option value="APEX_ALL">⚡ Apex Cycle — ყველა სიგნალი (BUY / SHORT / EXIT)</option>
+            <option value="APEX_BUY">⚡ Apex Cycle — ყიდვის სიგნალი (▲ BUY)</option>
+            <option value="APEX_SHORT">⚡ Apex Cycle — გაყიდვის/შორტ სიგნალი (▼ SHORT)</option>
+            <option value="APEX_EXIT">⚡ Apex Cycle — პოზიციიდან გამოსვლა (✕ EXIT)</option>
             <option value="BLOODBATH_BUY">🩸 Bloodbath Capitulation — შესვლის სიგნალი (≤ 15)</option>
             <option value="TATTOO_SELL">💀 Tattoo Euphoria — გამოსვლის სიგნალი (≥ 85)</option>
             <option value="SCRIPT_ALERT">Pine სკრიპტის alertcondition()</option>
+          </select>
+        </div>
+        <div class="field" id="field-alert-tf" style="display: none;">
+          <label>Timeframe (თაიმფრეიმი)</label>
+          <select id="alert-timeframe" class="form-select">
+            <option value="1m">1m</option>
+            <option value="5m">5m</option>
+            <option value="15m">15m</option>
+            <option value="1h">1h</option>
+            <option value="4h" selected>4h</option>
+            <option value="1D">1D</option>
+            <option value="3D">3D</option>
+            <option value="5D">5D</option>
+            <option value="1W">1W</option>
+            <option value="2W">2W</option>
+            <option value="1M">1M</option>
+            <option value="3M">3M</option>
           </select>
         </div>
         <div class="field" id="field-alert-price">
@@ -2078,10 +2111,10 @@
   </div>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=40"></script>
-  <script src="chart_engine.js?v=40"></script>
-  <script src="app.js?v=40"></script>
-  <script src="pro_features.js?v=40"></script>
-  <script src="venice_ai.js?v=40"></script>
+  <script src="indicators_engine.js?v=42"></script>
+  <script src="chart_engine.js?v=42"></script>
+  <script src="app.js?v=42"></script>
+  <script src="pro_features.js?v=42"></script>
+  <script src="venice_ai.js?v=42"></script>
 </body>
 </html>

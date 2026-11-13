@@ -426,11 +426,11 @@ class TestOmniChartStudio(unittest.TestCase):
             for i in range(6)
         ]
         agg_3m = aggregate_candles(mock_monthly, "3M")
-        self.assertGreaterEqual(len(agg_3m), 2)
+        self.assertEqual(len(agg_3m), 2)
         agg_6m = aggregate_candles(mock_monthly, "6M")
-        self.assertGreaterEqual(len(agg_6m), 1)
+        self.assertEqual(len(agg_6m), 1)
         agg_1y = aggregate_candles(mock_monthly, "1y")
-        self.assertGreaterEqual(len(agg_1y), 1)
+        self.assertEqual(len(agg_1y), 1)
 
         # Yahoo 4h, 3M, 6M, 1Y
         mock_yahoo_hourly = [
@@ -445,11 +445,11 @@ class TestOmniChartStudio(unittest.TestCase):
             for i in range(6)
         ]
         agg_yahoo_3m = aggregate_yahoo_candles(mock_yahoo_monthly, "3M")
-        self.assertGreaterEqual(len(agg_yahoo_3m), 2)
+        self.assertEqual(len(agg_yahoo_3m), 2)
         agg_yahoo_6m = aggregate_yahoo_candles(mock_yahoo_monthly, "6M")
-        self.assertGreaterEqual(len(agg_yahoo_6m), 1)
+        self.assertEqual(len(agg_yahoo_6m), 1)
         agg_yahoo_1y = aggregate_yahoo_candles(mock_yahoo_monthly, "1Y")
-        self.assertGreaterEqual(len(agg_yahoo_1y), 1)
+        self.assertEqual(len(agg_yahoo_1y), 1)
 
     # 13. Gaussian Channel Indicator Verification
     def test_gaussian_channel_indicator(self):

@@ -175,6 +175,12 @@ YAHOO_INTERVAL_MAP = {
 def _candle_bucket_key(ts: int, tf: str):
     dt = datetime.fromtimestamp(int(ts), tz=timezone.utc)
     low_tf = tf.lower()
+    if tf == "3M":
+        return f"{dt.year}-Q{(dt.month - 1) // 3}"
+    if tf == "6M":
+        return f"{dt.year}-H{(dt.month - 1) // 6}"
+    if low_tf == "1y":
+        return f"{dt.year}"
     if low_tf == "3m":
         return f"{dt.strftime('%Y-%m-%d_%H')}_{dt.minute // 3}"
     if low_tf == "45m":
@@ -188,12 +194,6 @@ def _candle_bucket_key(ts: int, tf: str):
         return int(ts) // (5 * 86400)
     if low_tf == "2w":
         return int(ts) // (14 * 86400)
-    if tf == "3M":
-        return f"{dt.year}-Q{(dt.month - 1) // 3}"
-    if tf == "6M":
-        return f"{dt.year}-H{(dt.month - 1) // 6}"
-    if low_tf == "1y":
-        return f"{dt.year}"
     return None
 
 
@@ -433,7 +433,7 @@ def fetch_coingecko_klines(coin_id: str, interval: str = "1h", limit: int = 500)
         days = 7
     elif interval in ("6h", "12h", "1d", "1D"):
         days = 30
-    elif interval in ("3d", "5d", "1w", "1W"):
+    elif interval in ("3d", "3D", "5d", "5D", "1w", "1W", "2w", "2W"):
         days = 90
     else:
         days = 365
@@ -464,8 +464,9 @@ def generate_synthetic_klines(symbol: str, interval: str = "1h", limit: int = 30
     step_map = {
         "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
         "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600,
-        "12h": 43200, "1d": 86400, "3d": 259200, "5d": 432000,
-        "1w": 604800, "2w": 1209600,
+        "12h": 43200, "1d": 86400, "1D": 86400,
+        "3d": 259200, "3D": 259200, "5d": 432000, "5D": 432000,
+        "1w": 604800, "1W": 604800, "2w": 1209600, "2W": 1209600,
         "1M": 2592000, "3M": 7776000, "6M": 15552000,
         "1y": 31536000, "1Y": 31536000
     }

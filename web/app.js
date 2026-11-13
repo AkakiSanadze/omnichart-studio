@@ -33,6 +33,48 @@
     }
   };
 
+  function _intervalToSec(tf) {
+    if (typeof IndicatorsEngine !== 'undefined' && typeof IndicatorsEngine.getTfSeconds === 'function') {
+      return IndicatorsEngine.getTfSeconds(tf);
+    }
+    const s = String(tf || '').trim();
+    const m = s.match(/^(\d+)([mMhHdDwWyY])$/);
+    if (!m) return 14400;
+    const n = parseInt(m[1], 10);
+    const u = m[2];
+    if (u === 'M') return n * 2592000;
+    if (u === 'm') return n * 60;
+    if (u === 'h' || u === 'H') return n * 3600;
+    if (u === 'd' || u === 'D') return n * 86400;
+    if (u === 'w' || u === 'W') return n * 604800;
+    if (u === 'y' || u === 'Y') return n * 31536000;
+    return 14400;
+  }
+
+  const DEFAULT_PINNED_TFS = ['1m', '5m', '15m', '1h', '4h', '1D', '3D', '5D', '1W', '2W', '3M'];
+
+  function getInitialPinnedTfs() {
+    const saved = safeGetJSON('ocs.pinned_tfs', null);
+    if (!Array.isArray(saved) || saved.length === 0) return [...DEFAULT_PINNED_TFS];
+    try {
+      if (!localStorage.getItem('ocs.tf_bar_v2')) {
+        const merged = [...saved];
+        const hasTf = (list, tf) => {
+          const isMonth = tf.endsWith('M');
+          return list.some(t => isMonth ? String(t).trim() === tf : String(t).trim().toUpperCase() === tf.toUpperCase());
+        };
+        for (const tf of ['3D', '5D', '2W', '3M']) {
+          if (!hasTf(merged, tf)) merged.push(tf);
+        }
+        merged.sort((a, b) => _intervalToSec(a) - _intervalToSec(b));
+        safeSetItem('ocs.pinned_tfs', JSON.stringify(merged));
+        safeSetItem('ocs.tf_bar_v2', '1');
+        return merged;
+      }
+    } catch (_) {}
+    return saved;
+  }
+
   // --- Global App State ---
   const state = {
     layout: '1x1', // '1x1' | '1x2' | '2x1' | '2x2'
@@ -61,7 +103,7 @@
     ],
     watchlist: [],
     binanceTickers: [],
-    pinnedTfs: safeGetJSON('ocs.pinned_tfs', ["1m", "5m", "15m", "1h", "4h", "1D", "1W"]),
+    pinnedTfs: getInitialPinnedTfs(),
     activeWorkspaceId: null,
     activeWorkspaceName: 'Default Pro Workspace',
     workspacesList: [],
@@ -4223,12 +4265,17 @@
       { tf: '1h', sec: 3600 },
       { tf: '4h', sec: 14400 },
       { tf: '1D', sec: 86400 },
-      { tf: '1W', sec: 604800 }
+      { tf: '3D', sec: 259200 },
+      { tf: '1W', sec: 604800 },
+      { tf: '2W', sec: 1209600 },
+      { tf: '1M', sec: 2592000 },
+      { tf: '3M', sec: 7776000 },
+      { tf: '1Y', sec: 31536000 }
     ];
     for (const item of list) {
       if (item.sec > curSec) return item.tf;
     }
-    return '1W';
+    return '3M';
   }
 
   async function fetchCandles(symbol, interval) {
@@ -5588,7 +5635,7 @@
       { id: 'ind-gaussian', type: 'GAUSSIAN', overlay: true, params: { period: 144, poles: 4, mult: 1.414 } },
       { id: 'ind-vwap', type: 'VWAP', overlay: true, params: { color: '#00e5ff', width: 1.8 } },
       { id: 'ind-supertrend', type: 'SUPERTREND', overlay: true, params: { atrPeriod: 10, factor: 3.0 } },
-      { id: 'ind-apex-cycle', type: 'APEX_CYCLE', overlay: true, params: { fastLen: 16, slowLen: 50, longTrail: 4.5, euphoriaTrail: 5.5, euphoriaRsi: 75, shortTrail: 2.8, hmaLen: 34, showEmas: true } },
+      { id: 'ind-apex-cycle', type: 'APEX_CYCLE', overlay: true, params: { fastLen: 16, slowLen: 50, longTrail: 4.5, euphoriaTrail: 5.5, euphoriaRsi: 75, shortTrail: 2.8, hmaLen: 34, feePct: 0.06, showEmas: true, showStatsHud: true, showTradeLines: true } },
       { id: 'ind-sar', type: 'SAR', overlay: true, params: { step: 0.02, maxStep: 0.2 } },
       { id: 'ind-ichimoku', type: 'ICHIMOKU', overlay: true, params: { conversionPeriods: 9, basePeriods: 26, spanPeriods: 52, displacement: 26 } },
       { id: 'ind-pivots', type: 'PIVOTS', overlay: true, params: { leftBars: 8, rightBars: 8 } },
@@ -5987,6 +6034,10 @@
               indColumns.push({ label: 'Apex Cycle Trail Stop', values: res.trailStop });
               indColumns.push({ label: 'Apex Cycle Position', values: res.position });
               indColumns.push({ label: 'Apex Cycle Macro EMA', values: res.macroEma });
+              indColumns.push({
+                label: 'Apex Cycle Exit PnL (%)',
+                values: (res.exitPnlByBar || []).map(ep => (ep ? ep.netPct : null))
+              });
             }
           } else {
             const indName = String(ind.name || ind.title || ind.type || 'Indicator');
@@ -6058,6 +6109,47 @@
       openCreateAlertDialog(sym, curPrice > 0 ? curPrice * 1.005 : curPrice);
     });
 
+    const quickApexBtn = document.getElementById('btn-quick-apex-alert');
+    if (quickApexBtn) {
+      quickApexBtn.addEventListener('click', async () => {
+        const activePane = state.panes[state.activeSlotIndex];
+        const sym = activePane ? activePane.options.symbol : 'BTCUSDT';
+        const tf = activePane ? activePane.options.interval : '4h';
+        const already = (state.alerts || []).find(a =>
+          a.active && a.symbol === sym && a.condition === 'APEX_ALL' &&
+          (parseAlertConfig(a).interval || tf).toLowerCase() === tf.toLowerCase()
+        );
+        if (already) {
+          showToast(`⚡ ${sym} (${tf}) Apex ყიდვა/გაყიდვის ალერტი უკვე ჩართულია`, 'info');
+          return;
+        }
+        try {
+          if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+            Notification.requestPermission().catch(() => {});
+          }
+          await apiFetch('/api/alerts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              symbol: sym,
+              condition: 'APEX_ALL',
+              targetPrice: 0,
+              message: '',
+              alertType: 'INDICATOR',
+              repeatMode: 'REPEAT',
+              cooldownSec: 5,
+              config: { interval: tf, indParams: getActiveApexParams(activePane, sym) }
+            })
+          });
+          playAudioPing('order');
+          showToast(`⚡ ჩართულია Apex სიგნალები (BUY / SHORT / EXIT): ${sym} (${tf})`, 'success', 3500);
+          await loadAlerts();
+        } catch (err) {
+          showToast('Apex ალერტის შექმნა ვერ მოხერხდა', 'error');
+        }
+      });
+    }
+
     document.getElementById('btn-create-alert-submit').addEventListener('click', async () => {
       const symbol = document.getElementById('alert-symbol').value;
       const condition = document.getElementById('alert-condition').value;
@@ -6067,8 +6159,11 @@
       const repeatMode = repeatSelect ? repeatSelect.value : 'ONCE';
       const cooldownInput = document.getElementById('alert-cooldown-sec') || document.getElementById('alert-cooldown');
       const cooldownSec = parseInt(cooldownInput ? cooldownInput.value : 60) || 60;
+      const tfSelect = document.getElementById('alert-timeframe');
+      const activePane = state.panes[state.activeSlotIndex];
+      const alertTf = (tfSelect && tfSelect.value) ? tfSelect.value : (activePane?.options?.interval || '4h');
       const isPriceCross = condition === 'PRICE_CROSS' || condition === 'CROSS_ABOVE' || condition === 'CROSS_BELOW' || condition === 'DRAWING_CROSS';
-      const isIndicator = condition.startsWith('RSI_') || condition.startsWith('EMA_') || condition.startsWith('MACD_') || condition.startsWith('SUPERTREND_');
+      const isIndicator = condition.startsWith('RSI_') || condition.startsWith('EMA_') || condition.startsWith('MACD_') || condition.startsWith('SUPERTREND_') || condition.startsWith('APEX_') || condition === 'BLOODBATH_BUY' || condition === 'TATTOO_SELL';
       const alertType = isPriceCross ? (condition === 'DRAWING_CROSS' ? 'DRAWING' : 'PRICE') : (isIndicator ? 'INDICATOR' : 'SCRIPT');
 
       if (isPriceCross && (!targetPrice || targetPrice <= 0)) {
@@ -6076,8 +6171,13 @@
         return;
       }
 
-      const defaultMsg = isPriceCross ? `${symbol} ${condition} $${targetPrice.toFixed(2)}` : `${symbol} ${condition} ${targetPrice > 0 ? targetPrice : ''}`.trim();
-      const message = (document.getElementById('alert-message').value || defaultMsg).trim();
+      const rawMsgInput = (document.getElementById('alert-message').value || '').trim();
+      const isApex = condition.startsWith('APEX_');
+      const defaultMsg = isApex
+        ? ''
+        : (isPriceCross ? `${symbol} ${condition} $${targetPrice.toFixed(2)}` : `${symbol} ${condition} ${targetPrice > 0 ? targetPrice : ''}`.trim());
+      const message = rawMsgInput || defaultMsg;
+      const indParams = isApex ? getActiveApexParams(activePane, symbol) : null;
 
       try {
         await apiFetch('/api/alerts', {
@@ -6090,12 +6190,13 @@
             message,
             alertType,
             repeatMode,
-            cooldownSec
+            cooldownSec,
+            config: isIndicator ? { interval: alertTf, ...(indParams ? { indParams } : {}) } : {}
           })
         });
         document.getElementById('dialog-alert').close();
         playAudioPing('order');
-        showToast(`ალერტი დაყენებულია: ${symbol} (${condition})`, 'success');
+        showToast(`ალერტი დაყენებულია: ${symbol} (${condition}${isIndicator ? ' ' + alertTf : ''})`, 'success');
         await loadAlerts();
       } catch (err) {
         showToast('ალერტის შექმნა ვერ მოხერხდა', 'error');
@@ -7160,13 +7261,29 @@
           <label>HMA Period (Intraday / 4H)</label>
           <input type="number" id="ind-set-apex-hma" class="form-input" min="5" max="200" value="${p.hmaLen || 34}">
         </div>
+        <div class="field">
+          <label>Exchange Fee % (per side)</label>
+          <input type="number" id="ind-set-apex-fee" class="form-input" step="0.01" min="0" max="1" value="${p.feePct !== undefined ? p.feePct : 0.06}">
+        </div>
+        <div class="field">
+          <label>Direction Mode</label>
+          <select id="ind-set-apex-shortmode" class="form-select">
+            <option value="auto" ${p.allowShort === undefined ? 'selected' : ''}>Auto (Long Only &lt;4H, Both 4H/1D+)</option>
+            <option value="both" ${p.allowShort === true ? 'selected' : ''}>Long &amp; Short (All Timeframes)</option>
+            <option value="long" ${p.allowShort === false ? 'selected' : ''}>Long Only (All Timeframes)</option>
+          </select>
+        </div>
         <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
           <input type="checkbox" id="ind-set-apex-showemas" ${p.showEmas !== false ? 'checked' : ''}>
           <label for="ind-set-apex-showemas" style="margin:0;cursor:pointer;">Show EMA / HMA Trend Lines</label>
         </div>
         <div class="field" style="display:flex;align-items:center;gap:8px;">
-          <input type="checkbox" id="ind-set-apex-short" ${p.allowShort !== false ? 'checked' : ''}>
-          <label for="ind-set-apex-short" style="margin:0;cursor:pointer;">Allow Short Signals (1D / 4H)</label>
+          <input type="checkbox" id="ind-set-apex-showhud" ${p.showStatsHud !== false ? 'checked' : ''}>
+          <label for="ind-set-apex-showhud" style="margin:0;cursor:pointer;">Show On-Chart Performance HUD</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-apex-tradelines" ${p.showTradeLines !== false ? 'checked' : ''}>
+          <label for="ind-set-apex-tradelines" style="margin:0;cursor:pointer;">Show Trade Entry → Exit Connectors</label>
         </div>
       `;
     } else if (type === 'ICHIMOKU') {
@@ -7449,8 +7566,11 @@
         const eRsi = parseInt(dialog.querySelector('#ind-set-apex-ersi')?.value);
         const sTrail = parseFloat(dialog.querySelector('#ind-set-apex-strail')?.value);
         const hmaL = parseInt(dialog.querySelector('#ind-set-apex-hma')?.value);
+        const feePctVal = parseFloat(dialog.querySelector('#ind-set-apex-fee')?.value);
+        const shortMode = dialog.querySelector('#ind-set-apex-shortmode')?.value;
         const showEmas = dialog.querySelector('#ind-set-apex-showemas')?.checked;
-        const allowShort = dialog.querySelector('#ind-set-apex-short')?.checked;
+        const showHud = dialog.querySelector('#ind-set-apex-showhud')?.checked;
+        const showTradeLines = dialog.querySelector('#ind-set-apex-tradelines')?.checked;
         if (!isNaN(fast)) p.fastLen = fast;
         if (!isNaN(slow)) p.slowLen = slow;
         if (macroRaw) {
@@ -7464,8 +7584,13 @@
         if (!isNaN(eRsi)) p.euphoriaRsi = eRsi;
         if (!isNaN(sTrail)) p.shortTrail = sTrail;
         if (!isNaN(hmaL)) p.hmaLen = hmaL;
+        if (!isNaN(feePctVal)) p.feePct = feePctVal;
+        if (shortMode === 'both') p.allowShort = true;
+        else if (shortMode === 'long') p.allowShort = false;
+        else if (shortMode === 'auto') delete p.allowShort;
         if (showEmas !== undefined) p.showEmas = showEmas;
-        if (allowShort !== undefined) p.allowShort = allowShort;
+        if (showHud !== undefined) p.showStatsHud = showHud;
+        if (showTradeLines !== undefined) p.showTradeLines = showTradeLines;
       } else if (type === 'ICHIMOKU') {
         const c = parseInt(dialog.querySelector('#ind-set-ichi-conv')?.value);
         const b = parseInt(dialog.querySelector('#ind-set-ichi-base')?.value);
@@ -8601,6 +8726,45 @@
     container.innerHTML = html;
   }
 
+  function parseAlertConfig(a) {
+    if (!a) return {};
+    if (a.config && typeof a.config === 'object') return a.config;
+    if (typeof a.config_json === 'string' && a.config_json.trim()) {
+      try { return JSON.parse(a.config_json); } catch (_) { return {}; }
+    }
+    return {};
+  }
+
+  function getActiveApexParams(pane, symbol) {
+    const targetPane = pane || state.panes.find(p => p && p.options?.symbol === symbol);
+    const ind = targetPane?.indicators?.find(i => i && (i.type || '').toUpperCase() === 'APEX_CYCLE');
+    return ind?.params ? { ...ind.params } : null;
+  }
+
+  const _bgAlertCandlesCache = new Map();
+  const _apexAlertSeenCache = new Map();
+
+  function _getApexSeenSet(alertId) {
+    if (_apexAlertSeenCache.has(alertId)) return _apexAlertSeenCache.get(alertId);
+    const stored = safeGetJSON('ocs.apex_alert_seen', {});
+    const arr = Array.isArray(stored[String(alertId)]) ? stored[String(alertId)] : [];
+    const set = new Set(arr);
+    _apexAlertSeenCache.set(alertId, set);
+    return set;
+  }
+
+  function _saveApexSeenSet(alertId, set) {
+    try {
+      const stored = safeGetJSON('ocs.apex_alert_seen', {});
+      stored[String(alertId)] = Array.from(set).slice(-24);
+      const keys = Object.keys(stored);
+      if (keys.length > 60) {
+        keys.slice(0, keys.length - 60).forEach(k => delete stored[k]);
+      }
+      safeSetItem('ocs.apex_alert_seen', JSON.stringify(stored));
+    } catch (_) {}
+  }
+
   async function loadAlerts() {
     try {
       const resp = await apiFetch('/api/alerts');
@@ -8634,16 +8798,24 @@
       div.className = 'wl-item';
       let condLabel = a.condition;
       const targetP = typeof a.target_price === 'number' ? a.target_price : parseFloat(a.target_price || 0);
+      const cfg = parseAlertConfig(a);
+      const tfTag = cfg.interval ? ` (${cfg.interval})` : '';
       if (a.condition === 'CROSS_ABOVE') condLabel = `▲ $${targetP.toFixed(2)}`;
       else if (a.condition === 'CROSS_BELOW') condLabel = `▼ $${targetP.toFixed(2)}`;
-      else if (a.condition === 'RSI_ABOVE') condLabel = `RSI ≥ ${targetP || 70}`;
-      else if (a.condition === 'RSI_BELOW') condLabel = `RSI ≤ ${targetP || 30}`;
-      else if (a.condition === 'EMA_CROSS_BULL') condLabel = `EMA Bullish Cross`;
-      else if (a.condition === 'EMA_CROSS_BEAR') condLabel = `EMA Bearish Cross`;
-      else if (a.condition === 'MACD_BULL_CROSS') condLabel = `MACD Bull Cross`;
-      else if (a.condition === 'MACD_BEAR_CROSS') condLabel = `MACD Bear Cross`;
-      else if (a.condition === 'SUPERTREND_BULL') condLabel = `SuperTrend 🟢 Bull`;
-      else if (a.condition === 'SUPERTREND_BEAR') condLabel = `SuperTrend 🔴 Bear`;
+      else if (a.condition === 'RSI_ABOVE') condLabel = `RSI ≥ ${targetP || 70}${tfTag}`;
+      else if (a.condition === 'RSI_BELOW') condLabel = `RSI ≤ ${targetP || 30}${tfTag}`;
+      else if (a.condition === 'EMA_CROSS_BULL') condLabel = `EMA Bullish Cross${tfTag}`;
+      else if (a.condition === 'EMA_CROSS_BEAR') condLabel = `EMA Bearish Cross${tfTag}`;
+      else if (a.condition === 'MACD_BULL_CROSS') condLabel = `MACD Bull Cross${tfTag}`;
+      else if (a.condition === 'MACD_BEAR_CROSS') condLabel = `MACD Bear Cross${tfTag}`;
+      else if (a.condition === 'SUPERTREND_BULL') condLabel = `SuperTrend 🟢 Bull${tfTag}`;
+      else if (a.condition === 'SUPERTREND_BEAR') condLabel = `SuperTrend 🔴 Bear${tfTag}`;
+      else if (a.condition === 'APEX_ALL') condLabel = `⚡ Apex BUY/SHORT/EXIT${tfTag}`;
+      else if (a.condition === 'APEX_BUY') condLabel = `⚡ Apex ▲ BUY${tfTag}`;
+      else if (a.condition === 'APEX_SHORT') condLabel = `⚡ Apex ▼ SHORT${tfTag}`;
+      else if (a.condition === 'APEX_EXIT') condLabel = `⚡ Apex ✕ EXIT${tfTag}`;
+      else if (a.condition === 'BLOODBATH_BUY') condLabel = `🩸 Bloodbath Buy${tfTag}`;
+      else if (a.condition === 'TATTOO_SELL') condLabel = `💀 Tattoo Sell${tfTag}`;
       else if (a.condition === 'DRAWING_CROSS') condLabel = `Drawing Cross $${targetP.toFixed(2)}`;
       else if (a.condition === 'SCRIPT_ALERT') condLabel = `Script Alert`;
 
@@ -8652,6 +8824,11 @@
         : '';
 
       const countInfo = a.trigger_count > 0 ? `<span style="color: #f59e0b; font-size: 0.7rem; margin-left: 4px;">(${a.trigger_count}x)</span>` : '';
+      let subText = (a.message || '').trim();
+      if (a.condition && a.condition.startsWith('APEX_') && (!subText || subText === `${a.symbol} ${a.condition} 0.0` || subText === `${a.symbol} ${a.condition} 0` || subText === `${a.symbol} ${a.condition}`)) {
+        const modeTxt = a.condition === 'APEX_ALL' ? 'BUY / SHORT / EXIT' : a.condition.replace('APEX_', '');
+        subText = `⚡ Auto ${modeTxt}${tfTag} + Net PnL%`;
+      }
 
       div.innerHTML = `
         <div style="flex: 1; overflow: hidden; padding-right: 6px;">
@@ -8661,7 +8838,7 @@
             ${repeatBadge}
             ${countInfo}
           </div>
-          <div class="wl-sub" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(a.message || '')}</div>
+          <div class="wl-sub" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(subText)}</div>
         </div>
         <button class="btn btn-danger-soft" style="padding: 2px 6px; font-size: 0.7rem; align-self: center;" data-del-alert="${escapeHtml(a.id)}" title="Delete Alert">✕</button>
       `;
@@ -8721,8 +8898,11 @@
       const prevAlertPrice = _lastAlertPrices.has(a.id) ? _lastAlertPrices.get(a.id) : null;
       _lastAlertPrices.set(a.id, curPrice);
 
+      const condUpper = String(a.condition || '').toUpperCase().trim();
+      const isApexCond = condUpper.startsWith('APEX_');
       const isRepeat = (a.repeat_mode || 'ONCE').toUpperCase() === 'REPEAT';
-      const cooldownMs = (parseInt(a.cooldown_sec) || 60) * 1000;
+      const rawCooldownMs = (parseInt(a.cooldown_sec) || 60) * 1000;
+      const cooldownMs = isApexCond ? Math.min(rawCooldownMs, 2000) : rawCooldownMs;
       const lastTriggered = _lastAlertTriggerTimestamps.get(a.id) || (a.triggered_at ? new Date(a.triggered_at).getTime() : 0);
       if (isRepeat && lastTriggered > 0 && (nowMs - lastTriggered) < cooldownMs) {
         return; // In active cooldown
@@ -8731,28 +8911,44 @@
       let triggered = false;
       let triggerDesc = '';
       const targetP = typeof a.target_price === 'number' ? a.target_price : parseFloat(a.target_price || 0);
+      const cfg = parseAlertConfig(a);
+      const targetTf = (cfg.interval || '').trim();
 
-      const pane = state.panes.find(p => p && p.options && p.options.symbol === symbol && Array.isArray(p.candles) && p.candles.length >= 2);
-      const candles = pane ? pane.candles : null;
+      let pane = state.panes.find(p =>
+        p && p.options && p.options.symbol === symbol &&
+        Array.isArray(p.candles) && p.candles.length >= 2 &&
+        (!targetTf || String(p.options.interval || '').toLowerCase() === targetTf.toLowerCase())
+      );
+      if (!pane && !targetTf) {
+        pane = state.panes.find(p => p && p.options && p.options.symbol === symbol && Array.isArray(p.candles) && p.candles.length >= 2);
+      }
 
-      if (a.condition === 'PRICE_CROSS') {
+      let candles = pane ? pane.candles : null;
+      if (!candles && targetTf) {
+        const cached = _bgAlertCandlesCache.get(`${symbol}:${targetTf.toLowerCase()}`);
+        if (cached && Array.isArray(cached.candles) && cached.candles.length >= 2) {
+          candles = cached.candles;
+        }
+      }
+
+      if (condUpper === 'PRICE_CROSS') {
         if (targetP > 0 && prevAlertPrice !== null && ((curPrice >= targetP && prevAlertPrice < targetP) || (curPrice <= targetP && prevAlertPrice > targetP))) {
           triggered = true;
           triggerDesc = `გადაკვეთა $${targetP.toFixed(2)}`;
         }
-      } else if (a.condition === 'CROSS_ABOVE') {
+      } else if (condUpper === 'CROSS_ABOVE') {
         if (targetP > 0 && prevAlertPrice !== null && curPrice >= targetP && prevAlertPrice < targetP) {
           triggered = true;
           triggerDesc = `გადაკვეთა ზემოთ $${targetP.toFixed(2)}`;
         }
-      } else if (a.condition === 'CROSS_BELOW') {
+      } else if (condUpper === 'CROSS_BELOW') {
         if (targetP > 0 && prevAlertPrice !== null && curPrice <= targetP && prevAlertPrice > targetP) {
           triggered = true;
           triggerDesc = `გადაკვეთა ქვემოთ $${targetP.toFixed(2)}`;
         }
       } else if (candles && typeof IndicatorsEngine !== 'undefined') {
         const closes = IndicatorsEngine.getCloses(candles);
-        if (a.condition === 'RSI_ABOVE') {
+        if (condUpper === 'RSI_ABOVE') {
           const rsi = IndicatorsEngine.rsi(closes, 14);
           const val = rsi[rsi.length - 1];
           const threshold = targetP > 0 ? targetP : 70;
@@ -8760,7 +8956,7 @@
             triggered = true;
             triggerDesc = `RSI მიაღწია ${val.toFixed(1)}-ს (>= ${threshold})`;
           }
-        } else if (a.condition === 'RSI_BELOW') {
+        } else if (condUpper === 'RSI_BELOW') {
           const rsi = IndicatorsEngine.rsi(closes, 14);
           const val = rsi[rsi.length - 1];
           const threshold = targetP > 0 ? targetP : 30;
@@ -8768,7 +8964,7 @@
             triggered = true;
             triggerDesc = `RSI ჩამოვიდა ${val.toFixed(1)}-მდე (<= ${threshold})`;
           }
-        } else if (a.condition === 'EMA_CROSS_BULL') {
+        } else if (condUpper === 'EMA_CROSS_BULL') {
           const emaFast = IndicatorsEngine.ema(closes, 9);
           const emaSlow = IndicatorsEngine.ema(closes, 21);
           const cross = IndicatorsEngine.crossover(emaFast, emaSlow);
@@ -8776,7 +8972,7 @@
             triggered = true;
             triggerDesc = `EMA 9-მ გადაკვეთა EMA 21 ზემოთ (Bullish Cross)`;
           }
-        } else if (a.condition === 'EMA_CROSS_BEAR') {
+        } else if (condUpper === 'EMA_CROSS_BEAR') {
           const emaFast = IndicatorsEngine.ema(closes, 9);
           const emaSlow = IndicatorsEngine.ema(closes, 21);
           const cross = IndicatorsEngine.crossunder(emaFast, emaSlow);
@@ -8784,59 +8980,73 @@
             triggered = true;
             triggerDesc = `EMA 9-მ გადაკვეთა EMA 21 ქვემოთ (Bearish Cross)`;
           }
-        } else if (a.condition === 'MACD_BULL_CROSS') {
+        } else if (condUpper === 'MACD_BULL_CROSS') {
           const m = IndicatorsEngine.macd(closes, 12, 26, 9);
           const cross = IndicatorsEngine.crossover(m.macd, m.signal);
           if (cross[cross.length - 1]) {
             triggered = true;
             triggerDesc = `MACD-მ გადაკვეთა Signal ხაზი ზემოთ (Bullish Cross)`;
           }
-        } else if (a.condition === 'MACD_BEAR_CROSS') {
+        } else if (condUpper === 'MACD_BEAR_CROSS') {
           const m = IndicatorsEngine.macd(closes, 12, 26, 9);
           const cross = IndicatorsEngine.crossunder(m.macd, m.signal);
           if (cross[cross.length - 1]) {
             triggered = true;
             triggerDesc = `MACD-მ გადაკვეთა Signal ხაზი ქვემოთ (Bearish Cross)`;
           }
-        } else if (a.condition === 'SUPERTREND_BULL') {
+        } else if (condUpper === 'SUPERTREND_BULL') {
           const st = IndicatorsEngine.supertrend(candles, 10, 3);
           const dir = st.direction;
           if (dir[dir.length - 1] === 1 && dir[dir.length - 2] === -1) {
             triggered = true;
             triggerDesc = `SuperTrend შეიცვალა Bullish-ად (🟢 Green)`;
           }
-        } else if (a.condition === 'SUPERTREND_BEAR') {
+        } else if (condUpper === 'SUPERTREND_BEAR') {
           const st = IndicatorsEngine.supertrend(candles, 10, 3);
           const dir = st.direction;
           if (dir[dir.length - 1] === -1 && dir[dir.length - 2] === 1) {
             triggered = true;
             triggerDesc = `SuperTrend შეიცვალა Bearish-ად (🔴 Red)`;
           }
-        } else if (a.condition === 'BLOODBATH_BUY') {
-          const se = IndicatorsEngine.calculateSentimentExtreme(candles, { length: 20, rsiLength: 14, bloodLevel: targetP > 0 ? targetP : 15, tattooLevel: 85 }, pane._futuresMetrics);
+        } else if (isApexCond && typeof IndicatorsEngine.evaluateApexAlertSignal === 'function') {
+          const apexParams = Object.assign({}, cfg.indParams || getActiveApexParams(pane, symbol) || {});
+          const seenSet = _getApexSeenSet(a.id);
+          const createdSec = a.created_at ? Math.floor(new Date(a.created_at).getTime() / 1000) : 0;
+          const trigSec = a.triggered_at ? Math.floor(new Date(a.triggered_at).getTime() / 1000) : 0;
+          const tfSec = _intervalToSec(targetTf || pane?.options?.interval || '');
+          const refSec = Math.max(createdSec, trigSec);
+          const baselineBarTime = refSec > 0 ? Math.max(0, refSec - tfSec) : 0;
+          const apexEval = IndicatorsEngine.evaluateApexAlertSignal(candles, condUpper, apexParams, seenSet, baselineBarTime);
+          if (apexEval && apexEval.triggered) {
+            _saveApexSeenSet(a.id, seenSet);
+            triggered = true;
+            triggerDesc = apexEval.description;
+          }
+        } else if (condUpper === 'BLOODBATH_BUY') {
+          const se = IndicatorsEngine.calculateSentimentExtreme(candles, { length: 20, rsiLength: 14, bloodLevel: targetP > 0 ? targetP : 15, tattooLevel: 85 }, pane?._futuresMetrics);
           const sig = se.signals;
           if (sig.bloodBuy[sig.bloodBuy.length - 1]) {
             const lastVal = se.sentiment[se.sentiment.length - 1];
             triggered = true;
             triggerDesc = `🩸 Bloodbath Capitulation Climax! სენტიმენტი: ${lastVal !== null ? lastVal.toFixed(1) : '<= 15'}`;
           }
-        } else if (a.condition === 'TATTOO_SELL') {
-          const se = IndicatorsEngine.calculateSentimentExtreme(candles, { length: 20, rsiLength: 14, bloodLevel: 15, tattooLevel: targetP > 0 ? targetP : 85 }, pane._futuresMetrics);
+        } else if (condUpper === 'TATTOO_SELL') {
+          const se = IndicatorsEngine.calculateSentimentExtreme(candles, { length: 20, rsiLength: 14, bloodLevel: 15, tattooLevel: targetP > 0 ? targetP : 85 }, pane?._futuresMetrics);
           const sig = se.signals;
           if (sig.tattooSell[sig.tattooSell.length - 1]) {
             const lastVal = se.sentiment[se.sentiment.length - 1];
             triggered = true;
             triggerDesc = `💀 Tattoo Euphoria Climax! სენტიმენტი: ${lastVal !== null ? lastVal.toFixed(1) : '>= 85'}`;
           }
-        } else if (a.condition === 'DRAWING_CROSS') {
+        } else if (condUpper === 'DRAWING_CROSS') {
           if (targetP > 0 && prevAlertPrice !== null) {
             if ((curPrice >= targetP && prevAlertPrice < targetP) || (curPrice <= targetP && prevAlertPrice > targetP)) {
               triggered = true;
               triggerDesc = `ფასმა გადაკვეთა ნახაზის დონე $${targetP.toFixed(2)}`;
             }
           }
-        } else if (a.condition === 'SCRIPT_ALERT') {
-          if (pane._lastScriptResult && Array.isArray(pane._lastScriptResult.alertConditions)) {
+        } else if (condUpper === 'SCRIPT_ALERT') {
+          if (pane && pane._lastScriptResult && Array.isArray(pane._lastScriptResult.alertConditions)) {
             const triggeredCond = pane._lastScriptResult.alertConditions.find(ac => ac.triggered);
             if (triggeredCond) {
               triggered = true;
@@ -8858,8 +9068,12 @@
         a.triggered_at = new Date().toISOString();
 
         playAudioPing('alert');
-        const alertMsg = a.message || `${a.symbol} ${triggerDesc}`;
-        showToast(`🔔 ${alertMsg}`, 'warn', 5000);
+        const customNote = (a.message || '').trim();
+        const isGenericMsg = !customNote || customNote.includes('APEX_') || customNote === 'CLI Alert';
+        const alertMsg = isApexCond
+          ? (isGenericMsg ? `${a.symbol} ${triggerDesc}` : `${a.symbol} ${triggerDesc} (${customNote})`)
+          : (customNote || `${a.symbol} ${triggerDesc}`);
+        showToast(`🔔 ${alertMsg}`, 'warn', 5500);
 
         // Native / ServiceWorker Local Notification
         sendLocalAlertNotification(`🔔 OmniChart Alert: ${a.symbol}`, alertMsg);
@@ -9959,6 +10173,78 @@
   }
 
   // --- 13. Background Polling Loops ---
+  function isIndicatorAlertCondition(cond) {
+    if (typeof cond !== 'string') return false;
+    return cond.startsWith('APEX_') || cond.startsWith('RSI_') ||
+      cond.startsWith('EMA_') || cond.startsWith('MACD_') ||
+      cond.startsWith('SUPERTREND_') || cond === 'BLOODBATH_BUY' || cond === 'TATTOO_SELL';
+  }
+
+  let _bgAlertsPolling = false;
+  async function pollBackgroundIndicatorAlerts() {
+    if (_bgAlertsPolling || !state.alerts || !state.alerts.length) return;
+    _bgAlertsPolling = true;
+    try {
+      const activePane = state.panes[state.activeSlotIndex];
+      const fallbackTf = activePane?.options?.interval || '1h';
+      const pendingPairs = new Map();
+      const symsToCheck = new Map();
+
+      for (const a of state.alerts) {
+        if (!a || !a.active || !isIndicatorAlertCondition(a.condition)) continue;
+        const sym = (a.symbol || '').toUpperCase().trim();
+        if (!sym) continue;
+        const cfg = parseAlertConfig(a);
+        const tf = cfg.interval || fallbackTf;
+        const paneMatch = (state.panes || []).find(p =>
+          p && p.options &&
+          (p.options.symbol || '').toUpperCase() === sym &&
+          (p.options.interval || '1h') === tf &&
+          p.candles && p.candles.length >= 20
+        );
+        if (paneMatch) {
+          const lastC = paneMatch.candles[paneMatch.candles.length - 1];
+          if (lastC && Number.isFinite(lastC.close)) {
+            symsToCheck.set(sym, lastC.close);
+          }
+          continue;
+        }
+        const pairKey = `${sym}:${tf}`;
+        if (!pendingPairs.has(pairKey)) {
+          pendingPairs.set(pairKey, { sym, tf });
+        }
+      }
+
+      const now = Date.now();
+      for (const [pairKey, { sym, tf }] of pendingPairs.entries()) {
+        const cached = _bgAlertCandlesCache.get(pairKey);
+        if (cached && cached.candles && cached.candles.length && (now - cached.ts) < 14000) {
+          const lastC = cached.candles[cached.candles.length - 1];
+          if (lastC && Number.isFinite(lastC.close)) symsToCheck.set(sym, lastC.close);
+          continue;
+        }
+        try {
+          const { candles } = await fetchCandles(sym, tf);
+          if (Array.isArray(candles) && candles.length > 0) {
+            _bgAlertCandlesCache.set(pairKey, { ts: Date.now(), candles });
+            const lastC = candles[candles.length - 1];
+            if (lastC && Number.isFinite(lastC.close)) {
+              symsToCheck.set(sym, lastC.close);
+            }
+          }
+        } catch (err) {
+          console.warn(`[BG Alerts] Failed to fetch ${pairKey}:`, err.message || err);
+        }
+      }
+
+      for (const [sym, closePx] of symsToCheck.entries()) {
+        await checkLivePriceTriggers(sym, closePx);
+      }
+    } finally {
+      _bgAlertsPolling = false;
+    }
+  }
+
   function startPollingLoops() {
     // Poll watchlist tickers and trades every 10 seconds
     setInterval(async () => {
@@ -9966,6 +10252,13 @@
       await loadWatchlist();
       await loadTrades();
     }, 10000);
+
+    // Poll off-screen timeframe/symbol indicator alerts (including APEX_*) every 15 seconds
+    setTimeout(pollBackgroundIndicatorAlerts, 3000);
+    setInterval(() => {
+      if (document.hidden) return;
+      pollBackgroundIndicatorAlerts();
+    }, 15000);
 
     // Refresh orderbook depth every 3 seconds for active symbol
     setInterval(async () => {

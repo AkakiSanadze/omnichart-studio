@@ -755,17 +755,32 @@ def cmd_alert(args: argparse.Namespace):
                 print(f"  #{a['id']} {a['symbol']} [{a['condition']}] @ ${target_p} ({a.get('message', '')})")
 
     elif action == "add":
+        cond = (args.condition or "PRICE_CROSS").strip().upper()
+        is_indicator = cond.startswith(("APEX_", "RSI_", "EMA_", "MACD_", "SUPERTREND_", "BLOODBATH_", "TATTOO_"))
+        is_apex = cond.startswith("APEX_")
+        if not is_indicator and args.price is None:
+            print("Error: --price is required for price-based alert conditions", file=sys.stderr)
+            sys.exit(2)
+        tf = (getattr(args, "tf", "") or "").strip()
+        repeat_mode = args.repeat or ("REPEAT" if is_apex else "ONCE")
         payload = {
             "symbol": (args.symbol or "BTCUSDT").upper().strip(),
-            "condition": args.condition or "PRICE_CROSS",
-            "targetPrice": float(args.price) if args.price else 0.0,
-            "repeatMode": args.repeat or "ONCE",
-            "cooldownSec": 60,
-            "message": args.message or "CLI Alert"
+            "condition": cond,
+            "targetPrice": float(args.price) if args.price is not None else 0.0,
+            "alertType": "INDICATOR" if is_indicator else "PRICE",
+            "repeatMode": repeat_mode,
+            "cooldownSec": 2 if is_apex else 60,
+            "message": args.message if args.message is not None else ("" if is_apex else "CLI Alert"),
         }
+        if tf:
+            payload["config"] = {"interval": tf}
         res = add_alert(payload)
         send_browser_command("RELOAD_ALL")
-        print(f"Created alert #{res.get('id')} for {payload['symbol']} @ ${payload['targetPrice']}")
+        if is_indicator:
+            tf_tag = f" {tf}" if tf else ""
+            print(f"Created indicator alert #{res.get('id')} for {payload['symbol']} [{cond}{tf_tag}] ({repeat_mode})")
+        else:
+            print(f"Created alert #{res.get('id')} for {payload['symbol']} @ ${payload['targetPrice']}")
 
     elif action == "delete":
         ok = delete_alert(int(args.id))
@@ -896,7 +911,7 @@ def main():
     p_market = subparsers.add_parser("market", help="Market data and technical indicators")
     p_market.add_argument("market_action", choices=["klines", "orderbook", "tickers", "analyze"], help="Market action")
     p_market.add_argument("symbol", nargs="?", default="BTCUSDT", help="Asset symbol")
-    p_market.add_argument("--tf", default="1h", help="Timeframe (1m, 5m, 15m, 1h, 4h, 1D, 1W)")
+    p_market.add_argument("--tf", default="1h", help="Timeframe (1m, 5m, 15m, 1h, 4h, 1D, 3D, 5D, 1W, 2W, 1M, 3M)")
     p_market.add_argument("--limit", type=int, default=50, help="Number of records")
     p_market.add_argument("--json", action="store_true", help="Output raw JSON")
 
@@ -978,10 +993,11 @@ def main():
 
     p_a_add = sub_alert.add_parser("add", help="Add alert")
     p_a_add.add_argument("--symbol", default="BTCUSDT")
-    p_a_add.add_argument("--condition", default="PRICE_CROSS")
-    p_a_add.add_argument("--price", type=float, required=True)
-    p_a_add.add_argument("--repeat", choices=["ONCE", "REPEAT"], default="ONCE")
-    p_a_add.add_argument("--message", help="Note")
+    p_a_add.add_argument("--condition", default="PRICE_CROSS", help="Condition (e.g. PRICE_CROSS, APEX_ALL, APEX_BUY, APEX_SHORT, APEX_EXIT)")
+    p_a_add.add_argument("--price", type=float, default=None, help="Target price (required for price alerts; optional for indicator alerts)")
+    p_a_add.add_argument("--tf", default="", help="Timeframe for indicator alerts (e.g. 15m, 1h, 4h, 1D, 3D, 5D, 1W, 2W, 1M, 3M)")
+    p_a_add.add_argument("--repeat", choices=["ONCE", "REPEAT"], default=None)
+    p_a_add.add_argument("--message", default=None, help="Note")
 
     p_a_del = sub_alert.add_parser("delete", help="Delete alert")
     p_a_del.add_argument("--id", required=True, type=int)

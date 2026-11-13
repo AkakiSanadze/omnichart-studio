@@ -2534,6 +2534,48 @@ class ChartPane {
     const ctx = this.ctx;
     ctx.save();
 
+    // 1b. Trade Path Connectors (entry -> exit price lines)
+    if (apex.params?.showTradeLines !== false && Array.isArray(apex.trades)) {
+      ctx.lineWidth = 1.35;
+      ctx.setLineDash([4, 4]);
+      for (const tr of apex.trades) {
+        if (tr.exitBar < visRange.start || tr.entryBar > visRange.end) continue;
+        const x1 = this.barIndexToX(tr.entryBar);
+        const y1 = this.priceToY(tr.entryPrice, priceRange, areaH);
+        const x2 = this.barIndexToX(tr.exitBar);
+        const y2 = this.priceToY(tr.exitPrice, priceRange, areaH);
+        const win = tr.netPct >= 0;
+        ctx.strokeStyle = win ? 'rgba(16, 185, 129, 0.75)' : 'rgba(239, 68, 68, 0.75)';
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.fillStyle = win ? '#10b981' : '#ef4444';
+        ctx.beginPath();
+        ctx.arc(x1, y1, 2.4, 0, Math.PI * 2);
+        ctx.arc(x2, y2, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      const openTr = apex.stats?.openTrade;
+      if (openTr && openTr.entryBar <= visRange.end) {
+        const lastIdx = candles.length - 1;
+        const x1 = this.barIndexToX(openTr.entryBar);
+        const y1 = this.priceToY(openTr.entryPrice, priceRange, areaH);
+        const x2 = this.barIndexToX(lastIdx);
+        const y2 = this.priceToY(openTr.currentPrice, priceRange, areaH);
+        ctx.strokeStyle = openTr.unrealizedPct >= 0 ? 'rgba(56, 189, 248, 0.85)' : 'rgba(249, 115, 22, 0.85)';
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
     // 2. Dynamic ATR Chandelier Trailing Stop (Green=Long, Gold=Euphoria Long, Red=Short)
     ctx.lineWidth = 2.4;
     for (let i = visRange.start; i <= visRange.end; i++) {
@@ -2562,13 +2604,25 @@ class ChartPane {
       }
     }
 
-    // 3. Entry / Exit Signals & Pill Badges
-    const drawBadge = (x, yCenter, label, bg, border, fg) => {
+    // 3. Entry / Exit Signals & Per-Trade PnL Pill Badges
+    const placedBadgeBoxes = [];
+    const drawBadge = (x, yCenter, label, bg, border, fg, dir = 0) => {
       const txtW = ctx.measureText(label).width;
       const bW = txtW + 10;
       const bH = 16;
+      const x1 = x - bW / 2 - 2;
+      const x2 = x + bW / 2 + 2;
+      let y = Math.max(12, Math.min(areaH - 12, yCenter));
+      if (dir !== 0) {
+        for (let step = 0; step < 3; step++) {
+          const hit = placedBadgeBoxes.some(p => x1 < p.x2 && x2 > p.x1 && Math.abs(y - p.y) < 17);
+          if (!hit) break;
+          y = Math.max(12, Math.min(areaH - 12, y + dir * 18));
+        }
+      }
       const bX = x - bW / 2;
-      const bY = yCenter - bH / 2;
+      const bY = y - bH / 2;
+      placedBadgeBoxes.push({ x1: bX - 2, x2: bX + bW + 2, y });
       ctx.fillStyle = bg;
       ctx.strokeStyle = border;
       ctx.lineWidth = 1.1;
@@ -2578,7 +2632,7 @@ class ChartPane {
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = fg;
-      ctx.fillText(label, x, yCenter);
+      ctx.fillText(label, x, y);
     };
 
     ctx.font = 'bold 9px JetBrains Mono, monospace';
@@ -2598,7 +2652,7 @@ class ChartPane {
         ctx.closePath();
         ctx.fill();
         if (showTextBadges) {
-          drawBadge(x, Math.min(areaH - 12, yLow + 24), '▲ BUY', '#064e3b', '#10b981', '#34d399');
+          drawBadge(x, Math.min(areaH - 12, yLow + 24), '▲ BUY', '#064e3b', '#10b981', '#34d399', 1);
         }
       } else if (apex.sellSignals[i]) {
         const yHigh = this.priceToY(candles[i].high, priceRange, areaH);
@@ -2610,21 +2664,168 @@ class ChartPane {
         ctx.closePath();
         ctx.fill();
         if (showTextBadges) {
-          drawBadge(x, Math.max(12, yHigh - 24), '▼ SHORT', '#450a0a', '#ef4444', '#fca5a5');
+          drawBadge(x, Math.max(12, yHigh - 24), '▼ SHORT', '#450a0a', '#ef4444', '#fca5a5', -1);
         }
-      } else if (apex.closeSignals[i]) {
-        const yAnchor = apex.position[i] === -1
+      }
+
+      if (apex.closeSignals[i]) {
+        const ep = apex.exitPnlByBar ? apex.exitPnlByBar[i] : null;
+        const isShortExit = ep ? ep.side === 'SHORT' : (apex.position[i] === -1);
+        const yAnchor = isShortExit
           ? this.priceToY(candles[i].low, priceRange, areaH)
           : this.priceToY(candles[i].high, priceRange, areaH);
-        const isBelow = apex.position[i] === -1;
-        ctx.fillStyle = '#f59e0b';
-        ctx.beginPath();
-        ctx.arc(x, isBelow ? yAnchor + 8 : yAnchor - 8, 3.2, 0, Math.PI * 2);
-        ctx.fill();
-        if (showTextBadges) {
-          const yBadge = isBelow ? Math.min(areaH - 12, yAnchor + 22) : Math.max(12, yAnchor - 22);
-          drawBadge(x, yBadge, '✕ EXIT', '#451a03', '#f59e0b', '#fcd34d');
+
+        let badgeColor = '#f59e0b';
+        let badgeBg = '#451a03';
+        let badgeFg = '#fcd34d';
+        let badgeText = '✕ EXIT';
+
+        if (ep && typeof ep.netPct === 'number') {
+          const isWin = ep.netPct >= 0;
+          badgeColor = isWin ? '#10b981' : '#ef4444';
+          badgeBg = isWin ? '#064e3b' : '#450a0a';
+          badgeFg = isWin ? '#34d399' : '#fca5a5';
+          badgeText = `${isWin ? '✓ +' : '✕ '}${ep.netPct.toFixed(2)}%`;
         }
+
+        ctx.fillStyle = badgeColor;
+        ctx.beginPath();
+        ctx.arc(x, isShortExit ? yAnchor + 8 : yAnchor - 8, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (showTextBadges) {
+          const yBadge = isShortExit
+            ? Math.min(areaH - 12, yAnchor + 24)
+            : Math.max(12, yAnchor - 24);
+          drawBadge(x, yBadge, badgeText, badgeBg, badgeColor, badgeFg, isShortExit ? 1 : -1);
+        }
+      }
+    }
+
+    // 3b. Floating Unrealized PnL Tag near active latest bar
+    const openTr = apex.stats?.openTrade;
+    const lastIdx = candles.length - 1;
+    if (openTr && lastIdx >= visRange.start && lastIdx <= visRange.end) {
+      const lx = this.barIndexToX(lastIdx);
+      const ly = this.priceToY(openTr.currentPrice, priceRange, areaH);
+      const isUp = openTr.unrealizedPct >= 0;
+      const lbl = `${openTr.side} ${isUp ? '+' : ''}${openTr.unrealizedPct.toFixed(2)}%`;
+      const lblW = ctx.measureText(lbl).width + 12;
+      const chartW = this.getChartArea().w;
+      const tagX = Math.min(chartW - lblW / 2 - 6, Math.max(lblW / 2 + 6, lx + Math.max(14, this.barSpacing * 0.6) + lblW / 2));
+      const tagY = Math.max(14, Math.min(areaH - 14, ly));
+      drawBadge(
+        tagX,
+        tagY,
+        lbl,
+        isUp ? '#052e16' : '#450a0a',
+        isUp ? '#22c55e' : '#ef4444',
+        isUp ? '#4ade80' : '#fca5a5'
+      );
+    }
+
+    // 4. Compact Performance Stats HUD (Top-Right inside Plot Area)
+    const st = apex.stats;
+    const plotW = this.getChartArea().w;
+    if (st && apex.params?.showStatsHud !== false && plotW >= 320 && areaH >= 160) {
+      let visMult = 1.0;
+      let visWins = 0;
+      let visLosses = 0;
+      for (const tr of (apex.trades || [])) {
+        if (tr.exitBar >= visRange.start && tr.entryBar <= visRange.end) {
+          visMult = Math.max(0.0001, visMult * (1 + tr.netPct / 100));
+          if (tr.netPct > 0) visWins++;
+          else visLosses++;
+        }
+      }
+      const visTotal = visWins + visLosses;
+      const visPct = Math.round((visMult - 1) * 10000) / 100;
+
+      const isLight = (this.options.theme?.bgCanvas || '').toLowerCase() === '#ffffff';
+      const hudBg = isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(11, 15, 25, 0.88)';
+      const hudBorder = isLight ? 'rgba(99, 102, 241, 0.45)' : 'rgba(99, 102, 241, 0.40)';
+      const hudTitle = isLight ? '#0f172a' : '#e2e8f0';
+      const hudMuted = isLight ? '#475569' : '#94a3b8';
+      const posCol = isLight ? '#059669' : '#34d399';
+      const negCol = isLight ? '#dc2626' : '#f87171';
+
+      const hudW = 284;
+      const hudH = st.openTrade ? 96 : 78;
+      const hudX = plotW - hudW - 12;
+      const hudY = 12;
+
+      ctx.fillStyle = hudBg;
+      ctx.strokeStyle = hudBorder;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') ctx.roundRect(hudX, hudY, hudW, hudH, 6);
+      else ctx.rect(hudX, hudY, hudW, hudH);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+
+      // Title row
+      ctx.font = 'bold 10px JetBrains Mono, monospace';
+      ctx.fillStyle = hudTitle;
+      ctx.fillText(`⚡ APEX STATS (${apex.tfLabel || apex.mode})`, hudX + 10, hudY + 14);
+      ctx.textAlign = 'right';
+      ctx.font = '9px JetBrains Mono, monospace';
+      ctx.fillStyle = hudMuted;
+      ctx.fillText(`${st.feePct}% fee`, hudX + hudW - 10, hudY + 14);
+
+      // Total Closed Return row
+      ctx.textAlign = 'left';
+      ctx.font = '10px JetBrains Mono, monospace';
+      ctx.fillStyle = hudMuted;
+      ctx.fillText(`All (${st.totalTrades}T):`, hudX + 10, hudY + 33);
+      ctx.font = 'bold 11px JetBrains Mono, monospace';
+      ctx.fillStyle = st.cumulativePct >= 0 ? posCol : negCol;
+      const totSign = st.cumulativePct >= 0 ? '+' : '';
+      ctx.fillText(`${totSign}${st.cumulativePct.toFixed(2)}%`, hudX + 80, hudY + 33);
+      ctx.textAlign = 'right';
+      ctx.font = '9.5px JetBrains Mono, monospace';
+      ctx.fillStyle = hudTitle;
+      ctx.fillText(`WR ${st.winRate}% (${st.wins}W/${st.losses}L)`, hudX + hudW - 10, hudY + 33);
+
+      // Visible Window + PF + Max DD row
+      ctx.textAlign = 'left';
+      ctx.font = '10px JetBrains Mono, monospace';
+      ctx.fillStyle = hudMuted;
+      ctx.fillText(`View (${visTotal}T):`, hudX + 10, hudY + 51);
+      ctx.font = 'bold 10.5px JetBrains Mono, monospace';
+      ctx.fillStyle = visPct >= 0 ? posCol : negCol;
+      const visSign = visPct >= 0 ? '+' : '';
+      ctx.fillText(`${visSign}${visPct.toFixed(2)}%`, hudX + 80, hudY + 51);
+      ctx.textAlign = 'right';
+      ctx.font = '9.5px JetBrains Mono, monospace';
+      ctx.fillStyle = hudMuted;
+      ctx.fillText(`PF ${st.profitFactor} | DD -${st.maxDrawdownPct.toFixed(1)}%`, hudX + hudW - 10, hudY + 51);
+
+      // Best/Worst or Live Open Trade row
+      ctx.textAlign = 'left';
+      ctx.font = '9.5px JetBrains Mono, monospace';
+      if (st.openTrade) {
+        ctx.fillStyle = hudMuted;
+        ctx.fillText(`Open ${st.openTrade.side}:`, hudX + 10, hudY + 70);
+        ctx.font = 'bold 10.5px JetBrains Mono, monospace';
+        ctx.fillStyle = st.openTrade.unrealizedPct >= 0 ? posCol : negCol;
+        const oSign = st.openTrade.unrealizedPct >= 0 ? '+' : '';
+        ctx.fillText(`${oSign}${st.openTrade.unrealizedPct.toFixed(2)}%`, hudX + 86, hudY + 70);
+        ctx.textAlign = 'right';
+        ctx.font = '9px JetBrains Mono, monospace';
+        ctx.fillStyle = hudMuted;
+        ctx.fillText(`@ ${this.formatPrice(st.openTrade.entryPrice)}`, hudX + hudW - 10, hudY + 70);
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = hudMuted;
+        ctx.fillText(`Best: +${st.bestTradePct.toFixed(2)}%  Worst: ${st.worstTradePct.toFixed(2)}%`, hudX + 10, hudY + 86);
+      } else {
+        ctx.fillStyle = hudMuted;
+        ctx.fillText(`Best: +${st.bestTradePct.toFixed(2)}%`, hudX + 10, hudY + 67);
+        ctx.textAlign = 'right';
+        ctx.fillText(`Worst: ${st.worstTradePct.toFixed(2)}%`, hudX + hudW - 10, hudY + 67);
       }
     }
 
@@ -4915,8 +5116,8 @@ class ChartPane {
         } else if (ind.type === 'APEX_CYCLE') {
           const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}`;
           const apexSeries = cache.overlays.get(indKey);
-          const modeTag = apexSeries?.mode ? ` (${apexSeries.mode})` : '';
-          label = `Apex Cycle${modeTag}`;
+          const tfTag = apexSeries?.tfLabel || apexSeries?.mode || '';
+          label = tfTag ? `Apex Cycle (${tfTag})` : 'Apex Cycle';
         } else if (ind.type === 'EMA_CROSS') {
           const f = params.fast || 21;
           const s = params.slow || 55;
@@ -4950,9 +5151,13 @@ class ChartPane {
             const pos = series.position ? series.position[hoverIdx] : 0;
             const tr = series.trailStop ? series.trailStop[hoverIdx] : null;
             const euph = series.euphoriaActive && series.euphoriaActive[hoverIdx] ? ' 🔥' : '';
-            if (pos === 1 && tr !== null) valText = `: LONG${euph} • Trail ${this.formatPrice(tr)}`;
-            else if (pos === -1 && tr !== null) valText = `: SHORT${euph} • Trail ${this.formatPrice(tr)}`;
-            else valText = ': FLAT';
+            const st = series.stats;
+            const totStr = st ? ` | PnL ${st.cumulativePct >= 0 ? '+' : ''}${st.cumulativePct.toFixed(2)}% (WR ${st.winRate}%)` : '';
+            const ep = series.exitPnlByBar ? series.exitPnlByBar[hoverIdx] : null;
+            const exitStr = ep ? ` • Exit ${ep.netPct >= 0 ? '+' : ''}${ep.netPct.toFixed(2)}%` : '';
+            if (pos === 1 && tr !== null) valText = `: LONG${euph} Trail ${this.formatPrice(tr)}${exitStr}${totStr}`;
+            else if (pos === -1 && tr !== null) valText = `: SHORT${euph} Trail ${this.formatPrice(tr)}${exitStr}${totStr}`;
+            else valText = `: FLAT${exitStr}${totStr}`;
           } else if (Array.isArray(series)) {
             v = series[hoverIdx];
           } else if (series && typeof series === 'object') {

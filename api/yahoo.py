@@ -91,6 +91,12 @@ def _get_ssl_context():
 def _yf_bucket_key(ts: int, tf: str):
     dt = datetime.fromtimestamp(int(ts), tz=timezone.utc)
     low_tf = tf.lower()
+    if tf == "3M":
+        return f"{dt.year}-Q{(dt.month - 1) // 3}"
+    if tf == "6M":
+        return f"{dt.year}-H{(dt.month - 1) // 6}"
+    if low_tf == "1y":
+        return f"{dt.year}"
     if low_tf == "3m":
         return f"{dt.strftime('%Y-%m-%d_%H')}_{dt.minute // 3}"
     if low_tf == "45m":
@@ -104,12 +110,6 @@ def _yf_bucket_key(ts: int, tf: str):
         return int(ts) // (5 * 86400)
     if low_tf == "2w":
         return int(ts) // (14 * 86400)
-    if tf == "3M":
-        return f"{dt.year}-Q{(dt.month - 1) // 3}"
-    if tf == "6M":
-        return f"{dt.year}-H{(dt.month - 1) // 6}"
-    if low_tf == "1y":
-        return f"{dt.year}"
     return None
 
 
