@@ -844,6 +844,9 @@ const IndicatorsEngine = (function () {
       if (trimmed.includes('Bloodbath & Tattoo Sentiment') || trimmed.includes('SENTIMENT_EXTREME')) {
         return calculateSentimentExtreme(candles, params);
       }
+      if (trimmed.includes('APEX_CYCLE') || trimmed.includes('Apex Cycle Adaptive')) {
+        return calculateApexCycle(candles, params);
+      }
     }
 
     const closes = getCloses(candles);
@@ -3064,6 +3067,235 @@ const IndicatorsEngine = (function () {
     return alignHtfSeries(chartCandles, htfCandles, htfRsiVals, higherTF);
   }
 
+  /**
+   * Computes the adaptive Apex Cycle overlay indicator.
+   * Automatically switches between Daily+ trend-following (EMA 16/50 + Euphoria ATR Chandelier)
+   * and Intraday/4H momentum-following (HMA 34 + MACD + ADX + Macro EMA).
+   */
+  function calculateApexCycle(candles, params = {}) {
+    const n = candles ? candles.length : 0;
+    if (n < 5) {
+      return {
+        success: false,
+        overlay: true,
+        mode: '1D+',
+        isDailyOrHigher: true,
+        isSwing4h: false,
+        fastEma: [], slowEma: [], macroEma: [], hmaLine: [],
+        trailStop: [], position: [], euphoriaActive: [], adx: [],
+        buySignals: [], sellSignals: [], closeSignals: [],
+        plots: [], shapes: []
+      };
+    }
+
+    const t0 = candles[0].time > 1e11 ? candles[0].time / 1000 : candles[0].time;
+    const t1 = candles[1].time > 1e11 ? candles[1].time / 1000 : candles[1].time;
+    const dt = Math.max(60, Math.round(Math.abs(t1 - t0)));
+    const isDailyOrHigher = dt >= 86400;
+    const isSwing4h = dt >= 14400 && dt < 86400;
+    const mode = isDailyOrHigher ? '1D+' : (isSwing4h ? '4H' : 'INTRADAY');
+
+    const fastLen = Math.max(2, Number(params.fastLen) || 16);
+    const slowLen = Math.max(3, Number(params.slowLen) || 50);
+    const macroLen = Math.max(10, Number(params.macroLen) || (isDailyOrHigher ? 120 : (isSwing4h ? 200 : 100)));
+    const adxMin = params.adxMin !== undefined && params.adxMin !== null ? Number(params.adxMin) : (isDailyOrHigher ? 15 : 18);
+    const longTrail = params.longTrail !== undefined && params.longTrail !== null ? Number(params.longTrail) : 4.5;
+    const euphoriaTrail = params.euphoriaTrail !== undefined && params.euphoriaTrail !== null ? Number(params.euphoriaTrail) : 5.5;
+    const euphoriaRsi = params.euphoriaRsi !== undefined && params.euphoriaRsi !== null ? Number(params.euphoriaRsi) : 75;
+    const shortTrail = params.shortTrail !== undefined && params.shortTrail !== null ? Number(params.shortTrail) : 2.8;
+    const hmaLen = Math.max(4, Number(params.hmaLen) || 34);
+    const atrMult = params.atrMult !== undefined && params.atrMult !== null ? Number(params.atrMult) : (isSwing4h ? 2.5 : 3.5);
+    const allowShort = params.allowShort !== undefined ? Boolean(params.allowShort) : (isDailyOrHigher || isSwing4h);
+    const showEmas = params.showEmas !== undefined ? Boolean(params.showEmas) : true;
+
+    const opens = getOpens(candles);
+    const highs = getHighs(candles);
+    const lows = getLows(candles);
+    const closes = getCloses(candles);
+
+    const atrArr = atr(candles, 14);
+    const dmiRes = adx(candles, 14);
+    const adxArr = dmiRes.adx;
+    const pdi = dmiRes.plusDI;
+    const mdi = dmiRes.minusDI;
+    const macroEma = ema(closes, macroLen);
+
+    const trailStop = new Array(n).fill(null);
+    const position = new Array(n).fill(0);
+    const euphoriaActive = new Array(n).fill(false);
+    const buySignals = new Array(n).fill(false);
+    const sellSignals = new Array(n).fill(false);
+    const closeSignals = new Array(n).fill(false);
+
+    let fastEma = null;
+    let slowEma = null;
+    let hmaLine = null;
+
+    if (isDailyOrHigher) {
+      fastEma = ema(closes, fastLen);
+      slowEma = ema(closes, slowLen);
+      const r = rsi(closes, 14);
+      let pos = 0, trail = 0, pending = 0, peakRsi = 0;
+
+      for (let i = 1; i < n; i++) {
+        if (pending === 9) {
+          pos = 0;
+          trail = 0;
+          peakRsi = 0;
+        } else if (pending === 1 && pos === 0) {
+          pos = 1;
+          trail = opens[i] - (atrArr[i] || 0) * longTrail;
+          peakRsi = r[i] !== null ? r[i] : 50;
+        } else if (pending === -1 && pos === 0) {
+          pos = -1;
+          trail = opens[i] + (atrArr[i] || 0) * shortTrail;
+          peakRsi = r[i] !== null ? r[i] : 50;
+        }
+        pending = 0;
+
+        if (i < Math.max(slowLen, 30) || fastEma[i] === null || slowEma[i] === null || atrArr[i] === null || adxArr[i] === null || r[i] === null) {
+          position[i] = pos;
+          continue;
+        }
+
+        const a = atrArr[i];
+        const macroVal = macroEma[i] !== null ? macroEma[i] : slowEma[i];
+
+        if (pos === 1) {
+          if (r[i] > peakRsi) peakRsi = r[i];
+          const isEuph = peakRsi >= euphoriaRsi;
+          euphoriaActive[i] = isEuph;
+          const mult = isEuph ? euphoriaTrail : longTrail;
+          trail = Math.max(trail, highs[i] - a * mult);
+          position[i] = 1;
+          trailStop[i] = trail;
+          const crossDn = fastEma[i] < slowEma[i] && fastEma[i - 1] >= slowEma[i - 1];
+          if (closes[i] < trail || crossDn) {
+            closeSignals[i] = true;
+            pending = 9;
+          }
+        } else if (pos === -1) {
+          if (r[i] < peakRsi) peakRsi = r[i];
+          const isEuph = peakRsi <= (100 - euphoriaRsi);
+          euphoriaActive[i] = isEuph;
+          const mult = isEuph ? euphoriaTrail : shortTrail;
+          trail = Math.min(trail, lows[i] + a * mult);
+          position[i] = -1;
+          trailStop[i] = trail;
+          const crossUp = fastEma[i] > slowEma[i] && fastEma[i - 1] <= slowEma[i - 1];
+          if (closes[i] > trail || crossUp || closes[i] > macroVal) {
+            closeSignals[i] = true;
+            pending = 9;
+          }
+        } else {
+          position[i] = 0;
+          const bullTrend = fastEma[i] > slowEma[i] && closes[i] > slowEma[i] && adxArr[i] >= adxMin && pdi[i] > mdi[i];
+          const bearTrend = allowShort && fastEma[i] < slowEma[i] && closes[i] < slowEma[i] && closes[i] < macroVal && adxArr[i] >= (adxMin + 4) && mdi[i] > pdi[i];
+          if (bullTrend) {
+            buySignals[i] = true;
+            pending = 1;
+          } else if (bearTrend) {
+            sellSignals[i] = true;
+            pending = -1;
+          }
+        }
+      }
+    } else {
+      hmaLine = hma(closes, hmaLen);
+      const macdRes = macd(closes, 12, 26, 9);
+      let pos = 0, trail = 0, pending = 0;
+
+      for (let i = 2; i < n; i++) {
+        if (pending === 9) {
+          pos = 0;
+          trail = 0;
+        } else if (pending === 1 && pos === 0) {
+          pos = 1;
+          trail = opens[i] - (atrArr[i] || 0) * atrMult;
+        } else if (pending === -1 && pos === 0) {
+          pos = -1;
+          trail = opens[i] + (atrArr[i] || 0) * atrMult;
+        }
+        pending = 0;
+
+        if (i < macroLen || hmaLine[i] === null || hmaLine[i - 1] === null || hmaLine[i - 2] === null || macroEma[i] === null || macdRes.hist[i] === null || atrArr[i] === null || adxArr[i] === null) {
+          position[i] = pos;
+          continue;
+        }
+
+        const a = atrArr[i];
+        const hTurnUp = hmaLine[i] > hmaLine[i - 1] && hmaLine[i - 1] <= hmaLine[i - 2];
+        const hTurnDn = hmaLine[i] < hmaLine[i - 1] && hmaLine[i - 1] >= hmaLine[i - 2];
+
+        if (pos === 1) {
+          trail = Math.max(trail, highs[i] - a * atrMult);
+          position[i] = 1;
+          trailStop[i] = trail;
+          if (closes[i] < trail || (hmaLine[i] < hmaLine[i - 1] && macdRes.hist[i] < 0)) {
+            closeSignals[i] = true;
+            pending = 9;
+          }
+        } else if (pos === -1) {
+          trail = Math.min(trail, lows[i] + a * atrMult);
+          position[i] = -1;
+          trailStop[i] = trail;
+          if (closes[i] > trail || (hmaLine[i] > hmaLine[i - 1] && macdRes.hist[i] > 0)) {
+            closeSignals[i] = true;
+            pending = 9;
+          }
+        } else {
+          position[i] = 0;
+          if (hTurnUp && closes[i] > macroEma[i] && macdRes.hist[i] > 0 && adxArr[i] >= adxMin) {
+            buySignals[i] = true;
+            pending = 1;
+          } else if (allowShort && hTurnDn && closes[i] < macroEma[i] && macdRes.hist[i] < 0 && adxArr[i] >= adxMin) {
+            sellSignals[i] = true;
+            pending = -1;
+          }
+        }
+      }
+    }
+
+    const shapes = [];
+    for (let i = 0; i < n; i++) {
+      if (buySignals[i]) shapes.push({ index: i, text: 'BUY', location: 'belowbar', color: '#10b981', shape: 'triangleup' });
+      else if (sellSignals[i]) shapes.push({ index: i, text: 'SHORT', location: 'abovebar', color: '#ef4444', shape: 'triangledown' });
+      if (closeSignals[i]) shapes.push({ index: i, text: 'EXIT', location: 'abovebar', color: '#f59e0b', shape: 'circle' });
+    }
+
+    return {
+      success: true,
+      overlay: true,
+      mode,
+      isDailyOrHigher,
+      isSwing4h,
+      allowShort,
+      params: { fastLen, slowLen, macroLen, adxMin, longTrail, euphoriaTrail, euphoriaRsi, shortTrail, hmaLen, atrMult, allowShort, showEmas },
+      fastEma,
+      slowEma,
+      macroEma,
+      hmaLine,
+      trailStop,
+      position,
+      euphoriaActive,
+      adx: adxArr,
+      buySignals,
+      sellSignals,
+      closeSignals,
+      plots: [
+        { name: 'Apex Trail Stop', series: trailStop, color: '#10b981', lineWidth: 2.2 },
+        ...(isDailyOrHigher ? [
+          { name: `Fast EMA (${fastLen})`, series: fastEma, color: '#10b981', lineWidth: 1.4 },
+          { name: `Slow EMA (${slowLen})`, series: slowEma, color: '#f59e0b', lineWidth: 1.4 }
+        ] : [
+          { name: `HMA (${hmaLen})`, series: hmaLine, color: '#22d3ee', lineWidth: 1.6 }
+        ]),
+        { name: `Macro EMA (${macroLen})`, series: macroEma, color: '#6366f1', lineWidth: 1.4 }
+      ],
+      shapes
+    };
+  }
+
   function runStrategyBacktest(code, candles, options = {}) {
     if (!candles || candles.length < 2) {
       return { success: false, error: 'Not enough candle data for backtesting (minimum 2 bars required)' };
@@ -3421,6 +3653,7 @@ const IndicatorsEngine = (function () {
     calculateUVOV,
     calculateHalvingProfit,
     calculateSentimentExtreme,
+    calculateApexCycle,
     // Crypto Derivatives Financial Metrics
     calculateFundingRate,
     calculateOpenInterest,

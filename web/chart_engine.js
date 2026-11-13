@@ -806,6 +806,21 @@ class ChartPane {
               }
             }
           }
+        } else if (ind.type === 'APEX_CYCLE') {
+          let apex = cache.overlays.get(indKey);
+          if (!apex) {
+            apex = IndicatorsEngine.calculateApexCycle(candles, params);
+            cache.overlays.set(indKey, apex);
+          }
+          if (apex && apex.trailStop) {
+            for (let i = visRange.start; i <= visRange.end; i++) {
+              const ts = apex.trailStop[i];
+              if (ts !== null && !isNaN(ts)) {
+                if (ts > max && ts <= max * 1.5) max = ts;
+                if (ts < min && ts >= min * 0.5) min = ts;
+              }
+            }
+          }
         }
       }
     }
@@ -2220,6 +2235,13 @@ class ChartPane {
         }
       } else if (ind.type === 'SENTIMENT_EXTREME' && ind.params?.showOnMainChart !== false) {
         this._drawSentimentExtremeOverlay(candles, visRange, priceRange, areaH, ind);
+      } else if (ind.type === 'APEX_CYCLE') {
+        let apex = cache.overlays.get(indKey);
+        if (!apex) {
+          apex = IndicatorsEngine.calculateApexCycle(candles, params);
+          cache.overlays.set(indKey, apex);
+        }
+        this._drawApexCycleOverlay(apex, candles, visRange, priceRange, areaH);
       }
     }
   }
@@ -2490,6 +2512,122 @@ class ChartPane {
       ctx.lineTo(this.barIndexToX(i), this.priceToY(val, priceRange, areaH));
       ctx.stroke();
     }
+    ctx.restore();
+  }
+
+  _drawApexCycleOverlay(apex, candles, visRange, priceRange, areaH) {
+    if (!apex || !apex.success || !candles || candles.length === 0) return;
+
+    // 1. Trend & Momentum Lines (EMAs on 1D+, HMA + Macro EMA on Intraday/4H)
+    if (apex.params?.showEmas !== false) {
+      if (apex.macroEma) {
+        this._drawLineSeries(apex.macroEma, visRange, priceRange, areaH, '#6366f1', 1.3, true);
+      }
+      if (apex.isDailyOrHigher) {
+        if (apex.fastEma) this._drawLineSeries(apex.fastEma, visRange, priceRange, areaH, '#10b981', 1.4);
+        if (apex.slowEma) this._drawLineSeries(apex.slowEma, visRange, priceRange, areaH, '#f59e0b', 1.4);
+      } else if (apex.hmaLine) {
+        this._drawLineSeries(apex.hmaLine, visRange, priceRange, areaH, '#22d3ee', 1.6);
+      }
+    }
+
+    const ctx = this.ctx;
+    ctx.save();
+
+    // 2. Dynamic ATR Chandelier Trailing Stop (Green=Long, Gold=Euphoria Long, Red=Short)
+    ctx.lineWidth = 2.4;
+    for (let i = visRange.start; i <= visRange.end; i++) {
+      const val = apex.trailStop[i];
+      const pos = apex.position[i];
+      if (val === null || val === undefined || pos === 0) continue;
+
+      const x = this.barIndexToX(i);
+      const y = this.priceToY(val, priceRange, areaH);
+      const euph = apex.euphoriaActive && apex.euphoriaActive[i];
+      const color = pos === 1 ? (euph ? '#facc15' : '#22c55e') : (euph ? '#fb923c' : '#ef4444');
+
+      const prevVal = i > visRange.start ? apex.trailStop[i - 1] : null;
+      const prevPos = i > visRange.start ? apex.position[i - 1] : 0;
+      if (prevVal !== null && prevVal !== undefined && prevPos === pos) {
+        ctx.strokeStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(this.barIndexToX(i - 1), this.priceToY(prevVal, priceRange, areaH));
+        ctx.lineTo(x, y);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(x, y, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 3. Entry / Exit Signals & Pill Badges
+    const drawBadge = (x, yCenter, label, bg, border, fg) => {
+      const txtW = ctx.measureText(label).width;
+      const bW = txtW + 10;
+      const bH = 16;
+      const bX = x - bW / 2;
+      const bY = yCenter - bH / 2;
+      ctx.fillStyle = bg;
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') ctx.roundRect(bX, bY, bW, bH, 4);
+      else ctx.rect(bX, bY, bW, bH);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = fg;
+      ctx.fillText(label, x, yCenter);
+    };
+
+    ctx.font = 'bold 9px JetBrains Mono, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const showTextBadges = this.barSpacing >= 5;
+
+    for (let i = visRange.start; i <= visRange.end; i++) {
+      const x = this.barIndexToX(i);
+      if (apex.buySignals[i]) {
+        const yLow = this.priceToY(candles[i].low, priceRange, areaH);
+        ctx.fillStyle = '#10b981';
+        ctx.beginPath();
+        ctx.moveTo(x, yLow + 5);
+        ctx.lineTo(x - 4, yLow + 12);
+        ctx.lineTo(x + 4, yLow + 12);
+        ctx.closePath();
+        ctx.fill();
+        if (showTextBadges) {
+          drawBadge(x, Math.min(areaH - 12, yLow + 24), '▲ BUY', '#064e3b', '#10b981', '#34d399');
+        }
+      } else if (apex.sellSignals[i]) {
+        const yHigh = this.priceToY(candles[i].high, priceRange, areaH);
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.moveTo(x, yHigh - 5);
+        ctx.lineTo(x - 4, yHigh - 12);
+        ctx.lineTo(x + 4, yHigh - 12);
+        ctx.closePath();
+        ctx.fill();
+        if (showTextBadges) {
+          drawBadge(x, Math.max(12, yHigh - 24), '▼ SHORT', '#450a0a', '#ef4444', '#fca5a5');
+        }
+      } else if (apex.closeSignals[i]) {
+        const yAnchor = apex.position[i] === -1
+          ? this.priceToY(candles[i].low, priceRange, areaH)
+          : this.priceToY(candles[i].high, priceRange, areaH);
+        const isBelow = apex.position[i] === -1;
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath();
+        ctx.arc(x, isBelow ? yAnchor + 8 : yAnchor - 8, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        if (showTextBadges) {
+          const yBadge = isBelow ? Math.min(areaH - 12, yAnchor + 22) : Math.max(12, yAnchor - 22);
+          drawBadge(x, yBadge, '✕ EXIT', '#451a03', '#f59e0b', '#fcd34d');
+        }
+      }
+    }
+
     ctx.restore();
   }
 
@@ -4774,6 +4912,11 @@ class ChartPane {
           label = `MTF EMA(${period}, ${higherTF})${isLdg ? ' (loading…)' : ''}`;
         } else if (ind.type === 'HALVING_PROFIT') {
           label = 'Bitcoin Halving Profit Cycle';
+        } else if (ind.type === 'APEX_CYCLE') {
+          const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}`;
+          const apexSeries = cache.overlays.get(indKey);
+          const modeTag = apexSeries?.mode ? ` (${apexSeries.mode})` : '';
+          label = `Apex Cycle${modeTag}`;
         } else if (ind.type === 'EMA_CROSS') {
           const f = params.fast || 21;
           const s = params.slow || 55;
@@ -4798,8 +4941,19 @@ class ChartPane {
             series = { fast, slow };
             cache.overlays.set(indKey, series);
           }
+          if (!series && ind.type === 'APEX_CYCLE') {
+            series = IndicatorsEngine.calculateApexCycle(candles, params);
+            cache.overlays.set(indKey, series);
+          }
           let v = null;
-          if (Array.isArray(series)) {
+          if (ind.type === 'APEX_CYCLE' && series && series.success) {
+            const pos = series.position ? series.position[hoverIdx] : 0;
+            const tr = series.trailStop ? series.trailStop[hoverIdx] : null;
+            const euph = series.euphoriaActive && series.euphoriaActive[hoverIdx] ? ' 🔥' : '';
+            if (pos === 1 && tr !== null) valText = `: LONG${euph} • Trail ${this.formatPrice(tr)}`;
+            else if (pos === -1 && tr !== null) valText = `: SHORT${euph} • Trail ${this.formatPrice(tr)}`;
+            else valText = ': FLAT';
+          } else if (Array.isArray(series)) {
             v = series[hoverIdx];
           } else if (series && typeof series === 'object') {
             if (Array.isArray(series.supertrend)) v = series.supertrend[hoverIdx];
@@ -4813,7 +4967,7 @@ class ChartPane {
               }
             }
           }
-          if (v !== null && v !== undefined && !isNaN(v)) {
+          if (!valText && v !== null && v !== undefined && !isNaN(v)) {
             valText = `: ${this.formatPrice(v)}`;
           }
         }

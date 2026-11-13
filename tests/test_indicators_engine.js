@@ -640,6 +640,40 @@ console.log('Testing OmniChart Indicators Engine...');
   const apexOpt = IndicatorsEngine.optimizeStrategy(apexCode, dailyCycle, { fastLen: [14, 16], longTrail: [4.0, 4.5] }, { initialCapital: 10000 });
   assert(apexOpt.success && apexOpt.totalRuns === 4 && apexOpt.best, 'BTC Apex Cycle Adaptive optimizer sweep must succeed');
   console.log(`✔ BTC Apex Cycle Adaptive tests passed (Daily Net=$${apexDailyBt.netProfit}, trades=${apexDailyBt.totalTrades}, 4H success=true)`);
+
+  // 7) Built-in APEX_CYCLE Indicator Engine (calculateApexCycle)
+  const apexIndDaily = IndicatorsEngine.calculateApexCycle(dailyCycle);
+  assert.strictEqual(apexIndDaily.success, true, 'calculateApexCycle must succeed on daily candles');
+  assert.strictEqual(apexIndDaily.mode, '1D+', 'Daily candles must trigger 1D+ mode');
+  assert.strictEqual(apexIndDaily.isDailyOrHigher, true, 'isDailyOrHigher must be true for 86400s bars');
+  assert(Array.isArray(apexIndDaily.fastEma) && apexIndDaily.fastEma.some(v => v !== null), 'Daily mode must compute fastEma');
+  assert(Array.isArray(apexIndDaily.slowEma) && apexIndDaily.slowEma.some(v => v !== null), 'Daily mode must compute slowEma');
+  assert(apexIndDaily.buySignals.some(Boolean), 'Daily cycle must emit BUY signal');
+  assert(apexIndDaily.trailStop.some(v => v !== null), 'Daily cycle must emit non-null trailStop while in position');
+  for (let i = 0; i < dailyCycle.length; i++) {
+    if (apexIndDaily.position[i] !== 0) {
+      assert(typeof apexIndDaily.trailStop[i] === 'number' && !isNaN(apexIndDaily.trailStop[i]), `Active position at bar ${i} must have numeric trailStop`);
+    } else {
+      assert.strictEqual(apexIndDaily.trailStop[i], null, `Flat bar ${i} must have null trailStop`);
+    }
+  }
+
+  const apexInd4h = IndicatorsEngine.calculateApexCycle(swing4h, { allowShort: false, hmaLen: 21 });
+  assert.strictEqual(apexInd4h.success, true, 'calculateApexCycle must succeed on 4H candles');
+  assert.strictEqual(apexInd4h.mode, '4H', '14400s bars must trigger 4H mode');
+  assert.strictEqual(apexInd4h.isDailyOrHigher, false, '4H mode must have isDailyOrHigher=false');
+  assert.strictEqual(apexInd4h.fastEma, null, 'Intraday/4H mode uses HMA instead of fastEma');
+  assert(Array.isArray(apexInd4h.hmaLine) && apexInd4h.hmaLine.some(v => v !== null), '4H mode must compute hmaLine');
+  assert(!apexInd4h.sellSignals.some(Boolean), 'allowShort=false must suppress SHORT signals');
+
+  // Test millisecond timestamps on 1H intraday
+  const intraday1hMs = swing4h.map((c, idx) => ({ ...c, time: 1700000000000 + idx * 3600000 }));
+  const apexInd1h = IndicatorsEngine.calculateApexCycle(intraday1hMs);
+  assert.strictEqual(apexInd1h.mode, 'INTRADAY', 'Millisecond 1H timestamps must be normalized and trigger INTRADAY mode');
+
+  const apexTooShort = IndicatorsEngine.calculateApexCycle(dailyCycle.slice(0, 3));
+  assert.strictEqual(apexTooShort.success, false, 'Short candle array must gracefully return success=false');
+  console.log('✔ APEX_CYCLE built-in indicator engine tests passed');
 }
 
 console.log('\nAll Indicator, Math, Security & 10 Custom Indicators test suites passed successfully! 🎉');

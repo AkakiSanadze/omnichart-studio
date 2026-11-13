@@ -916,7 +916,7 @@ def main():
     p_c_style.add_argument("style_type", choices=["candles", "heikin", "renko", "linebreak", "line", "area"], help="Style")
 
     p_c_ind = sub_chart.add_parser("indicator", help="Toggle technical indicator on active pane")
-    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, MACD, SUPERTREND, SENTIMENT_EXTREME, BB, GAUSSIAN)")
+    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, MACD, SUPERTREND, APEX_CYCLE, SENTIMENT_EXTREME, BB, GAUSSIAN)")
     p_c_ind.add_argument("--on", action="store_true", default=True, help="Turn on")
     p_c_ind.add_argument("--off", action="store_true", help="Turn off")
     p_c_ind.add_argument("--pane", type=int, default=0, help="Pane slot index")

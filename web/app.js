@@ -5588,6 +5588,7 @@
       { id: 'ind-gaussian', type: 'GAUSSIAN', overlay: true, params: { period: 144, poles: 4, mult: 1.414 } },
       { id: 'ind-vwap', type: 'VWAP', overlay: true, params: { color: '#00e5ff', width: 1.8 } },
       { id: 'ind-supertrend', type: 'SUPERTREND', overlay: true, params: { atrPeriod: 10, factor: 3.0 } },
+      { id: 'ind-apex-cycle', type: 'APEX_CYCLE', overlay: true, params: { fastLen: 16, slowLen: 50, longTrail: 4.5, euphoriaTrail: 5.5, euphoriaRsi: 75, shortTrail: 2.8, hmaLen: 34, showEmas: true } },
       { id: 'ind-sar', type: 'SAR', overlay: true, params: { step: 0.02, maxStep: 0.2 } },
       { id: 'ind-ichimoku', type: 'ICHIMOKU', overlay: true, params: { conversionPeriods: 9, basePeriods: 26, spanPeriods: 52, displacement: 26 } },
       { id: 'ind-pivots', type: 'PIVOTS', overlay: true, params: { leftBars: 8, rightBars: 8 } },
@@ -5979,6 +5980,13 @@
               res.plots.forEach(pl => {
                 indColumns.push({ label: `Sentiment Extreme ${pl.name || 'Index'}`, values: pl.series });
               });
+            }
+          } else if (type === 'APEX_CYCLE') {
+            const res = IndicatorsEngine.calculateApexCycle(candles, params);
+            if (res && res.success) {
+              indColumns.push({ label: 'Apex Cycle Trail Stop', values: res.trailStop });
+              indColumns.push({ label: 'Apex Cycle Position', values: res.position });
+              indColumns.push({ label: 'Apex Cycle Macro EMA', values: res.macroEma });
             }
           } else {
             const indName = String(ind.name || ind.title || ind.type || 'Indicator');
@@ -7118,6 +7126,49 @@
           <input type="number" id="ind-set-st-factor" class="form-input" step="0.1" min="0.1" max="20" value="${p.factor || p.mult || 3.0}">
         </div>
       `;
+    } else if (type === 'APEX_CYCLE') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Fast EMA Period (1D+)</label>
+          <input type="number" id="ind-set-apex-fast" class="form-input" min="2" max="100" value="${p.fastLen || 16}">
+        </div>
+        <div class="field">
+          <label>Slow EMA Period (1D+)</label>
+          <input type="number" id="ind-set-apex-slow" class="form-input" min="5" max="200" value="${p.slowLen || 50}">
+        </div>
+        <div class="field">
+          <label>Macro EMA Period (Auto if empty)</label>
+          <input type="number" id="ind-set-apex-macro" class="form-input" min="10" max="500" placeholder="Auto (120/200/100)" value="${p.macroLen || ''}">
+        </div>
+        <div class="field">
+          <label>Long ATR Trail Multiplier</label>
+          <input type="number" id="ind-set-apex-ltrail" class="form-input" step="0.1" min="0.5" max="15" value="${p.longTrail !== undefined ? p.longTrail : 4.5}">
+        </div>
+        <div class="field">
+          <label>Euphoria ATR Trail Multiplier</label>
+          <input type="number" id="ind-set-apex-etrail" class="form-input" step="0.1" min="0.5" max="15" value="${p.euphoriaTrail !== undefined ? p.euphoriaTrail : 5.5}">
+        </div>
+        <div class="field">
+          <label>Euphoria RSI Threshold</label>
+          <input type="number" id="ind-set-apex-ersi" class="form-input" min="50" max="95" value="${p.euphoriaRsi !== undefined ? p.euphoriaRsi : 75}">
+        </div>
+        <div class="field">
+          <label>Short ATR Trail Multiplier</label>
+          <input type="number" id="ind-set-apex-strail" class="form-input" step="0.1" min="0.5" max="15" value="${p.shortTrail !== undefined ? p.shortTrail : 2.8}">
+        </div>
+        <div class="field">
+          <label>HMA Period (Intraday / 4H)</label>
+          <input type="number" id="ind-set-apex-hma" class="form-input" min="5" max="200" value="${p.hmaLen || 34}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-apex-showemas" ${p.showEmas !== false ? 'checked' : ''}>
+          <label for="ind-set-apex-showemas" style="margin:0;cursor:pointer;">Show EMA / HMA Trend Lines</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-apex-short" ${p.allowShort !== false ? 'checked' : ''}>
+          <label for="ind-set-apex-short" style="margin:0;cursor:pointer;">Allow Short Signals (1D / 4H)</label>
+        </div>
+      `;
     } else if (type === 'ICHIMOKU') {
       fieldsHtml += `
         <div class="field">
@@ -7389,6 +7440,32 @@
         const fac = parseFloat(dialog.querySelector('#ind-set-st-factor')?.value);
         if (!isNaN(per)) { p.atrPeriod = per; p.period = per; }
         if (!isNaN(fac)) { p.factor = fac; p.mult = fac; }
+      } else if (type === 'APEX_CYCLE') {
+        const fast = parseInt(dialog.querySelector('#ind-set-apex-fast')?.value);
+        const slow = parseInt(dialog.querySelector('#ind-set-apex-slow')?.value);
+        const macroRaw = dialog.querySelector('#ind-set-apex-macro')?.value?.trim();
+        const lTrail = parseFloat(dialog.querySelector('#ind-set-apex-ltrail')?.value);
+        const eTrail = parseFloat(dialog.querySelector('#ind-set-apex-etrail')?.value);
+        const eRsi = parseInt(dialog.querySelector('#ind-set-apex-ersi')?.value);
+        const sTrail = parseFloat(dialog.querySelector('#ind-set-apex-strail')?.value);
+        const hmaL = parseInt(dialog.querySelector('#ind-set-apex-hma')?.value);
+        const showEmas = dialog.querySelector('#ind-set-apex-showemas')?.checked;
+        const allowShort = dialog.querySelector('#ind-set-apex-short')?.checked;
+        if (!isNaN(fast)) p.fastLen = fast;
+        if (!isNaN(slow)) p.slowLen = slow;
+        if (macroRaw) {
+          const macro = parseInt(macroRaw);
+          if (!isNaN(macro)) p.macroLen = macro;
+        } else {
+          delete p.macroLen;
+        }
+        if (!isNaN(lTrail)) p.longTrail = lTrail;
+        if (!isNaN(eTrail)) p.euphoriaTrail = eTrail;
+        if (!isNaN(eRsi)) p.euphoriaRsi = eRsi;
+        if (!isNaN(sTrail)) p.shortTrail = sTrail;
+        if (!isNaN(hmaL)) p.hmaLen = hmaL;
+        if (showEmas !== undefined) p.showEmas = showEmas;
+        if (allowShort !== undefined) p.allowShort = allowShort;
       } else if (type === 'ICHIMOKU') {
         const c = parseInt(dialog.querySelector('#ind-set-ichi-conv')?.value);
         const b = parseInt(dialog.querySelector('#ind-set-ichi-base')?.value);
