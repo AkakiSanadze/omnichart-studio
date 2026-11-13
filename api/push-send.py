@@ -5,9 +5,24 @@ Validates GitHub PAT auth and dispatches web push messages to target subscriptio
 
 import json
 import os
+import ssl
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler
+
+_CACHED_SSL_CTX = None
+
+
+def _get_ssl_context():
+    global _CACHED_SSL_CTX
+    if _CACHED_SSL_CTX is not None:
+        return _CACHED_SSL_CTX
+    try:
+        import certifi
+        _CACHED_SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        _CACHED_SSL_CTX = ssl.create_default_context()
+    return _CACHED_SSL_CTX
 
 try:
     import pywebpush
@@ -27,7 +42,7 @@ def _validate_github_token(token: str) -> bool:
     }
     gh_req = urllib.request.Request("https://api.github.com/user", headers=gh_headers, method="GET")
     try:
-        with urllib.request.urlopen(gh_req, timeout=15) as gh_resp:
+        with urllib.request.urlopen(gh_req, timeout=15, context=_get_ssl_context()) as gh_resp:
             return gh_resp.status == 200
     except Exception:
         return False

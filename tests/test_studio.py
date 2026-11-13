@@ -15,7 +15,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from backend.database import (
-    init_db, get_workspaces, save_workspace,
+    init_db, get_db_connection, get_workspaces, save_workspace,
     get_drawings, save_drawing, delete_drawing,
     get_custom_scripts, save_custom_script,
     get_paper_trades, open_paper_trade, update_paper_trade_levels, close_paper_trade,
@@ -57,6 +57,34 @@ class TestOmniChartStudio(unittest.TestCase):
         updated_list = get_workspaces(self.tmp_db)
         self.assertEqual(updated_list[0]["name"], "Triple Screen Scalper")
         self.assertTrue(updated_list[0]["isActive"])
+
+    def test_watchlist_versioned_seed_and_deletion_persistence(self):
+        conn = get_db_connection(self.tmp_db)
+        try:
+            ver_row = conn.execute("SELECT value FROM app_meta WHERE key = 'watchlist_seed_version'").fetchone()
+            self.assertIsNotNone(ver_row)
+            self.assertEqual(ver_row[0], "2")
+        finally:
+            conn.close()
+
+        # Initial watchlist should contain default items like VVVUSDT and ATOMUSDT
+        syms_before = [item["symbol"] for item in get_watchlist(self.tmp_db)]
+        self.assertIn("VVVUSDT", syms_before)
+        self.assertIn("ATOMUSDT", syms_before)
+
+        # Remove default symbols
+        self.assertTrue(remove_watchlist_symbol("VVVUSDT", db_path=self.tmp_db))
+        self.assertTrue(remove_watchlist_symbol("ATOMUSDT", db_path=self.tmp_db))
+
+        syms_deleted = [item["symbol"] for item in get_watchlist(self.tmp_db)]
+        self.assertNotIn("VVVUSDT", syms_deleted)
+        self.assertNotIn("ATOMUSDT", syms_deleted)
+
+        # Re-running init_db must respect watchlist_seed_version and not re-inject deleted symbols
+        init_db(self.tmp_db)
+        syms_after_reinit = [item["symbol"] for item in get_watchlist(self.tmp_db)]
+        self.assertNotIn("VVVUSDT", syms_after_reinit)
+        self.assertNotIn("ATOMUSDT", syms_after_reinit)
 
     # 2. Vector Drawings CRUD
     def test_drawings_crud(self):

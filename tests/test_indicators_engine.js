@@ -509,6 +509,96 @@ console.log('Testing OmniChart Indicators Engine...');
   const seBtRes = IndicatorsEngine.runStrategyBacktest(seBtScript, crashCandles, { initialCapital: 10000 });
   assert(seBtRes.success, 'Bloodbath & Tattoo backtest must execute successfully');
   console.log(`✔ Strategy Tester with Bloodbath & Tattoo Sentiment: trades=${seBtRes.totalTrades}, finalEquity=$${seBtRes.finalEquity}`);
+
+  // Regression tests for Bucket A fixes
+  // 1) Flat volume/price MFI must return neutral 50 rather than 100
+  const flatCandles = Array.from({ length: 20 }, (_, i) => ({
+    time: 1700000000 + i * 3600, open: 100, high: 100, low: 100, close: 100, volume: 0
+  }));
+  const flatMfi = IndicatorsEngine.mfi(flatCandles, 14);
+  assert.strictEqual(flatMfi[19], 50, 'Flat-flow MFI must be neutral 50');
+
+  // 2) wma/stdev/highest/lowest invalid inputs must safely return empty/nulls instead of throwing
+  assert.deepStrictEqual(IndicatorsEngine.wma(null, 5), [], 'wma(null) must return empty array');
+  assert.deepStrictEqual(IndicatorsEngine.stdev([1, 2, 3], 0), [null, null, null], 'stdev with period<=0 must return nulls');
+  assert.deepStrictEqual(IndicatorsEngine.highest([1, 2, 3], -2), [null, null, null], 'highest with period<=0 must return nulls');
+  assert.deepStrictEqual(IndicatorsEngine.lowest([1, 2, 3], 0), [null, null, null], 'lowest with period<=0 must return nulls');
+
+  // 3) calculateBtcConfluencePi must respect explicit 0 thresholds
+  const piZeroRes = IndicatorsEngine.calculateBtcConfluencePi(dummyCandles, { obLevel: 0, osLevel: 0, useWeeklyData: false });
+  assert.strictEqual(piZeroRes.hlines[0].value, 0, 'calculateBtcConfluencePi must preserve explicit 0 obLevel');
+  assert.strictEqual(piZeroRes.hlines[2].value, 0, 'calculateBtcConfluencePi must preserve explicit 0 osLevel');
+
+  // 4) runStrategyBacktest shape precedence: explicit BUY/SELL text wins over location
+  const shapeScript = `
+    const cond = close.map((_, i) => i === 5 || i === 15);
+    plotShape(cond, { text: 'SELL NOW', location: 'belowbar' });
+  `;
+  const shapeTest = IndicatorsEngine.runStrategyBacktest(shapeScript, dummyCandles, { initialCapital: 10000 });
+  assert(shapeTest && shapeTest.success, 'Shape precedence backtest must succeed');
+  assert(shapeTest.trades.length > 0 && shapeTest.trades[0].side === 'SHORT', 'SELL text must open SHORT despite belowbar location');
+  console.log('✔ Bucket A IndicatorsEngine regression tests passed');
+
+  // Phase 3 Regression Tests: Parameter Aliases & Canonical Schemas
+  const p3Candles = dummyCandles.slice();
+  const ichiCanon = IndicatorsEngine.ichimoku(p3Candles, 9, 26, 52, 26);
+  assert(ichiCanon && ichiCanon.tenkan && ichiCanon.kijun, 'Ichimoku canonical computation must succeed');
+
+  const stochCanon = IndicatorsEngine.stochastic(p3Candles, 14, 3, 3);
+  assert(stochCanon && stochCanon.k && stochCanon.d, 'Stochastic canonical computation must succeed');
+
+  const kcCanon = IndicatorsEngine.keltnerChannels(p3Candles, 20, 1.5, 10);
+  assert(kcCanon && kcCanon.middle && kcCanon.upper && kcCanon.lower, 'Keltner canonical computation must succeed');
+
+  console.log('✔ Phase 3 Parameter Schema & Indicator tests passed');
+
+  // Phase 5 Regression Tests: Sandbox security, ADX Wilder, Gaussian period=1, ta.cci/ta.mfi single arg
+  // 1) Sandbox security: globalThis/localStorage/fetch are shadowed as undefined
+  global.localStorage = { getItem: () => 'leak_secret_token' };
+  global.fetch = () => 'leak_fetch';
+  const exploitScript = `
+    const isIsolated = (typeof localStorage === 'undefined' || localStorage === null) &&
+                       (typeof fetch === 'undefined' || fetch === null) &&
+                       (typeof window === 'undefined' || window === null);
+    plot(close.map(() => isIsolated ? 1 : 0), { name: 'Isolated' });
+  `;
+  const secRes = IndicatorsEngine.runCustomScript(exploitScript, dummyCandles);
+  assert(secRes.success, 'Sandbox script should run');
+  assert.strictEqual(secRes.plots[0].series[0], 1, 'Sandbox MUST shadow window/localStorage/fetch as undefined');
+  delete global.localStorage;
+  delete global.fetch;
+
+  // 2) ADX Wilder bounds and monotonicity
+  const adxRes = IndicatorsEngine.adx(dummyCandles, 14);
+  assert(Array.isArray(adxRes.adx), 'ADX must return adx array');
+  assert(adxRes.adx.some(v => v !== null && !isNaN(v)), 'ADX must have valid numbers');
+  assert(adxRes.adx.every(v => v === null || (v >= 0 && v <= 100)), 'ADX must be bounded in [0, 100]');
+
+  // 3) Gaussian Filter with period=1 must not crash or return constant NaN
+  const gfOne = IndicatorsEngine.gaussianFilter(dummyCandles.map(c => c.close), 1, 4);
+  assert.strictEqual(gfOne.length, dummyCandles.length, 'Gaussian filter length must match input');
+  assert(gfOne.some(v => v !== null && !isNaN(v)), 'Gaussian filter with period=1 must produce valid numbers');
+
+  // 4) Single-argument ta.cci and ta.mfi calls
+  const taSingleArgScript = `
+    const cciVal = ta.cci(14);
+    const mfiVal = ta.mfi(14);
+    plot(cciVal, { name: 'CCI' });
+    plot(mfiVal, { name: 'MFI' });
+  `;
+  const taRes = IndicatorsEngine.runCustomScript(taSingleArgScript, dummyCandles);
+  assert(taRes.success, 'ta.cci(14) and ta.mfi(14) single argument calls must succeed');
+  assert(taRes.plots[0].series.some(v => v !== null && !isNaN(v)), 'ta.cci(14) must output valid series');
+  assert(taRes.plots[1].series.some(v => v !== null && !isNaN(v)), 'ta.mfi(14) must output valid series');
+
+  // 5) Strategy optimizer returns truncated flag
+  const optGridTrunc = { p1: [1, 2, 3, 4, 5], p2: [1, 2, 3, 4, 5], p3: [1, 2, 3, 4] }; // 100 combinations > 64
+  const optResTrunc = IndicatorsEngine.optimizeStrategy("plot(close);", dummyCandles, optGridTrunc);
+  assert.strictEqual(optResTrunc.totalCombinations, 100, 'Total combinations must be 100');
+  assert.strictEqual(optResTrunc.truncated, true, 'Optimizer must report truncated: true when > 64');
+  assert.strictEqual(optResTrunc.totalRuns, 64, 'Total runs must be capped at 64');
+
+  console.log('✔ Phase 5 Sandbox security, ADX Wilder, Gaussian, ta.cci/mfi & Optimizer tests passed');
 }
 
 console.log('\nAll Indicator, Math, Security & 10 Custom Indicators test suites passed successfully! 🎉');

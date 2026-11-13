@@ -79,14 +79,16 @@ const IndicatorsEngine = (function () {
   }
 
   function wma(series, period) {
+    if (!series || !series.length) return [];
     const res = new Array(series.length).fill(null);
+    if (!period || period <= 0) return res;
     const denom = (period * (period + 1)) / 2;
     for (let i = period - 1; i < series.length; i++) {
       let num = 0;
       let valid = true;
       for (let j = 0; j < period; j++) {
         const v = series[i - (period - 1 - j)];
-        if (v === null || isNaN(v)) { valid = false; break; }
+        if (v === null || v === undefined || isNaN(v)) { valid = false; break; }
         num += v * (j + 1);
       }
       if (valid) res[i] = num / denom;
@@ -96,8 +98,10 @@ const IndicatorsEngine = (function () {
 
   // Standard Deviation
   function stdev(series, period) {
-    const ma = sma(series, period);
+    if (!series || !series.length) return [];
     const res = new Array(series.length).fill(null);
+    if (!period || period <= 0) return res;
+    const ma = sma(series, period);
     for (let i = period - 1; i < series.length; i++) {
       const avg = ma[i];
       if (avg === null) continue;
@@ -112,12 +116,14 @@ const IndicatorsEngine = (function () {
   }
 
   function highest(series, len) {
+    if (!series || !series.length) return [];
     const res = new Array(series.length).fill(null);
+    if (!len || len <= 0) return res;
     for (let i = len - 1; i < series.length; i++) {
       let maxVal = -Infinity;
       for (let j = 0; j < len; j++) {
         const v = series[i - j];
-        if (v !== null && !isNaN(v) && v > maxVal) maxVal = v;
+        if (v !== null && v !== undefined && !isNaN(v) && v > maxVal) maxVal = v;
       }
       res[i] = maxVal === -Infinity ? null : maxVal;
     }
@@ -125,12 +131,14 @@ const IndicatorsEngine = (function () {
   }
 
   function lowest(series, len) {
+    if (!series || !series.length) return [];
     const res = new Array(series.length).fill(null);
+    if (!len || len <= 0) return res;
     for (let i = len - 1; i < series.length; i++) {
       let minVal = Infinity;
       for (let j = 0; j < len; j++) {
         const v = series[i - j];
-        if (v !== null && !isNaN(v) && v < minVal) minVal = v;
+        if (v !== null && v !== undefined && !isNaN(v) && v < minVal) minVal = v;
       }
       res[i] = minVal === Infinity ? null : minVal;
     }
@@ -935,8 +943,8 @@ const IndicatorsEngine = (function () {
       stochastic: (candlesSrc, len, k, d) => stochastic(candlesSrc && candlesSrc.length && candlesSrc[0].high ? candlesSrc : candles, len || 14, k || 3, d || 3),
       stochrsi: (s, rsiLen, stochLen, k, d) => stochRsi(s, rsiLen, stochLen, k, d),
       stochRsi: (s, rsiLen, stochLen, k, d) => stochRsi(s, rsiLen, stochLen, k, d),
-      cci: (src, len) => cci(Array.isArray(src) && src.length && src[0].high ? src : candles, len),
-      mfi: (src, len) => mfi(candles, len),
+      cci: (src, len) => cci(Array.isArray(src) && src.length && src[0].high ? src : candles, typeof src === 'number' ? src : len),
+      mfi: (src, len) => mfi(Array.isArray(src) && src.length && src[0].high ? src : candles, typeof src === 'number' ? src : len),
       change: (s, len) => change(s, len),
       crossover: (s1, s2) => crossover(s1, s2),
       crossunder: (s1, s2) => crossunder(s1, s2),
@@ -1216,8 +1224,18 @@ const IndicatorsEngine = (function () {
       // As parameters, any script declaring `const buy` / `const sell` collided
       // with the sandbox's own buy()/sell() helpers: "Identifier 'buy' has
       // already been declared" killed the whole Strategy Tester.
-      const scriptFn = new Function('__sandbox', 'with (__sandbox) {\n' + safeCode + '\n}');
-      scriptFn(sandboxEnv);
+      const BLOCKED_GLOBALS = [
+        'window', 'globalThis', 'self', 'top', 'parent', 'frames',
+        'document', 'localStorage', 'sessionStorage', 'indexedDB',
+        'caches', 'fetch', 'XMLHttpRequest', 'WebSocket', 'navigator',
+        'cookieStore', 'eval'
+      ];
+      const scriptFn = new Function(
+        '__sandbox',
+        ...BLOCKED_GLOBALS,
+        'with (__sandbox) {\n' + safeCode + '\n}'
+      );
+      scriptFn.call(Object.create(null), sandboxEnv);
       const isOverlay = params.overlay !== undefined
         ? !!params.overlay
         : (code.includes('overlay: true') || code.includes('overlay=true') || code.includes('overlay = true'));
@@ -1415,7 +1433,7 @@ const IndicatorsEngine = (function () {
   function gaussianFilter(series, period = 144, poles = 4, fastResponse = false) {
     const len = series.length;
     if (len === 0) return [];
-    const effPeriod = fastResponse ? Math.max(1, period / 2) : Math.max(1, period);
+    const effPeriod = fastResponse ? Math.max(2, period / 2) : Math.max(2, period);
     const safePoles = Math.max(1, Math.min(9, Math.round(poles)));
     const beta = (1 - Math.cos((2 * Math.PI) / effPeriod)) / (Math.pow(1.41421356, 2.0 / safePoles) - 1);
     const alpha = -beta + Math.sqrt(beta * beta + 2 * beta);
@@ -1520,7 +1538,42 @@ const IndicatorsEngine = (function () {
     return { k, d };
   }
 
-  // ADX / DMI (Average Directional Index)
+  // Internal Wilder RMA (Running Moving Average)
+  function rma(series, period) {
+    const n = series.length;
+    const res = new Array(n).fill(null);
+    if (!series || n < period || period <= 0) return res;
+
+    let count = 0;
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+      const v = series[i];
+      if (v !== null && !isNaN(v)) {
+        sum += v;
+        count++;
+        if (count === period) {
+          let prev = sum / period;
+          res[i] = prev;
+          for (let j = i + 1; j < n; j++) {
+            const val = series[j];
+            if (val !== null && !isNaN(val)) {
+              prev = (prev * (period - 1) + val) / period;
+              res[j] = prev;
+            } else {
+              res[j] = null;
+            }
+          }
+          break;
+        }
+      } else {
+        count = 0;
+        sum = 0;
+      }
+    }
+    return res;
+  }
+
+  // ADX / DMI (Average Directional Index - Wilder's RMA)
   function adx(candles, period = 14) {
     const n = candles.length;
     const plusDI = new Array(n).fill(null);
@@ -1543,26 +1596,35 @@ const IndicatorsEngine = (function () {
       tr[i] = Math.max(h_l, h_pc, l_pc);
     }
 
-    const trSmooth = ema(tr, period);
-    const plusDMSmooth = ema(plusDM, period);
-    const minusDMSmooth = ema(minusDM, period);
+    const trSmooth = rma(tr.slice(1), period);
+    const plusDMSmooth = rma(plusDM.slice(1), period);
+    const minusDMSmooth = rma(minusDM.slice(1), period);
 
     const dx = new Array(n).fill(null);
-    for (let i = period; i < n; i++) {
-      const trVal = trSmooth[i];
-      if (trVal > 0) {
-        const pDI = (plusDMSmooth[i] / trVal) * 100;
-        const mDI = (minusDMSmooth[i] / trVal) * 100;
+    for (let i = 1; i < n; i++) {
+      const sIdx = i - 1;
+      const trVal = trSmooth[sIdx];
+      if (trVal !== null && trVal > 0) {
+        const pDI = (plusDMSmooth[sIdx] / trVal) * 100;
+        const mDI = (minusDMSmooth[sIdx] / trVal) * 100;
         plusDI[i] = pDI;
         minusDI[i] = mDI;
         const sum = pDI + mDI;
         dx[i] = sum === 0 ? 0 : (Math.abs(pDI - mDI) / sum) * 100;
       }
     }
-    const adxCalc = ema(dx, period);
-    for (let i = 0; i < n; i++) {
-      adxVals[i] = adxCalc[i];
+
+    const validDxIdx = dx.findIndex(v => v !== null && !isNaN(v));
+    if (validDxIdx !== -1 && n - validDxIdx >= period) {
+      const dxSlice = dx.slice(validDxIdx);
+      const adxSmooth = rma(dxSlice, period);
+      for (let j = 0; j < adxSmooth.length; j++) {
+        if (adxSmooth[j] !== null) {
+          adxVals[validDxIdx + j] = adxSmooth[j];
+        }
+      }
     }
+
     return { plusDI, minusDI, adx: adxVals };
   }
 
@@ -1619,7 +1681,7 @@ const IndicatorsEngine = (function () {
         else if (curTP < prevTP) negFlow += rawMF;
       }
       if (negFlow === 0) {
-        res[i] = 100;
+        res[i] = posFlow === 0 ? 50 : 100;
       } else {
         const mr = posFlow / negFlow;
         res[i] = 100 - (100 / (1 + mr));
@@ -2210,8 +2272,8 @@ const IndicatorsEngine = (function () {
       }
     }
 
-    const obLevel = params.obLevel || 80;
-    const osLevel = params.osLevel || 20;
+    const obLevel = params.obLevel !== undefined ? params.obLevel : 80;
+    const osLevel = params.osLevel !== undefined ? params.osLevel : 20;
     const crossOverOS = crossover(combined, osLevel);
     const crossUnderOB = crossunder(combined, obLevel);
     const longSignals = new Array(n).fill(false);
@@ -3033,9 +3095,20 @@ const IndicatorsEngine = (function () {
 
     if (!hasDirectSignals && Array.isArray(scriptResult.shapes)) {
       for (const shp of scriptResult.shapes) {
-        const isBuy = shp.location === 'belowbar' || (shp.text && shp.text.toUpperCase().includes('BUY'));
-        const isSell = shp.location === 'abovebar' || (shp.text && shp.text.toUpperCase().includes('SELL'));
-        if (Array.isArray(shp.conditions)) {
+        const txt = shp.text ? shp.text.toUpperCase() : '';
+        const hasBuyText = txt.includes('BUY') || txt.includes('LONG');
+        const hasSellText = txt.includes('SELL') || txt.includes('SHORT');
+        let isBuy = false;
+        let isSell = false;
+        if (hasBuyText && !hasSellText) {
+          isBuy = true;
+        } else if (hasSellText && !hasBuyText) {
+          isSell = true;
+        } else if (!hasBuyText && !hasSellText) {
+          isBuy = shp.location === 'belowbar';
+          isSell = !isBuy && shp.location === 'abovebar';
+        }
+        if ((isBuy || isSell) && Array.isArray(shp.conditions)) {
           for (let i = 0; i < candles.length; i++) {
             if (shp.conditions[i]) {
               if (isBuy) buySignals[i] = true;
@@ -3298,6 +3371,8 @@ const IndicatorsEngine = (function () {
     return {
       success: true,
       totalRuns: results.length,
+      totalCombinations: combinations.length,
+      truncated: combinations.length > 64,
       best: results[0] || null,
       results
     };

@@ -516,7 +516,8 @@
       // Drawings on Chart
       const drawings = (activePane.drawings || []).map(d => {
         const pts = (d.points || []).map(p => `$${p.price?.toFixed(2)}`).join(' -> ');
-        return `[${d.type.toUpperCase()}] ${d.label || ''} ${pts}`;
+        const drwType = String(d.type || d.toolType || 'DRAWING').toUpperCase();
+        return `[${drwType}] ${d.label || ''} ${pts}`;
       });
 
       // Recent 10 Candles

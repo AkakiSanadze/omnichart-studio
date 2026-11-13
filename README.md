@@ -34,7 +34,7 @@
   - **Timeframe Sync**: ტაიმფრეიმის სინქრონული გადართვა.
 
 ### 2. Canvas ჩარტ-ძრავა (High-Performance Engine)
-- **სანთლის რეჟიმები**: Candlesticks, Hollow Candles, Heikin-Ashi, Line, Area.
+- **სანთლის რეჟიმები**: Candlesticks, Hollow Candles, Heikin-Ashi, Renko, Three-Line Break, Line, Area.
 - **VPVR (Volume Profile Visible Range)**: ხილული სანთლების მოცულობის პროფილი პირდაპირ ჩარტის მარჯვენა მხარეს, Point of Control (POC) ხაზით და Value Area-თი.
 - **Orderbook Liquidity Walls**: რეალური დროის მსხვილი Bid (მწვანე) და Ask (წითელი) კედლების ვიზუალური ზოლები ფასის დონეებზე.
 - **დინამიკური მასშტაბირება**:
@@ -158,6 +158,10 @@ Tradingview Copy/
 ├── omnichart             # 🤖 CLI ხელსაწყო (ავტონომიური აგენტებისთვის & ტერმინალისთვის)
 ├── api/
 │   ├── calendar.py       # Vercel Serverless ეკონომიკური კალენდარი (ForexFactory / stdlib)
+│   ├── push-send.py      # Vercel Web Push შეტყობინებების გაგზავნა (Python stdlib)
+│   ├── push-vapid.py     # Vercel Web Push VAPID გასაღების ენდპოინტი
+│   ├── status.py         # Vercel ჯანმრთელობისა და გარემოს სტატუსის შემოწმება
+│   ├── sync.py           # Vercel Cloud Sync ენდპოინტი
 │   └── yahoo.py          # Vercel Serverless პროქსი აქციებისა და ფორექსისთვის (Python stdlib)
 ├── backend/
 │   ├── cli.py            # CLI Runner & ავტონომიური აგენტის ბრძანებების ხიდი

@@ -155,16 +155,24 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return {}
         return json.loads(raw)
 
+    def guess_type(self, path):
+        p = urlparse(self.path).path if hasattr(self, "path") else str(path)
+        if p == "/sw.js" or p.endswith("/sw.js"):
+            return "application/javascript; charset=utf-8"
+        if p == "/manifest.json" or p.endswith("/manifest.json"):
+            return "application/manifest+json; charset=utf-8"
+        ctype = super().guess_type(path)
+        if ctype == "application/javascript" or str(path).endswith(".js"):
+            return "application/javascript; charset=utf-8"
+        return ctype
+
     def end_headers(self):
-        # Set proper PWA MIME types and Service Worker scope header
+        # Set Service Worker scope and no-cache headers cleanly without duplicating Content-Type
         if hasattr(self, "path"):
             p = urlparse(self.path).path
             if p == "/sw.js" or p.endswith("/sw.js"):
                 self.send_header("Service-Worker-Allowed", "/")
                 self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-                self.send_header("Content-Type", "application/javascript; charset=utf-8")
-            elif p == "/manifest.json" or p.endswith("/manifest.json"):
-                self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
         super().end_headers()
 
     def do_OPTIONS(self):
@@ -193,7 +201,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         try:
             # API Routes
             if path == "/api/status":
-                return self._send_json({"status": "running", "name": "OmniChart Studio", "port": PORT})
+                srv_port = getattr(getattr(self, "server", None), "server_port", PORT)
+                return self._send_json({"status": "running", "name": "OmniChart Studio", "port": srv_port})
 
             elif path == "/api/klines":
                 symbol = qs.get("symbol", ["BTCUSDT"])[0].upper().strip()

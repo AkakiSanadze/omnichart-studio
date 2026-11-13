@@ -385,11 +385,6 @@ body.dark-terminal {
   background: transparent !important;
 }
 
-.btn-symbol {
-  flex-shrink: 0 !important;
-  z-index: 2;
-  white-space: nowrap;
-}
 
 .toolbar-divider {
   width: 1px;
@@ -482,6 +477,9 @@ body.dark-terminal {
 }
 
 .btn-symbol {
+  flex-shrink: 0 !important;
+  z-index: 2;
+  white-space: nowrap;
   background: rgba(247, 147, 26, 0.1);
   border-color: rgba(247, 147, 26, 0.3);
   color: var(--color-btc);
@@ -549,10 +547,11 @@ body.dark-terminal {
 .sync-group {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: 8px;
   font-size: 0.72rem;
   color: var(--text-muted);
   font-weight: 500;
+  transition: opacity 0.2s ease;
 }
 
 .sync-check {
@@ -1145,12 +1144,6 @@ body.dark-terminal {
 .btn-scale-toggle:hover {
   background: var(--bg-card-hover);
   color: var(--color-accent);
-  border-color: var(--color-accent);
-}
-
-.btn-scale-toggle.active {
-  background: var(--color-accent);
-  color: #fff;
   border-color: var(--color-accent);
 }
 
@@ -1783,12 +1776,6 @@ body.dark-terminal {
   font-size: 0.75rem;
 }
 
-.ob-row {
-  display: flex;
-  justify-content: space-between;
-  padding: 2px 0.75rem;
-  position: relative;
-}
 
 .ob-depth-bar {
   position: absolute;
@@ -3533,9 +3520,6 @@ html, body {
   overscroll-behavior-y: none;
   -webkit-overflow-scrolling: touch;
 }
-.chart-canvas {
-  touch-action: none;
-}
 
 /* ==========================================================================
    Sessions / Workspaces Dropdown
@@ -3654,12 +3638,6 @@ html, body {
 /* ==========================================================================
    Sync Controls & Disabled 1x1 State
    ========================================================================== */
-.sync-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  transition: opacity 0.2s ease;
-}
 
 .sync-group-label {
   font-size: 0.72rem;

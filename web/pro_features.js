@@ -366,7 +366,7 @@
             <tr style="cursor: pointer; border-bottom: 1px solid rgba(255,255,255,0.04);" data-sym="${esc(d.symbol)}">
               <td style="font-weight: 700; color: #f8fafc;">${esc(d.symbol)}</td>
               <td style="font-family: monospace;">$${d.price >= 1 ? d.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : d.price.toFixed(4)}</td>
-              <td style="color: ${chgColor}; font-weight: 600;">${chgSign}${d.chg24h.toFixed(2)}%</td>
+              <td style="color: ${chgColor}; font-weight: 600;" title="Bar change (${tfSelect ? tfSelect.value : '1D'}): ${d.barChg >= 0 ? '+' : ''}${d.barChg.toFixed(2)}%${d.chgIsApprox ? ' (Approx 24h)' : ''}">${chgSign}${d.chg24h.toFixed(2)}%</td>
               <td style="color: ${rsiBadgeColor}; font-weight: 600;">${d.rsi !== null ? d.rsi.toFixed(1) : '--'}</td>
               <td>${isEmaBull ? '<span style="color: #10b981;">▲ Bull</span>' : '<span style="color: #ef4444;">▼ Bear</span>'}</td>
               <td>${isMacdBull ? '<span style="color: #10b981;">▲ Bull</span>' : '<span style="color: #ef4444;">▼ Bear</span>'}</td>
@@ -426,6 +426,19 @@
         statusText.textContent = `Scanning ${symbols.length} symbols on ${tf}...`;
         tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">Scanning ${symbols.length} market assets...</td></tr>`;
 
+        const tickerMap = new Map();
+        try {
+          const tResp = await this.app.apiFetch('/api/tickers');
+          if (tResp.ok) {
+            const tList = await tResp.json();
+            if (Array.isArray(tList)) {
+              tList.forEach(t => {
+                if (t && t.symbol) tickerMap.set(t.symbol.toUpperCase(), t);
+              });
+            }
+          }
+        } catch (_) {}
+
         const scanned = [];
         const processSymbol = async (sym) => {
           try {
@@ -438,7 +451,42 @@
             const n = candles.length;
             const curClose = candles[n - 1].close;
             const prevClose = candles[Math.max(0, n - 2)].close;
-            const chg24h = prevClose > 0 ? ((curClose - prevClose) / prevClose) * 100 : 0;
+            const barChg = prevClose > 0 ? ((curClose - prevClose) / prevClose) * 100 : 0;
+
+            let chg24h = null;
+            let chgIsApprox = false;
+
+            const tickerObj = tickerMap.get(sym.toUpperCase());
+            if (tickerObj && Number.isFinite(Number(tickerObj.changePct))) {
+              chg24h = Number(tickerObj.changePct);
+            } else {
+              const lastTime = candles[n - 1].time;
+              const tfSecMap = {
+                '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800, '45m': 2700,
+                '1h': 3600, '2h': 7200, '3h': 10800, '4h': 14400, '6h': 21600, '12h': 43200,
+                '1d': 86400, '1D': 86400, '3d': 259200, '3D': 259200,
+                '1w': 604800, '1W': 604800, '1M': 2592000
+              };
+              const tfSec = tfSecMap[tf] || 86400;
+              if (tfSec >= 86400) {
+                chg24h = barChg;
+              } else {
+                let foundBase = null;
+                const targetTime = lastTime - 86400;
+                for (let k = n - 2; k >= 0; k--) {
+                  if (candles[k].time <= targetTime) {
+                    foundBase = candles[k];
+                    break;
+                  }
+                }
+                if (foundBase && foundBase.close > 0) {
+                  chg24h = ((curClose - foundBase.close) / foundBase.close) * 100;
+                } else {
+                  chg24h = barChg;
+                  chgIsApprox = true;
+                }
+              }
+            }
 
             const closes = candles.map(c => c.close);
             const rsi = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.rsi(closes, 14) : [];
@@ -500,7 +548,9 @@
             scanned.push({
               symbol: sym,
               price: curClose,
-              chg24h,
+              chg24h: Number(chg24h !== null && !isNaN(chg24h) ? chg24h : barChg),
+              barChg,
+              chgIsApprox,
               rsi: lastRsi,
               emaFast: lastEma9,
               emaSlow: lastEma21,
@@ -999,7 +1049,9 @@
         }
       }
       if (dockName === 'calendar') {
-        if (typeof window.loadEconomicCalendar === 'function') {
+        if (window.OmniStudioApp && typeof window.OmniStudioApp.loadAndRenderCalendar === 'function') {
+          window.OmniStudioApp.loadAndRenderCalendar();
+        } else if (typeof window.loadEconomicCalendar === 'function') {
           window.loadEconomicCalendar();
         } else if (typeof loadEconomicCalendar === 'function') {
           loadEconomicCalendar();

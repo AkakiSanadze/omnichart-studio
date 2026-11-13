@@ -40,7 +40,8 @@ from backend.database import (
     _UNSET
 )
 from backend.market_data import (
-    get_klines, get_orderbook_walls, get_watchlist_tickers, get_futures_metrics
+    get_klines, get_orderbook_walls, get_watchlist_tickers, get_futures_metrics,
+    _get_ssl_context
 )
 
 SERVER_BASE_URL = "http://127.0.0.1:8788"
@@ -55,7 +56,10 @@ def server_request(path: str, method: str = "GET", data: Optional[Dict[str, Any]
         if req_data:
             headers["Content-Type"] = "application/json; charset=utf-8"
         req = urllib.request.Request(url, data=req_data, headers=headers, method=method)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        kwargs = {"timeout": timeout}
+        if url.startswith("https://"):
+            kwargs["context"] = _get_ssl_context()
+        with urllib.request.urlopen(req, **kwargs) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None
@@ -525,7 +529,7 @@ def cmd_market(args: argparse.Namespace):
             print(f"EMA 20 / 50  : ${ema20:.2f} / ${ema50:.2f} ({'Bullish' if ema20 > ema50 else 'Bearish'})")
             if ema200:
                 print(f"EMA 200      : ${ema200:.2f} ({'Above Long-term Trend' if cur_price >= ema200 else 'Below Long-term Trend'})")
-            print(f"MACD (12,26,9: Line={last_ml:.2f}, Signal={last_ms:.2f}, Hist={last_mh:.2f} ({'🟢 Bull' if last_mh >= 0 else '🔴 Bear'})")
+            print(f"MACD (12,26,9): Line={last_ml:.2f}, Signal={last_ms:.2f}, Hist={last_mh:.2f} ({'🟢 Bull' if last_mh >= 0 else '🔴 Bear'})")
             print(f"SuperTrend   : ${last_st:.2f} ({'🟢 Bull Trend' if last_sdir == 1 else '🔴 Bear Trend'})")
             print(f"Bloodbath & Tattoo: {sentiment_score}/100 ({'🩸 Capitulation Buy' if sentiment_score <= 15 else '💀 Tattoo Euphoria Sell' if sentiment_score >= 85 else 'Neutral'})")
             print("=======================================================\n")
@@ -581,15 +585,38 @@ def cmd_chart(args: argparse.Namespace):
     elif action == "indicator":
         ind_type = args.indicator_type.upper().strip()
         enable = not args.off
-        pane_idx = args.pane or 0
+        pane_idx = args.pane if args.pane is not None else 0
+        subpane_types = {
+            "RSI", "STOCH", "STOCH_RSI", "MACD", "CCI", "WILLIAMS_R", "ADX",
+            "ATR", "MFI", "AO", "CMF", "OBV", "SENTIMENT_EXTREME", "ADAPT_EFV",
+            "FRACTAL_HARMONIC", "BOILING_POINT", "BTC_CONFLUENCE",
+            "BTC_CONFLUENCE_PI", "GLOBAL_LIQUIDITY", "GLOBAL_M2", "UVOV",
+            "MTF_RSI", "FUNDING_RATE", "OPEN_INTEREST", "LS_RATIO", "VOLUME",
+        }
         workspaces = get_workspaces()
         if workspaces:
             active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0])
             panes = active_ws.get("panes", [])
             for p in panes:
                 if p.get("paneIndex") == pane_idx:
-                    inds = p.setdefault("indicators", {})
-                    inds[ind_type] = enable
+                    inds = p.get("indicators")
+                    if isinstance(inds, dict):
+                        inds[ind_type] = enable
+                    else:
+                        if not isinstance(inds, list):
+                            inds = []
+                            p["indicators"] = inds
+                        existing = next((item for item in inds if isinstance(item, dict) and str(item.get("type", "")).upper() == ind_type), None)
+                        if existing is not None:
+                            existing["enabled"] = enable
+                        elif enable:
+                            inds.append({
+                                "id": f"{ind_type.lower()}_cli",
+                                "type": ind_type,
+                                "overlay": ind_type not in subpane_types,
+                                "enabled": True,
+                                "params": {}
+                            })
             save_workspace(active_ws)
         sent = send_browser_command("TOGGLE_INDICATOR", {"type": ind_type, "enable": enable, "pane": pane_idx})
         print(f"Toggle indicator {ind_type} (enable={enable}) -> {'Live browser updated ✅' if sent else 'Saved to DB'}")
@@ -757,7 +784,7 @@ def cmd_ai(args: argparse.Namespace):
             headers["Authorization"] = f"Bearer {api_key}"
         req = urllib.request.Request("https://api.venice.ai/api/v1/models?type=text", headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
+            with urllib.request.urlopen(req, timeout=10.0, context=_get_ssl_context()) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 models = data.get("data", [])
                 if args.json:
@@ -828,7 +855,7 @@ def cmd_ai(args: argparse.Namespace):
             method="POST"
         )
         try:
-            with urllib.request.urlopen(req, timeout=30.0) as resp:
+            with urllib.request.urlopen(req, timeout=30.0, context=_get_ssl_context()) as resp:
                 resp_json = json.loads(resp.read().decode("utf-8"))
                 reply = resp_json.get("choices", [{}])[0].get("message", {}).get("content", "")
                 print(reply)

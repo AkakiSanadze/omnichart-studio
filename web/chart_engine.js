@@ -1,3 +1,11 @@
+function _readParam(params, keys, fallback) {
+  if (!params) return fallback;
+  for (const k of keys) {
+    if (params[k] !== undefined && params[k] !== null && params[k] !== "") return params[k];
+  }
+  return fallback;
+}
+
 /**
  * OmniChart Studio - Multi-Layer Canvas Charting & Drawing Engine
  * High-performance, pixel-sharp, multi-pane canvas engine with full gesture support.
@@ -722,7 +730,7 @@ class ChartPane {
           if (!gc) {
             gc = IndicatorsEngine.gaussianChannel(
               candles,
-              params.period || 144,
+              _readParam(params, ["period", "length"], 144),
               params.poles || 4,
               params.mult || 1.414,
               params.lagMode || false,
@@ -755,7 +763,7 @@ class ChartPane {
         } else if (ind.type === 'KELTNER') {
           let kc = cache.overlays.get(indKey);
           if (!kc) {
-            kc = IndicatorsEngine.keltnerChannels(candles, params.length || 20, params.mult || 1.5, params.atrPeriod || 10);
+            kc = IndicatorsEngine.keltnerChannels(candles, _readParam(params, ["length", "period"], 20), _readParam(params, ["mult"], 1.5), _readParam(params, ["atrPeriod"], 10));
             cache.overlays.set(indKey, kc);
           }
           if (kc && kc.upper && kc.lower) {
@@ -1124,7 +1132,7 @@ class ChartPane {
         if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
           return { drawing: d, handleIndex: -1 };
         }
-      } else if (d.toolType === 'fibext' && pts.length >= 2) {
+      } else if (toolType === 'fibext' && pts.length >= 2) {
         if (this._distanceToSegment(x, y, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= threshold) {
           return { drawing: d, handleIndex: -1 };
         }
@@ -1143,19 +1151,19 @@ class ChartPane {
             return { drawing: d, handleIndex: -1 };
           }
         }
-      } else if (d.toolType === 'brush' && pts.length > 1) {
+      } else if (toolType === 'brush' && pts.length > 1) {
         for (let j = 0; j < pts.length - 1; j++) {
           if (this._distanceToSegment(x, y, pts[j].x, pts[j].y, pts[j + 1].x, pts[j + 1].y) <= threshold + 2) {
             return { drawing: d, handleIndex: -1 };
           }
         }
-      } else if (d.toolType === 'text' && pts.length >= 1) {
+      } else if (toolType === 'text' && pts.length >= 1) {
         const textW = (d.text || '').length * 8 + 14;
         const textH = 18;
         if (x >= pts[0].x - 6 && x <= pts[0].x + textW && y >= pts[0].y - textH && y <= pts[0].y + 6) {
           return { drawing: d, handleIndex: -1 };
         }
-      } else if (d.toolType === 'avwap' && pts.length >= 1) {
+      } else if (toolType === 'avwap' && pts.length >= 1) {
         if (Math.abs(pts[0].x - x) <= threshold * 2 && Math.abs(pts[0].y - y) <= threshold * 2) {
           return { drawing: d, handleIndex: -1 };
         }
@@ -1945,9 +1953,24 @@ class ChartPane {
     for (const cs of this.compareSeries) {
       if (!Array.isArray(cs.candles) || cs.candles.length === 0) continue;
       const csCandles = cs.candles;
+      const csTimeMap = new Map();
+      for (const c of csCandles) {
+        if (c && c.time !== undefined) csTimeMap.set(c.time, c);
+      }
       const vStart = Math.max(0, Math.min(visRange.start, activeCandles.length - 1));
       const baseMainClose = activeCandles[vStart]?.close || 1;
-      const csBaseClose = (csCandles[vStart] ? csCandles[vStart].close : csCandles[0].close) || 1;
+      const startTime = activeCandles[vStart]?.time;
+      let baseCsCandle = startTime !== undefined ? csTimeMap.get(startTime) : null;
+      if (!baseCsCandle) {
+        for (let idx = vStart; idx <= visRange.end && idx < activeCandles.length; idx++) {
+          const t = activeCandles[idx]?.time;
+          if (t !== undefined && csTimeMap.has(t)) {
+            baseCsCandle = csTimeMap.get(t);
+            break;
+          }
+        }
+      }
+      const csBaseClose = (baseCsCandle ? baseCsCandle.close : csCandles[0].close) || 1;
 
       const color = typeof cs.color === 'string' ? cs.color : (cs.color?.color || '#f59e0b');
       const lineWidth = typeof cs.color === 'object' ? (cs.color.lineWidth || 2.0) : (cs.lineWidth || 2.0);
@@ -1959,8 +1982,11 @@ class ChartPane {
       let lastX = 0, lastY = 0, lastPct = 0;
 
       for (let i = visRange.start; i <= visRange.end; i++) {
-        if (!csCandles[i] || !activeCandles[i]) continue;
-        const pctChg = ((csCandles[i].close - csBaseClose) / csBaseClose);
+        const activeC = activeCandles[i];
+        if (!activeC) continue;
+        const matchedCs = activeC.time !== undefined ? csTimeMap.get(activeC.time) : csCandles[i];
+        if (!matchedCs) continue;
+        const pctChg = ((matchedCs.close - csBaseClose) / csBaseClose);
         const equivPrice = baseMainClose * (1 + pctChg);
         const x = this.barIndexToX(i);
         const y = this.priceToY(equivPrice, priceRange, areaH);
@@ -2124,7 +2150,7 @@ class ChartPane {
       } else if (ind.type === 'KELTNER') {
         let kc = cache.overlays.get(indKey);
         if (!kc) {
-          kc = IndicatorsEngine.keltnerChannels(candles, params.length || 20, params.mult || 1.5, params.atrPeriod || 10);
+          kc = IndicatorsEngine.keltnerChannels(candles, _readParam(params, ["length", "period"], 20), _readParam(params, ["mult"], 1.5), _readParam(params, ["atrPeriod"], 10));
           cache.overlays.set(indKey, kc);
         }
         this._drawLineSeries(kc.middle, visRange, priceRange, areaH, params.color || '#38bdf8', 1.5);
@@ -2146,7 +2172,7 @@ class ChartPane {
         if (!gc) {
           gc = IndicatorsEngine.gaussianChannel(
             candles,
-            params.period || 144,
+            _readParam(params, ["period", "length"], 144),
             params.poles || 4,
             params.mult || 1.414,
             params.lagMode || false,
@@ -2158,7 +2184,7 @@ class ChartPane {
       } else if (ind.type === 'ICHIMOKU') {
         let ichi = cache.overlays.get(indKey);
         if (!ichi) {
-          ichi = IndicatorsEngine.ichimoku(candles, params.convPeriod || 9, params.basePeriod || 26, params.spanBPeriod || 52, params.displacement || 26);
+          ichi = IndicatorsEngine.ichimoku(candles, _readParam(params, ["conversionPeriods", "convPeriod"], 9), _readParam(params, ["basePeriods", "basePeriod"], 26), _readParam(params, ["spanPeriods", "spanBPeriod"], 52), _readParam(params, ["displacement"], 26));
           cache.overlays.set(indKey, ichi);
         }
         const disp = ichi.displacement || 26;
@@ -2659,6 +2685,7 @@ class ChartPane {
     const color = style.color || d.color || '#3b82f6';
     const lineWidth = style.lineWidth || d.lineWidth || 1.8;
     const isSelected = this.selectedDrawing && this.selectedDrawing.id === d.id;
+    const isPreview = d === this.currentDrawing;
     const toolType = d.toolType || d.type;
 
     ctx.save();
@@ -2840,7 +2867,7 @@ class ChartPane {
       ctx.lineTo(p0.x, p0.y + dy);
       ctx.closePath();
       ctx.fill();
-    } else if (d.toolType === 'fibext' && pts.length >= 2) {
+    } else if (toolType === 'fibext' && pts.length >= 2) {
       const p0 = pts[0], p1 = pts[1];
       const p2 = pts[2] || p1;
       const swing = p1.price - p0.price;
@@ -2871,7 +2898,7 @@ class ChartPane {
         ctx.font = '10px JetBrains Mono, monospace';
         ctx.fillText(`Ext ${ratio} (${this.formatPrice(lvlPrice)})`, startX + 6, lvlY - 3);
       }
-    } else if (d.toolType === 'avwap' && pts.length >= 1 && candles && candles.length > 0) {
+    } else if (toolType === 'avwap' && pts.length >= 1 && candles && candles.length > 0) {
       const anchorTime = pts[0].time || (candles[pts[0].barIndex] ? candles[pts[0].barIndex].time : 0);
       let anchorIdx = 0;
       for (let i = 0; i < candles.length; i++) {
@@ -2916,7 +2943,7 @@ class ChartPane {
       ctx.fillStyle = '#ffffff';
       ctx.strokeStyle = '#2563eb';
       ctx.lineWidth = 2.0;
-      const handlesToDraw = (d.toolType === 'brush' && pts.length > 2)
+      const handlesToDraw = (toolType === 'brush' && pts.length > 2)
         ? [pts[0], pts[pts.length - 1]]
         : pts;
       for (const p of handlesToDraw) {
@@ -2932,7 +2959,7 @@ class ChartPane {
 
   _drawPositionRiskReward(d, pts, priceRange, areaH) {
     const ctx = this.ctx;
-    const isLong = d.toolType === 'long';
+    const isLong = (d.toolType || d.type) === 'long';
     const entryP = pts[0].price;
     const targetP = pts[1].price;
     const stopP = pts[2] ? pts[2].price : (d.stopPrice || (isLong ? entryP - (targetP - entryP) * 0.5 : entryP + (entryP - targetP) * 0.5));
@@ -3332,7 +3359,7 @@ class ChartPane {
     if (type.includes('ATR')) {
       let atrVals = cache.subpanes.get(indKey);
       if (!atrVals) {
-        atrVals = IndicatorsEngine.atr(candles, ind.params?.length || 14);
+        atrVals = IndicatorsEngine.atr(candles, _readParam(ind.params, ["length", "period"], 14));
         cache.subpanes.set(indKey, atrVals);
       }
       let minVal = Infinity, maxVal = -Infinity;
@@ -3665,7 +3692,7 @@ class ChartPane {
         const bounds = this._getSubpaneNaturalBounds(ind, candles, visRange);
         let atrVals = cache.subpanes.get(indKey);
         if (!atrVals) {
-          atrVals = IndicatorsEngine.atr(candles, ind.params?.length || 14);
+          atrVals = IndicatorsEngine.atr(candles, _readParam(ind.params, ["length", "period"], 14));
           cache.subpanes.set(indKey, atrVals);
         }
 
@@ -3718,7 +3745,7 @@ class ChartPane {
       } else if (ind.type === 'STOCH') {
         let stoch = cache.subpanes.get(indKey);
         if (!stoch) {
-          stoch = IndicatorsEngine.stochastic(candles, ind.params?.period || 14, ind.params?.smoothK || 3, ind.params?.smoothD || 3);
+          stoch = IndicatorsEngine.stochastic(candles, _readParam(ind.params, ["period", "kPeriod"], 14), _readParam(ind.params, ["smoothK", "smooth"], 3), _readParam(ind.params, ["smoothD", "dPeriod"], 3));
           cache.subpanes.set(indKey, stoch);
         }
         ctx.save();
@@ -3768,7 +3795,11 @@ class ChartPane {
         ctx.stroke();
         ctx.restore();
       } else if (ind.type === 'CCI') {
-        const cciVals = IndicatorsEngine.cci(candles, ind.params?.period || 20);
+        let cciVals = cache.subpanes.get(indKey);
+        if (!cciVals) {
+          cciVals = IndicatorsEngine.cci(candles, _readParam(ind.params, ["length", "period"], 20));
+          cache.subpanes.set(indKey, cciVals);
+        }
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, topY, chartW, h);
@@ -3799,7 +3830,11 @@ class ChartPane {
         ctx.stroke();
         ctx.restore();
       } else if (ind.type === 'WILLIAMS_R') {
-        const wrVals = IndicatorsEngine.williamsR(candles, ind.params?.period || 14);
+        let wrVals = cache.subpanes.get(indKey);
+        if (!wrVals) {
+          wrVals = IndicatorsEngine.williamsR(candles, _readParam(ind.params, ["length", "period"], 14));
+          cache.subpanes.set(indKey, wrVals);
+        }
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, topY, chartW, h);
@@ -3830,7 +3865,11 @@ class ChartPane {
         ctx.stroke();
         ctx.restore();
       } else if (ind.type === 'ADX') {
-        const res = IndicatorsEngine.adx(candles, ind.params?.period || 14);
+        let res = cache.subpanes.get(indKey);
+        if (!res) {
+          res = IndicatorsEngine.adx(candles, _readParam(ind.params, ["length", "period"], 14));
+          cache.subpanes.set(indKey, res);
+        }
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, topY, chartW, h);
@@ -3885,7 +3924,11 @@ class ChartPane {
         ctx.stroke();
         ctx.restore();
       } else if (ind.type === 'MFI') {
-        const mfiVals = IndicatorsEngine.mfi(candles, ind.params?.period || 14);
+        let mfiVals = cache.subpanes.get(indKey);
+        if (!mfiVals) {
+          mfiVals = IndicatorsEngine.mfi(candles, _readParam(ind.params, ["length", "period"], 14));
+          cache.subpanes.set(indKey, mfiVals);
+        }
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, topY, chartW, h);
@@ -3915,7 +3958,11 @@ class ChartPane {
         ctx.stroke();
         ctx.restore();
       } else if (ind.type === 'AO') {
-        const aoVals = IndicatorsEngine.awesomeOscillator(candles);
+        let aoVals = cache.subpanes.get(indKey);
+        if (!aoVals) {
+          aoVals = IndicatorsEngine.awesomeOscillator(candles);
+          cache.subpanes.set(indKey, aoVals);
+        }
         let maxVal = 0.0001;
         for (let i = visRange.start; i <= visRange.end; i++) {
           if (aoVals[i] !== null && !isNaN(aoVals[i])) maxVal = Math.max(maxVal, Math.abs(aoVals[i]));
@@ -3947,7 +3994,7 @@ class ChartPane {
       } else if (ind.type === 'CMF') {
         let cmfVals = cache.subpanes.get(indKey);
         if (!cmfVals) {
-          cmfVals = IndicatorsEngine.cmf(candles, ind.params?.period || 20);
+          cmfVals = IndicatorsEngine.cmf(candles, _readParam(ind.params, ["length", "period"], 20));
           cache.subpanes.set(indKey, cmfVals);
         }
         ctx.save();
@@ -4929,7 +4976,7 @@ class ChartPane {
       const customNames = {
         ADAPT_EFV: `Adaptive EFV (${ind.params?.length || 21})`,
         FRACTAL_HARMONIC: `Fractal Harmonic (${ind.params?.rsiLength || 14}, ${ind.params?.fastLength || 5}/${ind.params?.slowLength || 20})`,
-        BOILING_POINT: `Boiling Point (${ind.params?.rsiLen || 14}, ${ind.params?.bbLen || 20})`,
+        BOILING_POINT: `Boiling Point (${ind.params?.minAccumulationDays || 240}d, BTC.D ${ind.params?.btcDominance || 55}%)`,
         BTC_CONFLUENCE: `BTC Confluence (7-Factor)`,
         BTC_CONFLUENCE_PI: `BTC Confluence + Pi Cycle 2`,
         GLOBAL_LIQUIDITY: `Global Liquidity Index (${ind.params?.smaLength || 14})`,
@@ -5003,7 +5050,7 @@ class ChartPane {
         } else if (ind.type === 'ATR') {
           let atrVals = cache.subpanes.get(indKey);
           if (!atrVals) {
-            atrVals = IndicatorsEngine.atr(candles, ind.params?.length || 14);
+            atrVals = IndicatorsEngine.atr(candles, _readParam(ind.params, ["length", "period"], 14));
             cache.subpanes.set(indKey, atrVals);
           }
           const v = atrVals[hoverIdx];
@@ -5019,7 +5066,7 @@ class ChartPane {
         } else if (ind.type === 'STOCH') {
           let stoch = cache.subpanes.get(indKey);
           if (!stoch) {
-            stoch = IndicatorsEngine.stochastic(candles, ind.params?.period || 14, ind.params?.smoothK || 3, ind.params?.smoothD || 3);
+            stoch = IndicatorsEngine.stochastic(candles, _readParam(ind.params, ["period", "kPeriod"], 14), _readParam(ind.params, ["smoothK", "smooth"], 3), _readParam(ind.params, ["smoothD", "dPeriod"], 3));
             cache.subpanes.set(indKey, stoch);
           }
           const k = stoch.k[hoverIdx];
@@ -5028,7 +5075,7 @@ class ChartPane {
         } else if (ind.type === 'CCI') {
           let cciVals = cache.subpanes.get(indKey);
           if (!cciVals) {
-            cciVals = IndicatorsEngine.cci(candles, ind.params?.period || 20);
+            cciVals = IndicatorsEngine.cci(candles, _readParam(ind.params, ["length", "period"], 20));
             cache.subpanes.set(indKey, cciVals);
           }
           const v = cciVals[hoverIdx];
@@ -5036,7 +5083,7 @@ class ChartPane {
         } else if (ind.type === 'WILLIAMS_R') {
           let wrVals = cache.subpanes.get(indKey);
           if (!wrVals) {
-            wrVals = IndicatorsEngine.williamsR(candles, ind.params?.period || 14);
+            wrVals = IndicatorsEngine.williamsR(candles, _readParam(ind.params, ["length", "period"], 14));
             cache.subpanes.set(indKey, wrVals);
           }
           const v = wrVals[hoverIdx];
@@ -5044,7 +5091,7 @@ class ChartPane {
         } else if (ind.type === 'ADX') {
           let res = cache.subpanes.get(indKey);
           if (!res) {
-            res = IndicatorsEngine.adx(candles, ind.params?.period || 14);
+            res = IndicatorsEngine.adx(candles, _readParam(ind.params, ["length", "period"], 14));
             cache.subpanes.set(indKey, res);
           }
           const v = res.adx[hoverIdx];
@@ -5052,7 +5099,7 @@ class ChartPane {
         } else if (ind.type === 'MFI') {
           let mfiVals = cache.subpanes.get(indKey);
           if (!mfiVals) {
-            mfiVals = IndicatorsEngine.mfi(candles, ind.params?.period || 14);
+            mfiVals = IndicatorsEngine.mfi(candles, _readParam(ind.params, ["length", "period"], 14));
             cache.subpanes.set(indKey, mfiVals);
           }
           const v = mfiVals[hoverIdx];
@@ -5068,7 +5115,7 @@ class ChartPane {
         } else if (ind.type === 'CMF') {
           let cmfVals = cache.subpanes.get(indKey);
           if (!cmfVals) {
-            cmfVals = IndicatorsEngine.cmf(candles, ind.params?.period || 20);
+            cmfVals = IndicatorsEngine.cmf(candles, _readParam(ind.params, ["length", "period"], 20));
             cache.subpanes.set(indKey, cmfVals);
           }
           const v = cmfVals[hoverIdx];
@@ -5301,7 +5348,7 @@ class ChartPane {
 
     const editBtn = this.floatingToolbar.querySelector('.fdb-edit-btn');
     if (editBtn) {
-      editBtn.classList.toggle('hidden', d.toolType !== 'text');
+      editBtn.classList.toggle('hidden', (d.toolType || d.type) !== 'text');
     }
 
     const chartArea = this.getChartArea();
@@ -5485,23 +5532,6 @@ class ChartPane {
 
       if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedDrawing) {
         this.deleteSelectedDrawing();
-      }
-
-      const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
-      const isMod = isMac ? e.metaKey : e.ctrlKey;
-      if (isMod) {
-        if (e.key.toLowerCase() === 'z') {
-          if (e.shiftKey) {
-            e.preventDefault();
-            this.redo();
-          } else {
-            e.preventDefault();
-            this.undo();
-          }
-        } else if (e.key.toLowerCase() === 'y') {
-          e.preventDefault();
-          this.redo();
-        }
       }
     };
 

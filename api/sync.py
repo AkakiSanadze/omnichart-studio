@@ -4,9 +4,24 @@ Zero external dependencies (Python stdlib urllib/json only).
 """
 
 import json
+import ssl
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler
+
+_CACHED_SSL_CTX = None
+
+
+def _get_ssl_context():
+    global _CACHED_SSL_CTX
+    if _CACHED_SSL_CTX is not None:
+        return _CACHED_SSL_CTX
+    try:
+        import certifi
+        _CACHED_SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        _CACHED_SSL_CTX = ssl.create_default_context()
+    return _CACHED_SSL_CTX
 
 
 def _handle_sync_request(body_bytes):
@@ -67,7 +82,7 @@ def _handle_sync_request(body_bytes):
                 headers=gh_headers,
                 method=gh_method
             )
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=20, context=_get_ssl_context()) as resp:
                 resp_bytes = resp.read()
                 data = json.loads(resp_bytes.decode("utf-8"))
                 new_gist_id = data.get("id") or gist_id
@@ -99,7 +114,7 @@ def _handle_sync_request(body_bytes):
                 headers=gh_headers,
                 method="GET"
             )
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=20, context=_get_ssl_context()) as resp:
                 resp_bytes = resp.read()
                 data = json.loads(resp_bytes.decode("utf-8"))
                 files = data.get("files", {})
@@ -116,7 +131,7 @@ def _handle_sync_request(body_bytes):
                             "User-Agent": "OmniChart-Studio"
                         }
                     )
-                    with urllib.request.urlopen(raw_req, timeout=20) as raw_resp:
+                    with urllib.request.urlopen(raw_req, timeout=20, context=_get_ssl_context()) as raw_resp:
                         content = raw_resp.read().decode("utf-8")
 
                 if content is None:

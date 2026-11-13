@@ -5,11 +5,26 @@ Zero external dependencies (Python stdlib urllib only).
 """
 
 import json
+import ssl
 import threading
 import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler
+
+_CACHED_SSL_CTX = None
+
+
+def _get_ssl_context():
+    global _CACHED_SSL_CTX
+    if _CACHED_SSL_CTX is not None:
+        return _CACHED_SSL_CTX
+    try:
+        import certifi
+        _CACHED_SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        _CACHED_SSL_CTX = ssl.create_default_context()
+    return _CACHED_SSL_CTX
 
 UPSTREAM_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 CACHE_TTL = 600  # 10 minutes
@@ -33,7 +48,7 @@ def _fetch_calendar():
 
     try:
         req = urllib.request.Request(UPSTREAM_URL, headers=HEADERS)
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=10, context=_get_ssl_context()) as resp:
             if resp.status == 200:
                 body = resp.read()
                 # Verify valid JSON

@@ -181,6 +181,63 @@ class TestVeniceAndHermesCLI(unittest.TestCase):
         self.assertEqual(data_diem["symbol"], "DIEMUSDT")
         self.assertIn("price", data_diem)
 
+    def test_08_cli_chart_indicator_on_dict_list(self):
+        # Default panes store indicators as a list of dicts; CLI chart indicator must toggle without TypeError
+        cmd = [
+            sys.executable,
+            os.path.join(BASE_DIR, "backend", "cli.py"),
+            "chart", "indicator", "RSI", "--on"
+        ]
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "OMNICHART_DB_PATH": self.tmp_db})
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("RSI", res.stdout)
+        ws = get_workspaces(self.tmp_db)[0]
+        panes = ws.get("panes", [])
+        rsi_items = [ind for ind in panes[0]["indicators"] if isinstance(ind, dict) and ind.get("type") == "RSI"]
+        self.assertTrue(any(ind.get("enabled") for ind in rsi_items))
+
+        # Toggle OFF as well
+        cmd_off = [
+            sys.executable,
+            os.path.join(BASE_DIR, "backend", "cli.py"),
+            "chart", "indicator", "RSI", "--off"
+        ]
+        res_off = subprocess.run(cmd_off, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "OMNICHART_DB_PATH": self.tmp_db})
+        self.assertEqual(res_off.returncode, 0, msg=res_off.stderr)
+        ws2 = get_workspaces(self.tmp_db)[0]
+        panes2 = ws2.get("panes", [])
+        rsi_items2 = [ind for ind in panes2[0]["indicators"] if isinstance(ind, dict) and ind.get("type") == "RSI"]
+        self.assertTrue(rsi_items2 and not any(ind.get("enabled") for ind in rsi_items2))
+
+    def test_09_paper_trade_buy_sell_side_and_import(self):
+        from backend.database import (
+            get_db_connection, open_paper_trade, update_paper_trade_levels, import_full_backup
+        )
+        # Insert a trade row with legacy BUY side directly and verify SL/TP validation treats BUY like LONG
+        trade = open_paper_trade({"symbol": "BTCUSDT", "side": "BUY", "sizeUsd": 500, "entryPrice": 50000}, db_path=self.tmp_db)
+        tid = trade["id"]
+        with get_db_connection(self.tmp_db) as conn:
+            conn.execute("UPDATE paper_trades SET side = 'BUY' WHERE id = ?", (tid,))
+            conn.commit()
+        with self.assertRaises(ValueError):
+            update_paper_trade_levels(tid, sl_price=51000, db_path=self.tmp_db)
+        ok = update_paper_trade_levels(tid, sl_price=48000, tp_price=55000, db_path=self.tmp_db)
+        self.assertTrue(ok)
+        updated = next(t for t in get_paper_trades(db_path=self.tmp_db) if t["id"] == tid)
+        self.assertEqual(updated["sl_price"], 48000.0)
+        self.assertEqual(updated["tp_price"], 55000.0)
+
+        # import_full_backup must normalize BUY -> LONG and SELL -> SHORT
+        import_full_backup({
+            "trades": [
+                {"id": 9001, "symbol": "ETHUSDT", "side": "BUY", "entryPrice": 3000, "qty": 1, "sizeUsd": 3000},
+                {"id": 9002, "symbol": "SOLUSDT", "side": "SELL", "entryPrice": 150, "qty": 10, "sizeUsd": 1500},
+            ]
+        }, db_path=self.tmp_db)
+        all_trades = {t["id"]: t for t in get_paper_trades(db_path=self.tmp_db)}
+        self.assertEqual(all_trades[9001]["side"], "LONG")
+        self.assertEqual(all_trades[9002]["side"], "SHORT")
+
 
 if __name__ == "__main__":
     unittest.main()

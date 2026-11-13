@@ -2,16 +2,16 @@
  * OmniChart Studio - Service Worker for PWA (Offline & Fast App Shell Loading)
  */
 
-const CACHE_NAME = 'omnichart-pwa-v37';
+const CACHE_NAME = 'omnichart-pwa-v40';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
-  '/styles.css',
-  '/app.js',
-  '/chart_engine.js',
-  '/indicators_engine.js',
-  '/pro_features.js',
-  '/venice_ai.js',
+  '/styles.css?v=40',
+  '/app.js?v=40',
+  '/chart_engine.js?v=40',
+  '/indicators_engine.js?v=40',
+  '/pro_features.js?v=40',
+  '/venice_ai.js?v=40',
   '/manifest.json',
   '/icons/icon.svg',
   '/icons/icon-192.png',
@@ -52,15 +52,18 @@ self.addEventListener('fetch', (event) => {
     event.waitUntil(
       caches.open(CACHE_NAME).then(async (cache) => {
         try {
+          const isFullRestore = url.pathname.startsWith('/api/restore');
           const keys = await cache.keys();
           for (const k of keys) {
             const kUrl = new URL(k.url);
-            if (kUrl.pathname === url.pathname ||
+            if ((isFullRestore && kUrl.pathname.startsWith('/api/')) ||
+                kUrl.pathname === url.pathname ||
                 (url.pathname.startsWith('/api/trades') && kUrl.pathname.startsWith('/api/trades')) ||
                 (url.pathname.startsWith('/api/watchlist') && kUrl.pathname.startsWith('/api/watchlist')) ||
                 (url.pathname.startsWith('/api/drawings') && kUrl.pathname.startsWith('/api/drawings')) ||
                 (url.pathname.startsWith('/api/workspaces') && kUrl.pathname.startsWith('/api/workspaces')) ||
-                (url.pathname.startsWith('/api/alerts') && kUrl.pathname.startsWith('/api/alerts'))) {
+                (url.pathname.startsWith('/api/alerts') && kUrl.pathname.startsWith('/api/alerts')) ||
+                (url.pathname.startsWith('/api/datasets') && kUrl.pathname.startsWith('/api/datasets'))) {
               await cache.delete(k);
             }
           }

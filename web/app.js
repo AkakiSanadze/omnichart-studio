@@ -694,10 +694,16 @@
         "const overBought = params.overBought || 70;\n" +
         "const overSold = params.overSold || 30;\n\n" +
         "const ma = ta.sma(close, length);\n" +
-        "const uv_ov = close.map((c, i) => (ma[i] && ma[i] > 0) ? ((c - ma[i]) / ma[i]) * 100 : 0);\n\n" +
+        "const stdev = ta.stdev(close, length);\n" +
+        "const uv_ov = close.map((c, i) => {\n" +
+        "  if (!ma[i] || ma[i] <= 0) return 50;\n" +
+        "  const sd = (stdev[i] && stdev[i] > 0) ? stdev[i] : (ma[i] * 0.03);\n" +
+        "  const z = (c - ma[i]) / (2 * sd);\n" +
+        "  return Math.max(0, Math.min(100, 50 + z * 50));\n" +
+        "});\n\n" +
         "plot(uv_ov, { name: 'UV-OV', color: '#2563eb', width: 2 });\n" +
         "hline(overBought, { color: '#ef4444', dashed: true, label: `Overbought (${overBought})` });\n" +
-        "hline(0, { color: '#64748b', dashed: true, label: 'Zero Line (0)' });\n" +
+        "hline(50, { color: '#64748b', dashed: true, label: 'Fair Value (50)' });\n" +
         "hline(overSold, { color: '#10b981', dashed: true, label: `Oversold (${overSold})` });\n"
       ),
       updatedAt: new Date().toISOString()
@@ -771,26 +777,33 @@
     if (!localStorage.getItem('ocs.workspaces')) {
       safeSetItem('ocs.workspaces', JSON.stringify(DEFAULT_STATIC_WORKSPACES));
     }
+    const seedVer = parseInt(localStorage.getItem('ocs.watchlist_seed_version') || '0', 10);
     let curWl = safeGetJSON('ocs.watchlist', []);
-    if (!curWl || curWl.length === 0) {
-      safeSetItem('ocs.watchlist', JSON.stringify(DEFAULT_STATIC_WATCHLIST));
-    } else {
-      let wlModified = false;
-      const existingSyms = new Set(curWl.map(item => (item.symbol || '').toUpperCase()));
-      for (const dw of DEFAULT_STATIC_WATCHLIST) {
-        if (!existingSyms.has(dw.symbol.toUpperCase())) {
-          const suiIdx = curWl.findIndex(i => (i.symbol || '').toUpperCase() === 'SUIUSDT');
-          if (suiIdx !== -1 && dw.symbol === 'ATOMUSDT') {
-            curWl.splice(suiIdx + 1, 0, dw);
-          } else {
-            curWl.push(dw);
-          }
-          existingSyms.add(dw.symbol.toUpperCase());
-          wlModified = true;
+    if (seedVer < 2) {
+      if (!curWl || curWl.length === 0) {
+        if (!localStorage.getItem('ocs.watchlist') || seedVer === 0) {
+          curWl = DEFAULT_STATIC_WATCHLIST.slice();
+          safeSetItem('ocs.watchlist', JSON.stringify(curWl));
         }
+      } else {
+        let wlModified = false;
+        const existingSyms = new Set(curWl.map(item => (item.symbol || '').toUpperCase()));
+        for (const dw of DEFAULT_STATIC_WATCHLIST) {
+          if (!existingSyms.has(dw.symbol.toUpperCase())) {
+            const suiIdx = curWl.findIndex(i => (i.symbol || '').toUpperCase() === 'SUIUSDT');
+            if (suiIdx !== -1 && dw.symbol === 'ATOMUSDT') {
+              curWl.splice(suiIdx + 1, 0, dw);
+            } else {
+              curWl.push(dw);
+            }
+            existingSyms.add(dw.symbol.toUpperCase());
+            wlModified = true;
+          }
+        }
+        curWl = sortWatchlistBtcFirst(curWl);
+        safeSetItem('ocs.watchlist', JSON.stringify(curWl));
       }
-      curWl = sortWatchlistBtcFirst(curWl);
-      safeSetItem('ocs.watchlist', JSON.stringify(curWl));
+      safeSetItem('ocs.watchlist_seed_version', '2');
     }
     const curScripts = safeGetJSON('ocs.scripts', []);
     if (!curScripts || curScripts.length === 0) {
@@ -801,6 +814,14 @@
       for (const ds of DEFAULT_STATIC_SCRIPTS) {
         if (!scriptNames.has(ds.name)) {
           curScripts.push(ds);
+          modified = true;
+        }
+      }
+      const uvovScript = curScripts.find(s => s.name === "Undervalued-Overvalued Indicator (UV-OV)");
+      if (uvovScript && uvovScript.code && uvovScript.code.includes("hline(0, { color: '#64748b', dashed: true, label: 'Zero Line (0)' })")) {
+        const canonicalUvov = DEFAULT_STATIC_SCRIPTS.find(s => s.id === 11);
+        if (canonicalUvov) {
+          uvovScript.code = canonicalUvov.code;
           modified = true;
         }
       }
@@ -1560,12 +1581,7 @@
                 source = 'BINANCE';
               }
             } else {
-              let bLimit = Math.max(10, Math.min(limit, 1000));
-              if (['2w', '2W', '3M', '6M', '1y', '1Y'].includes(interval)) {
-                bLimit = 1000;
-              } else {
-                bLimit = 1000;
-              }
+              const bLimit = 1000;
               let binanceUrl = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${binanceTf}&limit=${bLimit}`;
               if (endTime) {
                 binanceUrl += `&endTime=${encodeURIComponent(endTime)}`;
@@ -2669,9 +2685,8 @@
         if (tf) p.options.interval = normalizeTimeframe(tf);
         if (sym) {
           p.options.symbol = (sym || '').toUpperCase().trim();
-          const lbl = document.getElementById('lbl-symbol');
-          if (lbl) lbl.textContent = p.options.symbol;
         }
+        if (typeof syncActivePaneHeader === 'function') syncActivePaneHeader(p);
         loadPaneData(p, true);
         if (tf) renderTimeframeBar();
         saveWorkspacePanesState();
@@ -2683,6 +2698,9 @@
       reloadActivePane: () => {
         const p = state.panes[state.activeSlotIndex];
         if (p) loadPaneData(p, true);
+      },
+      loadAndRenderCalendar: (force = false) => {
+        if (typeof loadAndRenderCalendar === 'function') return loadAndRenderCalendar(force);
       },
       renderPortfolio: () => {
         if (typeof renderPortfolioDashboard === 'function') renderPortfolioDashboard();
@@ -2952,6 +2970,21 @@
     setLayout('1x1');
   }
 
+  function syncActivePaneHeader(activePane) {
+    if (!activePane) return;
+    const symEl = document.getElementById('hdr-active-symbol');
+    if (symEl) symEl.textContent = activePane.options.symbol;
+    const wlItem = state.watchlist.find(w => w.symbol === activePane.options.symbol);
+    const source = wlItem?.source || (isCryptoSymbol(activePane.options.symbol) ? 'BINANCE' : 'YAHOO');
+    const sourceBadge = document.getElementById('hdr-active-source');
+    if (sourceBadge) sourceBadge.textContent = source;
+
+    const lblChartType = document.getElementById('lbl-chart-type');
+    if (lblChartType) lblChartType.textContent = (activePane.options.chartType || 'candles').toUpperCase();
+    const orderSym = document.getElementById('order-symbol');
+    if (orderSym) orderSym.value = activePane.options.symbol;
+  }
+
   function setActiveSlot(index) {
     state.activeSlotIndex = index;
     document.querySelectorAll('.chart-pane-slot').forEach((slot, i) => {
@@ -2960,16 +2993,8 @@
 
     const activePane = state.panes[index];
     if (activePane) {
-      const symEl = document.getElementById('hdr-active-symbol');
-      if (symEl) symEl.textContent = activePane.options.symbol;
-      const wlItem = state.watchlist.find(w => w.symbol === activePane.options.symbol);
-      const source = wlItem?.source || (isCryptoSymbol(activePane.options.symbol) ? 'BINANCE' : 'YAHOO');
-      const sourceBadge = document.getElementById('hdr-active-source');
-      if (sourceBadge) sourceBadge.textContent = source;
-
+      syncActivePaneHeader(activePane);
       renderTimeframeBar();
-      document.getElementById('lbl-chart-type').textContent = activePane.options.chartType.toUpperCase();
-      document.getElementById('order-symbol').value = activePane.options.symbol;
 
       const btnMagnet = document.getElementById('btn-magnet-toggle');
       if (btnMagnet) btnMagnet.classList.toggle('active', !!activePane.options.magnetMode);
@@ -3785,9 +3810,14 @@
           const slot = p.pane !== undefined ? parseInt(p.pane) : state.activeSlotIndex;
           const targetPane = state.panes[slot] || state.panes[state.activeSlotIndex];
           if (targetPane) {
-            if (tf) targetPane.options.interval = tf;
+            if (tf) targetPane.options.interval = typeof normalizeTimeframe === 'function' ? normalizeTimeframe(tf) : tf;
             targetPane.options.symbol = sym;
+            if (targetPane === state.panes[state.activeSlotIndex]) {
+              syncActivePaneHeader(targetPane);
+              if (tf) renderTimeframeBar();
+            }
             await loadPaneData(targetPane, true);
+            if (typeof saveWorkspacePanesState === 'function') saveWorkspacePanesState();
             showToast(`🤖 Hermes: ჩარტი -> ${sym} (${targetPane.options.interval})`, 'info', 2500);
           }
         } else if (action === 'SET_LAYOUT') {
@@ -3813,7 +3843,13 @@
           const enable = p.enable !== undefined ? !!p.enable : true;
           const targetPane = state.panes[state.activeSlotIndex];
           if (targetPane && targetType) {
-            const isSubpaneType = ['RSI', 'MACD', 'ATR', 'OBV', 'STOCH', 'CMF', 'FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO'].includes(targetType);
+            const isSubpaneType = [
+              'RSI', 'MTF_RSI', 'MACD', 'STOCH_RSI', 'ATR', 'OBV', 'STOCH', 'CCI',
+              'WILLIAMS_R', 'ADX', 'MFI', 'AO', 'CMF', 'FUNDING_RATE', 'OPEN_INTEREST',
+              'LS_RATIO', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT',
+              'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2',
+              'UVOV', 'SENTIMENT_EXTREME'
+            ].includes(targetType);
             const isOverlay = p.overlay !== undefined ? !!p.overlay : !isSubpaneType;
             let ind = (targetPane.indicators || []).find(i => i.type.toUpperCase() === targetType);
             if (ind) {
@@ -3823,6 +3859,7 @@
               targetPane.indicators.push(ind);
             }
             targetPane.render();
+            syncIndicatorModalWithActivePane();
             if (typeof saveWorkspacePanesState === 'function') saveWorkspacePanesState();
             showToast(`🤖 Hermes: ინდიკატორი ${targetType} -> ${enable ? 'ჩაირთო' : 'გამოირთო'}`, 'info', 2500);
           }
@@ -3830,6 +3867,8 @@
           const targetPane = state.panes[state.activeSlotIndex];
           if (targetPane && p.drawing) {
             const drw = p.drawing;
+            if (!drw.toolType && drw.type) drw.toolType = drw.type;
+            if (!drw.type && drw.toolType) drw.type = drw.toolType;
             if (!drw.id) drw.id = `drw_agent_${Date.now()}`;
             if (!drw.symbol) drw.symbol = targetPane.options.symbol;
             targetPane.drawings.push(drw);
@@ -3839,7 +3878,7 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(drw)
             });
-            showToast(`🤖 Hermes: ნახაზი დაემატა (${drw.type})`, 'info', 2000);
+            showToast(`🤖 Hermes: ნახაზი დაემატა (${drw.type || drw.toolType || 'drawing'})`, 'info', 2000);
           }
         } else if (action === 'CLEAR_DRAWINGS') {
           const sym = (p.symbol || state.panes[state.activeSlotIndex]?.options?.symbol || 'BTCUSDT').toUpperCase();
@@ -4293,16 +4332,20 @@
       if (pane.canvas) {
         const ctx = pane.canvas.getContext('2d');
         if (ctx) {
+          const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? window.devicePixelRatio : 1;
+          const logicalW = pane.canvas.width / dpr;
+          const logicalH = pane.canvas.height / dpr;
           ctx.save();
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.fillStyle = 'rgba(239, 68, 68, 0.12)';
-          ctx.fillRect(0, 0, pane.canvas.width, pane.canvas.height);
+          ctx.fillRect(0, 0, logicalW, logicalH);
           ctx.fillStyle = '#ef4444';
           ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText(`⚠️ ვერ ჩაიტვირთა: ${symbol}`, pane.canvas.width / 2, pane.canvas.height / 2 - 12);
+          ctx.fillText(`⚠️ ვერ ჩაიტვირთა: ${symbol}`, logicalW / 2, logicalH / 2 - 12);
           ctx.fillStyle = '#94a3b8';
           ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
-          ctx.fillText('დააწკაპუნეთ აქ ხელახლა საცდელად (Retry)', pane.canvas.width / 2, pane.canvas.height / 2 + 12);
+          ctx.fillText('დააწკაპუნეთ აქ ხელახლა საცდელად (Retry)', logicalW / 2, logicalH / 2 + 12);
           ctx.restore();
           const retryHandler = () => {
             pane.canvas.removeEventListener('click', retryHandler);
@@ -5037,331 +5080,27 @@
     const checkOverlay = document.getElementById('check-script-overlay');
     const dockStatus = document.getElementById('dock-status-msg');
 
-    const presets = {
-      ema_cross: (
-        "// EMA Crossover Strategy & Visual Signal Markers\n" +
-        "const fast = ema(close, params.fastLen || 9);\n" +
-        "const slow = ema(close, params.slowLen || 21);\n\n" +
-        "plot(fast, { name: 'Fast EMA (9)', color: '#00f5d4', width: 2 });\n" +
-        "plot(slow, { name: 'Slow EMA (21)', color: '#f7931a', width: 2 });\n\n" +
-        "const buySignal = crossover(fast, slow);\n" +
-        "const sellSignal = crossunder(fast, slow);\n\n" +
-        "plotShape(buySignal, { location: 'belowbar', color: '#10b981', text: 'BUY', shape: 'triangleup' });\n" +
-        "plotShape(sellSignal, { location: 'abovebar', color: '#ef4444', text: 'SELL', shape: 'triangledown' });\n"
-      ),
-      keltner: (
-        "// Keltner Volatility Channel (EMA 20 + ATR 20 * 2)\n" +
-        "const basis = ema(close, 20);\n" +
-        "const rangeAtr = atr(20);\n" +
-        "const mult = 2.0;\n\n" +
-        "const upper = basis.map((v, i) => v !== null && rangeAtr[i] !== null ? v + rangeAtr[i] * mult : null);\n" +
-        "const lower = basis.map((v, i) => v !== null && rangeAtr[i] !== null ? v - rangeAtr[i] * mult : null);\n\n" +
-        "plot(basis, { name: 'KC Basis', color: '#3b82f6', width: 1.5 });\n" +
-        "plotBand(upper, lower, { name: 'KC Band', color: '#3b82f6', fill: 'rgba(59, 130, 246, 0.08)' });\n"
-      ),
-      momentum: (
-        "// RSI (14) + EMA Signal Line\n" +
-        "const r = rsi(close, 14);\n" +
-        "const sig = ema(r, 9);\n\n" +
-        "hline(70, { color: '#ef4444', dashed: true, label: 'OB 70' });\n" +
-        "hline(50, { color: '#475569', dashed: true, label: '50' });\n" +
-        "hline(30, { color: '#10b981', dashed: true, label: 'OS 30' });\n\n" +
-        "plot(r, { name: 'RSI', color: '#a855f7', width: 2 });\n" +
-        "plot(sig, { name: 'Signal EMA', color: '#f59e0b', width: 1.5 });\n"
-      ),
-      adapt_efv: (
-        "// 1. Adaptive EFV Indicator (Energy, Frequency, Vibration)\n" +
-        "const length = params.length || 21;\n" +
-        "const shortLen = params.shortLength || 9;\n" +
-        "const longLen = params.longLength || 50;\n\n" +
-        "const energy = ta.rsi(close, length);\n" +
-        "const freq = ta.change(close, length).map(v => Math.abs(v || 0));\n" +
-        "const normFreq = ta.stoch(freq, freq, freq, length);\n" +
-        "const vib = ta.stoch(close, high, low, length);\n\n" +
-        "const atrVals = ta.atr(length);\n" +
-        "const composite = new Array(candles.length).fill(null);\n" +
-        "for (let i = 0; i < candles.length; i++) {\n" +
-        "  const vol = ((atrVals[i] || 1) / (close[i] || 1)) * 100;\n" +
-        "  const wEnergy = Math.max(0.3, Math.min(0.7, 0.5 + (vol - 2) / 16));\n" +
-        "  const wFreq = (1 - wEnergy) / 2;\n" +
-        "  const wVib = wFreq;\n" +
-        "  composite[i] = wEnergy * (energy[i] || 50) + wFreq * (normFreq[i] || 50) + wVib * (vib[i] || 50);\n" +
-        "}\n\n" +
-        "const emaShort = ta.ema(close, shortLen);\n" +
-        "const emaLong = ta.ema(close, longLen);\n" +
-        "const trend = close.map((_, i) => emaShort[i] > emaLong[i] ? 1 : (emaShort[i] < emaLong[i] ? -1 : 0));\n\n" +
-        "const bullSignal = ta.crossover(composite, 30);\n" +
-        "const bearSignal = ta.crossunder(composite, 70);\n" +
-        "const strongBull = bullSignal.map((b, i) => b && trend[i] > 0);\n" +
-        "const strongBear = bearSignal.map((s, i) => s && trend[i] < 0);\n\n" +
-        "plot(composite, { name: 'Composite', color: '#2563eb', width: 2 });\n" +
-        "plot(energy, { name: 'Energy', color: '#ef4444', width: 1.2 });\n" +
-        "plot(normFreq, { name: 'Frequency', color: '#10b981', width: 1.2 });\n" +
-        "plot(vib, { name: 'Vibration', color: '#a855f7', width: 1.2 });\n\n" +
-        "hline(70, { color: '#64748b', dashed: true, label: 'Upper Level (70)' });\n" +
-        "hline(30, { color: '#64748b', dashed: true, label: 'Lower Level (30)' });\n\n" +
-        "plotshape(strongBull, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'STRONG BUY' });\n" +
-        "plotshape(strongBear, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'STRONG SELL' });\n"
-      ),
-      fractal_harmonic: (
-        "// 2. Advanced Multi-Timeframe Fractal Harmonic Indicator\n" +
-        "const fastEma = ta.ema(close, params.fastLength || 5);\n" +
-        "const slowEma = ta.ema(close, params.slowLength || 20);\n" +
-        "const macd = fastEma.map((v, i) => (v !== null && slowEma[i] !== null) ? v - slowEma[i] : 0);\n" +
-        "const signal = ta.ema(macd, params.signalLength || 9);\n" +
-        "const rsiVal = ta.rsi(close, 14);\n" +
-        "const cciVal = ta.cci(candles, 20);\n" +
-        "const atrVal = ta.atr(14);\n\n" +
-        "function getFractalDimension(src, len) {\n" +
-        "  const res = new Array(src.length).fill(1.5);\n" +
-        "  for (let i = len - 1; i < src.length; i++) {\n" +
-        "    let hh = -Infinity, ll = Infinity;\n" +
-        "    for (let j = 0; j < len; j++) {\n" +
-        "      if (src[i - j] > hh) hh = src[i - j];\n" +
-        "      if (src[i - j] < ll) ll = src[i - j];\n" +
-        "    }\n" +
-        "    const hl2 = (hh + ll) / 2;\n" +
-        "    let sum = 0;\n" +
-        "    for (let j = 0; j < len; j++) sum += Math.abs(src[i - j] - hl2);\n" +
-        "    if (hh > ll && sum > 0) res[i] = 1 + (Math.log(sum / (hh - ll)) / Math.log(len));\n" +
-        "  }\n" +
-        "  return res;\n" +
-        "}\n\n" +
-        "const fdClose = getFractalDimension(close, 20);\n" +
-        "const fdHigh = getFractalDimension(high, 20);\n" +
-        "const fdLow = getFractalDimension(low, 20);\n\n" +
-        "const customOsc = new Array(candles.length).fill(0);\n" +
-        "const buySig = new Array(candles.length).fill(false);\n" +
-        "const sellSig = new Array(candles.length).fill(false);\n\n" +
-        "for (let i = 4; i < candles.length; i++) {\n" +
-        "  const m = macd[i] - (signal[i] || 0);\n" +
-        "  const a = atrVal[i] > 0 ? atrVal[i] : 1;\n" +
-        "  const r = rsiVal[i] !== null ? rsiVal[i] : 50;\n" +
-        "  const c = cciVal[i] !== null ? cciVal[i] : 0;\n" +
-        "  const osc = (m / a) + ((r - 50) / 10) + (c / 100) + (fdClose[i] - fdHigh[i]);\n" +
-        "  customOsc[i] = osc;\n" +
-        "  if (osc > 1 && r < 45 && c < -40 && fdClose[i] > fdHigh[i]) buySig[i] = true;\n" +
-        "  if (osc < -1 && r > 55 && c > 40 && fdClose[i] < fdLow[i]) sellSig[i] = true;\n" +
-        "}\n\n" +
-        "plot(customOsc, { name: 'Custom Oscillator', color: '#2563eb', width: 2 });\n" +
-        "hline(0, { color: '#64748b', dashed: true, label: 'Zero Line (0)' });\n" +
-        "plotshape(buySig, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'BUY' });\n" +
-        "plotshape(sellSig, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SELL' });\n"
-      ),
-      boiling_point: (
-        "// 3. Enhanced Bitcoin Boiling Point Indicator\n" +
-        "const MIN_ACCUMULATION_DAYS = params.minAccumulationDays || 240;\n" +
-        "const ema14 = ta.ema(close, 14);\n" +
-        "const priceTrend = close.map((c, i) => ema14[i] ? ((c - ema14[i]) / ema14[i]) * 100 : 0);\n" +
-        "const volumeMom = ta.rsi(volume, 14);\n" +
-        "const volumeChange = volume.map((v, i) => (i >= 20 && volume[i - 20]) ? ((v - volume[i - 20]) / volume[i - 20]) * 100 : 0);\n\n" +
-        "let accumulationDays = 0;\n" +
-        "const boilingPoint = new Array(candles.length).fill(0);\n" +
-        "const btcDominance = 55.0;\n\n" +
-        "for (let i = 0; i < candles.length; i++) {\n" +
-        "  if (volumeMom[i] > 50 && priceTrend[i] > 0) {\n" +
-        "    accumulationDays = Math.min(accumulationDays + 1, MIN_ACCUMULATION_DAYS);\n" +
-        "  } else {\n" +
-        "    accumulationDays = Math.max(accumulationDays - 1, 0);\n" +
-        "  }\n" +
-        "  const accComp = (accumulationDays / MIN_ACCUMULATION_DAYS) * 30;\n" +
-        "  const volComp = (((volumeMom[i] || 50) / 100 + volumeChange[i] / 100) / 2) * 25;\n" +
-        "  const priceComp = ((priceTrend[i] + 100) / 200) * 25;\n" +
-        "  const marketComp = (btcDominance / 100) * 20;\n" +
-        "  boilingPoint[i] = Math.min(100, Math.max(0, accComp + volComp + priceComp + marketComp));\n" +
-        "}\n\n" +
-        "const smaBp = ta.sma(boilingPoint, 50);\n" +
-        "const stdDev = ta.stdev(boilingPoint, 50);\n" +
-        "const lowerBound = smaBp.map((v, i) => Math.max(20, (v || 50) - (stdDev[i] || 10)));\n" +
-        "const upperBound = smaBp.map((v, i) => Math.min(80, (v || 50) + (stdDev[i] || 10)));\n\n" +
-        "const buySignals = ta.crossover(boilingPoint, lowerBound).map((b, i) => b && priceTrend[i] > 0);\n" +
-        "const sellSignals = ta.crossunder(boilingPoint, upperBound).map((s, i) => s && priceTrend[i] < 0);\n\n" +
-        "plot(boilingPoint, { name: 'Boiling Point', color: '#2563eb', width: 2 });\n" +
-        "plot(lowerBound, { name: 'Lower Bound', color: '#64748b', width: 1 });\n" +
-        "plot(upperBound, { name: 'Upper Bound', color: '#64748b', width: 1 });\n\n" +
-        "hline(80, { color: '#ef4444', dashed: true, label: 'სახიფათო ზონა (80)' });\n" +
-        "hline(60, { color: '#eab308', dashed: true, label: 'დუღილის ზონა (60)' });\n" +
-        "hline(40, { color: '#10b981', dashed: true, label: 'აკუმულაციის ზონა (40)' });\n\n" +
-        "plotshape(buySignals, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'ყიდვა (BUY)' });\n" +
-        "plotshape(sellSignals, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'გაყიდვა (SELL)' });\n"
-      ),
-      btc_confluence: (
-        "// 4. BTC Confluence Indicator\n" +
-        "const rsiVal = ta.rsi(close, 14);\n" +
-        "const macdData = ta.macd(close, 12, 26, 9);\n" +
-        "const macdNorm = close.map((c, i) => c ? ((macdData.macd[i] - macdData.signal[i]) / c) * 1000 + 50 : 50);\n" +
-        "const stochK = ta.stoch(close, high, low, 14);\n" +
-        "const stochRsiVal = ta.stoch(close, close, close, 14);\n" +
-        "const dmiData = ta.dmi(14);\n" +
-        "const dmiNorm = dmiData[0].map((p, i) => (p - dmiData[1][i] + 100) / 2);\n\n" +
-        "const kdjK = ta.sma(stochK, 9);\n" +
-        "const kdjD = ta.sma(kdjK, 3);\n" +
-        "const kdjNorm = kdjK.map((k, i) => ((3 * k - 2 * (kdjD[i] || k)) + 100) / 2);\n\n" +
-        "const adVals = ta.accdist;\n" +
-        "const adMin = ta.lowest(adVals, 14);\n" +
-        "const adMax = ta.highest(adVals, 14);\n" +
-        "const adNorm = adVals.map((v, i) => (adMax[i] !== adMin[i]) ? ((v - adMin[i]) / (adMax[i] - adMin[i])) * 100 : 50);\n\n" +
-        "const combined = close.map((_, i) => (\n" +
-        "  (rsiVal[i] || 50) * 0.15 +\n" +
-        "  (macdNorm[i] || 50) * 0.15 +\n" +
-        "  (stochK[i] || 50) * 0.15 +\n" +
-        "  (stochRsiVal[i] || 50) * 0.15 +\n" +
-        "  (dmiNorm[i] || 50) * 0.15 +\n" +
-        "  (kdjNorm[i] || 50) * 0.15 +\n" +
-        "  (adNorm[i] || 50) * 0.10\n" +
-        "));\n\n" +
-        "const longSig = ta.crossover(combined, params.osLevel || 20);\n" +
-        "const shortSig = ta.crossunder(combined, params.obLevel || 80);\n\n" +
-        "plot(combined, { name: 'Combined Confluence', color: '#2563eb', width: 2 });\n" +
-        "hline(params.obLevel || 80, { color: '#ef4444', dashed: true, label: 'Overbought (80)' });\n" +
-        "hline(params.osLevel || 20, { color: '#10b981', dashed: true, label: 'Oversold (20)' });\n" +
-        "plotshape(longSig, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'LONG' });\n" +
-        "plotshape(shortSig, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SHORT' });\n"
-      ),
-      btc_confluence_pi: (
-        "// 5. BTC Confluence Indicator with Pi Cycle 2\n" +
-        "const rsiVal = ta.rsi(close, 14);\n" +
-        "const macdData = ta.macd(close, 12, 26, 9);\n" +
-        "const macdNorm = close.map((c, i) => c ? ((macdData.macd[i] - macdData.signal[i]) / c) * 1000 + 50 : 50);\n" +
-        "const stochK = ta.stoch(close, high, low, 14);\n" +
-        "const stochRsiVal = ta.stoch(close, close, close, 14);\n" +
-        "const dmiData = ta.dmi(14);\n" +
-        "const dmiNorm = dmiData[0].map((p, i) => (p - dmiData[1][i] + 100) / 2);\n\n" +
-        "const kdjK = ta.sma(stochK, 9);\n" +
-        "const kdjD = ta.sma(kdjK, 3);\n" +
-        "const kdjNorm = kdjK.map((k, i) => ((3 * k - 2 * (kdjD[i] || k)) + 100) / 2);\n\n" +
-        "const adVals = ta.accdist;\n" +
-        "const adMin = ta.lowest(adVals, 14);\n" +
-        "const adMax = ta.highest(adVals, 14);\n" +
-        "const adNorm = adVals.map((v, i) => (adMax[i] !== adMin[i]) ? ((v - adMin[i]) / (adMax[i] - adMin[i])) * 100 : 50);\n\n" +
-        "const baseValue = close.map((_, i) => (\n" +
-        "  (rsiVal[i] || 50) * 0.15 + (macdNorm[i] || 50) * 0.15 + (stochK[i] || 50) * 0.15 +\n" +
-        "  (stochRsiVal[i] || 50) * 0.15 + (dmiNorm[i] || 50) * 0.15 + (kdjNorm[i] || 50) * 0.15 + (adNorm[i] || 50) * 0.10\n" +
-        "));\n\n" +
-        "const ma350 = ta.sma(close, 50);\n" +
-        "const ma111 = ta.sma(close, 16);\n" +
-        "const piTop = ta.crossover(ma111, ma350);\n" +
-        "const piBottom = ta.crossunder(ma111, ma350);\n\n" +
-        "const piNormalized = close.map((_, i) => {\n" +
-        "  if (ma111[i] && ma350[i]) {\n" +
-        "    const ratio = ma111[i] / ma350[i];\n" +
-        "    return (ratio - 0.9) * 100;\n" +
-        "  }\n" +
-        "  return 50;\n" +
-        "});\n\n" +
-        "const combined = baseValue.map((bv, i) => bv * 0.8 + (piNormalized[i] || 50) * 0.2);\n" +
-        "const longSig = ta.crossover(combined, 20).map((b, i) => b && !piTop[i]);\n" +
-        "const shortSig = ta.crossunder(combined, 80).map((s, i) => s || piTop[i]);\n\n" +
-        "plot(combined, { name: 'Combined Confluence', color: '#2563eb', width: 2 });\n" +
-        "plot(piNormalized, { name: 'Pi Cycle Line', color: '#a855f7', width: 1.2 });\n" +
-        "hline(80, { color: '#ef4444', dashed: true, label: 'Overbought (80)' });\n" +
-        "hline(20, { color: '#10b981', dashed: true, label: 'Oversold (20)' });\n" +
-        "plotshape(piTop, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'PI TOP' });\n" +
-        "plotshape(piBottom, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'PI BOTTOM' });\n" +
-        "plotshape(longSig, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'LONG' });\n" +
-        "plotshape(shortSig, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SHORT' });\n"
-      ),
-      global_liquidity: (
-        "// 6. Global Liquidity Index for Crypto\n" +
-        "const smaInput = params.smaLength || 14;\n" +
-        "const rocInput = params.rocLength || 14;\n\n" +
-        "const adjLiq = candles.map((c, i) => {\n" +
-        "  const t = c.time || (1500000000 + i * 86400);\n" +
-        "  const yearProg = (t - 1514764800) / (365.25 * 86400);\n" +
-        "  const cbLiq = 15.0 + 8.0 * Math.sin(Math.min(Math.PI, Math.max(0, (yearProg - 1.5) * 0.8))) + Math.max(0, yearProg - 2.0) * 0.4;\n" +
-        "  const cryptoFactor = Math.min(3.5, Math.max(0.3, (c.close / 30000) * 1.5));\n" +
-        "  return cbLiq * cryptoFactor * 0.54;\n" +
-        "});\n\n" +
-        "const smaLiq = ta.sma(adjLiq, smaInput);\n" +
-        "const rocLiq = ta.roc(adjLiq, rocInput);\n" +
-        "const smaRoc = ta.sma(rocLiq, smaInput);\n" +
-        "const plotVal = rocInput > 1 ? smaRoc : smaLiq;\n\n" +
-        "const oscHigh = ta.highest(plotVal, 90);\n" +
-        "const oscLow = ta.lowest(plotVal, 90);\n" +
-        "const osc = plotVal.map((v, i) => {\n" +
-        "  const h = oscHigh[i], l = oscLow[i];\n" +
-        "  return (h !== null && l !== null && h !== l) ? Math.min(100, Math.max(0, ((v - l) / (h - l)) * 100)) : 50;\n" +
-        "});\n\n" +
-        "const longSig = ta.crossover(osc, 20);\n" +
-        "const shortSig = ta.crossunder(osc, 80);\n\n" +
-        "plot(plotVal, { name: 'Global Liquidity', color: '#eab308', width: 2 });\n" +
-        "plot(osc, { name: 'Oscillator', color: '#4169e1', width: 2 });\n\n" +
-        "hline(100, { color: '#64748b', dashed: true, label: '100' });\n" +
-        "hline(80, { color: '#ef4444', dashed: true, label: 'Overbought (80)' });\n" +
-        "hline(20, { color: '#10b981', dashed: true, label: 'Oversold (20)' });\n" +
-        "hline(0, { color: '#64748b', dashed: true, label: '0' });\n\n" +
-        "plotshape(longSig, { location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'BUY' });\n" +
-        "plotshape(shortSig, { location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'SELL' });\n"
-      ),
-      global_m2: (
-        "// 7. Global M2 Money Supply (USD) with 10 SMA\n" +
-        "const globalM2 = candles.map((c, i) => {\n" +
-        "  const t = c.time || (1500000000 + i * 86400);\n" +
-        "  const years = (t - 1483228800) / (365.25 * 86400);\n" +
-        "  let baseM2 = 75 + years * 3.8;\n" +
-        "  if (years >= 3.0 && years <= 4.5) {\n" +
-        "    baseM2 += 8.0 * (1 - Math.cos(((years - 3.0) / 1.5) * Math.PI));\n" +
-        "  } else if (years > 4.5) {\n" +
-        "    baseM2 += 16.0 - Math.min(6.0, (years - 4.5) * 3.0) + (years - 5.5) * 4.2;\n" +
-        "  }\n" +
-        "  return Math.round(baseM2 * 100) / 100;\n" +
-        "});\n\n" +
-        "const sma10 = ta.sma(globalM2, params.smaLength || 10);\n\n" +
-        "plot(globalM2, { name: 'Global M2 (Trillions USD)', color: '#2563eb', width: 2 });\n" +
-        "plot(sma10, { name: '10 SMA', color: '#f97316', width: 2 });\n" +
-        "hline(100, { color: '#64748b', dashed: true, label: '100T USD Baseline' });\n"
-      ),
-      uvov: (
-        "// 8. Undervalued-Overvalued Indicator (UV-OV)\n" +
-        "const length = params.length || 20;\n" +
-        "const overBought = params.overBought || 70;\n" +
-        "const overSold = params.overSold || 30;\n\n" +
-        "const ma = ta.sma(close, length);\n" +
-        "const stdev = ta.stdev(close, length);\n" +
-        "const uv_ov = close.map((c, i) => {\n" +
-        "  if (!ma[i] || ma[i] <= 0) return 50;\n" +
-        "  const sd = (stdev[i] && stdev[i] > 0) ? stdev[i] : (ma[i] * 0.03);\n" +
-        "  const z = (c - ma[i]) / (2 * sd);\n" +
-        "  return Math.max(0, Math.min(100, 50 + z * 50));\n" +
-        "});\n\n" +
-        "plot(uv_ov, { name: 'UV-OV', color: '#2563eb', width: 2 });\n" +
-        "hline(overBought, { color: '#ef4444', dashed: true, label: `Overbought (${overBought})` });\n" +
-        "hline(50, { color: '#64748b', dashed: true, label: 'Fair Value (50)' });\n" +
-        "hline(overSold, { color: '#10b981', dashed: true, label: `Oversold (${overSold})` });\n"
-      ),
-      halving_profit: (
-        "// 9. Bitcoin Halving Cycle Profit (Overlay)\n" +
-        "const halvings = [\n" +
-        "  { time: 1354060800, name: '1st Halving ⛏' },\n" +
-        "  { time: 1468022400, name: '2nd Halving ⛏⛏' },\n" +
-        "  { time: 1589155200, name: '3rd Halving ⛏⛏⛏' },\n" +
-        "  { time: 1713565200, name: '4th Halving ⛏⛏⛏⛏' }\n" +
-        "];\n\n" +
-        "const upperZone = new Array(candles.length).fill(null);\n" +
-        "const lowerZone = new Array(candles.length).fill(null);\n\n" +
-        "for (let i = 0; i < candles.length; i++) {\n" +
-        "  const t = candles[i].time;\n" +
-        "  for (const h of halvings) {\n" +
-        "    if (t >= h.time + 280 * 86400 && t <= h.time + 560 * 86400) {\n" +
-        "      upperZone[i] = candles[i].high * 1.02;\n" +
-        "      lowerZone[i] = candles[i].low * 0.98;\n" +
-        "      break;\n" +
-        "    }\n" +
-        "  }\n" +
-        "}\n\n" +
-        "plotBand(upperZone, lowerZone, { name: 'Halving Profit Zone', color: '#10b981', fill: 'rgba(16, 185, 129, 0.12)' });\n"
-      ),
-      sentiment_extreme: (
-        "// 10. Bloodbath & Tattoo Sentiment Index (Contrarian Climax Detector)\n" +
-        "// @version=5\n" +
-        "indicator('Bloodbath & Tattoo Sentiment', overlay=false)\n" +
-        "length = input.int(20, 'Length')\n" +
-        "rsiLength = input.int(14, 'RSI Length')\n" +
-        "bloodLevel = input.int(15, 'Bloodbath Level (≤ 15)')\n" +
-        "tattooLevel = input.int(85, 'Tattoo Level (≥ 85)')\n"
-      )
+    const presetIdMap = {
+      ema_cross: 1,
+      keltner: 2,
+      momentum: 3,
+      adapt_efv: 4,
+      fractal_harmonic: 5,
+      boiling_point: 6,
+      btc_confluence: 7,
+      btc_confluence_pi: 8,
+      global_liquidity: 9,
+      global_m2: 10,
+      uvov: 11,
+      halving_profit: 12,
+      sentiment_extreme: 13
     };
 
+    const presets = {};
+    for (const [key, id] of Object.entries(presetIdMap)) {
+      const match = DEFAULT_STATIC_SCRIPTS.find(s => s.id === id);
+      presets[key] = match ? match.code : "";
+    }
     presets.uv_ov = presets.uvov;
 
     scriptEditor.value = presets.ema_cross;
@@ -5740,20 +5479,20 @@
       { id: 'ind-wma-20', type: 'WMA', overlay: true, params: { length: 20, color: '#14b8a6', width: 1.8 } },
       { id: 'ind-hma-9', type: 'HMA', overlay: true, params: { length: 9, color: '#8b5cf6', width: 2.0 } },
       { id: 'ind-bb-20', type: 'BB', overlay: true, params: { length: 20, mult: 2.0, color: '#06b6d4' } },
-      { id: 'ind-keltner-20', type: 'KELTNER', overlay: true, params: { length: 20, mult: 2.0, color: '#3b82f6' } },
+      { id: 'ind-keltner-20', type: 'KELTNER', overlay: true, params: { length: 20, mult: 1.5, atrPeriod: 10, color: '#3b82f6' } },
       { id: 'ind-donchian-20', type: 'DONCHIAN', overlay: true, params: { length: 20, color: '#f59e0b' } },
       { id: 'ind-gaussian', type: 'GAUSSIAN', overlay: true, params: { period: 144, poles: 4, mult: 1.414 } },
       { id: 'ind-vwap', type: 'VWAP', overlay: true, params: { color: '#00e5ff', width: 1.8 } },
       { id: 'ind-supertrend', type: 'SUPERTREND', overlay: true, params: { atrPeriod: 10, factor: 3.0 } },
-      { id: 'ind-sar', type: 'SAR', overlay: true, params: { step: 0.02, maxStep: 0.2, color: '#eab308' } },
-      { id: 'ind-ichimoku', type: 'ICHIMOKU', overlay: true, params: { convPeriod: 9, basePeriod: 26, spanBPeriod: 52, displacement: 26 } },
+      { id: 'ind-sar', type: 'SAR', overlay: true, params: { step: 0.02, maxStep: 0.2 } },
+      { id: 'ind-ichimoku', type: 'ICHIMOKU', overlay: true, params: { conversionPeriods: 9, basePeriods: 26, spanPeriods: 52, displacement: 26 } },
       { id: 'ind-pivots', type: 'PIVOTS', overlay: true, params: { leftBars: 8, rightBars: 8 } },
       { id: 'ind-vpvr', special: 'vpvr' },
       { id: 'ind-ob-walls', special: 'obWalls' },
 
       // Sub-pane Oscillators (13)
       { id: 'ind-rsi', type: 'RSI', overlay: false, params: { length: 14, color: '#f7931a', overbought: 70, oversold: 30 } },
-      { id: 'ind-stoch', type: 'STOCH', overlay: false, params: { kPeriod: 14, dPeriod: 3, smooth: 3 } },
+      { id: 'ind-stoch', type: 'STOCH', overlay: false, params: { period: 14, smoothK: 3, smoothD: 3 } },
       { id: 'ind-stoch-rsi', type: 'STOCH_RSI', overlay: false, params: { rsiPeriod: 14, stochPeriod: 14, kSmooth: 3, dSmooth: 3 } },
       { id: 'ind-macd', type: 'MACD', overlay: false, params: { fast: 12, slow: 26, signal: 9 } },
       { id: 'ind-cci', type: 'CCI', overlay: false, params: { length: 20 } },
@@ -5863,7 +5602,7 @@
     }
 
     // Synchronize Indicator Checkboxes with the active pane
-    function syncIndicatorModalWithActivePane() {
+    function _applyActivePaneToIndicatorModal() {
       const activePane = state.panes[state.activeSlotIndex];
       if (!activePane) return;
       indMappings.forEach(mapping => {
@@ -5950,7 +5689,7 @@
     });
 
     syncIndicatorModalFn = () => {
-      syncIndicatorModalWithActivePane();
+      _applyActivePaneToIndicatorModal();
       updateIndicatorsActiveCount();
       if (indSearchInput) {
         indSearchInput.value = '';
@@ -5966,7 +5705,7 @@
     }
 
     // Initial sync of indicator checkboxes & active count
-    syncIndicatorModalWithActivePane();
+    _applyActivePaneToIndicatorModal();
     updateIndicatorsActiveCount();
 
     // Feature 3: Export Indicator values as CSV
@@ -6048,9 +5787,9 @@
             indColumns.push({ label: `BB Upper(${len}, ${mult})`, values: res.upper });
             indColumns.push({ label: `BB Lower(${len}, ${mult})`, values: res.lower });
           } else if (type === 'STOCH') {
-            const p = params.period || 14;
-            const kSm = params.smoothK || 3;
-            const dSm = params.smoothD || 3;
+            const p = params.period || params.length || params.kPeriod || 14;
+            const kSm = params.smoothK || params.smooth || 3;
+            const dSm = params.smoothD || params.dPeriod || 3;
             const res = IndicatorsEngine.stochastic(candles, p, kSm, dSm);
             indColumns.push({ label: `Stoch %K(${p})`, values: res.k });
             indColumns.push({ label: `Stoch %D(${p})`, values: res.d });
@@ -6068,7 +5807,7 @@
           } else if (type === 'OBV') {
             indColumns.push({ label: 'OBV', values: IndicatorsEngine.obv(candles) });
           } else if (type === 'CCI') {
-            const p = params.period || 20;
+            const p = params.length || params.period || 20;
             indColumns.push({ label: `CCI(${p})`, values: IndicatorsEngine.cci(candles, p) });
           } else if (type === 'WILLIAMS' || type === 'WILLIAMS_R') {
             const p = params.length || 14;
@@ -6088,10 +5827,21 @@
             const p = params.length || 20;
             indColumns.push({ label: `CMF(${p})`, values: IndicatorsEngine.cmf(candles, p) });
           } else if (type === 'GAUSSIAN') {
-            const p = params.length || params.period || 20;
+            const p = params.period || params.length || 144;
             const poles = params.poles || 4;
             indColumns.push({ label: `Gaussian Filter(${p}, ${poles})`, values: IndicatorsEngine.gaussianFilter(closes, p, poles) });
-          } else if (type === 'SUPERTREND') {
+          } else if (type === 'SAR') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Step (Acceleration Factor)</label>
+          <input type="number" id="ind-set-sar-step" class="form-input" step="0.005" min="0.001" max="0.5" value="${p.step || 0.02}">
+        </div>
+        <div class="field">
+          <label>Maximum Step</label>
+          <input type="number" id="ind-set-sar-max" class="form-input" step="0.01" min="0.01" max="1.0" value="${p.maxStep || 0.20}">
+        </div>
+      `;
+    } else if (type === 'SUPERTREND') {
             const p = params.atrPeriod || params.period || 10;
             const f = params.factor || 3.0;
             const st = IndicatorsEngine.supertrend(candles, p, f);
@@ -6100,7 +5850,7 @@
             const sarData = IndicatorsEngine.parabolicSar(candles, params.step || 0.02, params.maxStep || 0.20);
             indColumns.push({ label: 'Parabolic SAR', values: sarData.map(s => s ? s.sar : null) });
           } else if (type === 'KELTNER') {
-            const len = params.length || 20;
+            const len = params.length || params.period || 20;
             const mult = params.mult || 1.5;
             const res = IndicatorsEngine.keltnerChannels(candles, len, mult, params.atrPeriod || 10);
             indColumns.push({ label: `Keltner Middle(${len})`, values: res.middle });
@@ -6262,22 +6012,7 @@
       try {
         let cached = safeGetJSON('ocs.watchlist', []);
         if (cached && cached.length > 0) {
-          let cachedModified = false;
-          const cachedSyms = new Set(cached.map(item => (item.symbol || '').toUpperCase()));
-          for (const dw of DEFAULT_STATIC_WATCHLIST) {
-            if (!cachedSyms.has(dw.symbol.toUpperCase())) {
-              const suiIdx = cached.findIndex(i => (i.symbol || '').toUpperCase() === 'SUIUSDT');
-              if (suiIdx !== -1 && dw.symbol === 'ATOMUSDT') {
-                cached.splice(suiIdx + 1, 0, dw);
-              } else {
-                cached.push(dw);
-              }
-              cachedSyms.add(dw.symbol.toUpperCase());
-              cachedModified = true;
-            }
-          }
           cached = sortWatchlistBtcFirst(cached);
-          safeSetItem('ocs.watchlist', JSON.stringify(cached));
           state.watchlist = cached;
           renderWatchlist();
         }
@@ -6288,19 +6023,6 @@
       const resp = await apiFetch('/api/tickers');
       let data = await resp.json();
       if (Array.isArray(data) && data.length > 0) {
-        // Ensure default items like VVVUSDT and DIEMUSDT are present in watchlist
-        const dataSyms = new Set(data.map(item => (item.symbol || '').toUpperCase()));
-        for (const dw of DEFAULT_STATIC_WATCHLIST) {
-          if (!dataSyms.has(dw.symbol.toUpperCase())) {
-            const suiIdx = data.findIndex(i => (i.symbol || '').toUpperCase() === 'SUIUSDT');
-            if (suiIdx !== -1 && dw.symbol === 'ATOMUSDT') {
-              data.splice(suiIdx + 1, 0, dw);
-            } else {
-              data.push(dw);
-            }
-            dataSyms.add(dw.symbol.toUpperCase());
-          }
-        }
         const customOrder = safeGetJSON('ocs.watchlist_order', null);
         if (Array.isArray(customOrder) && customOrder.length > 0) {
           const map = new Map(data.map(i => [i.symbol, i]));
@@ -7296,15 +7018,15 @@
       fieldsHtml += `
         <div class="field">
           <label>Conversion Line Periods (Tenkan)</label>
-          <input type="number" id="ind-set-ichi-conv" class="form-input" min="1" max="100" value="${p.conversionPeriods || 9}">
+          <input type="number" id="ind-set-ichi-conv" class="form-input" min="1" max="100" value="${p.conversionPeriods || p.convPeriod || 9}">
         </div>
         <div class="field">
           <label>Base Line Periods (Kijun)</label>
-          <input type="number" id="ind-set-ichi-base" class="form-input" min="1" max="200" value="${p.basePeriods || 26}">
+          <input type="number" id="ind-set-ichi-base" class="form-input" min="1" max="200" value="${p.basePeriods || p.basePeriod || 26}">
         </div>
         <div class="field">
           <label>Leading Span B Periods (Senkou Span B)</label>
-          <input type="number" id="ind-set-ichi-span" class="form-input" min="1" max="500" value="${p.spanPeriods || 52}">
+          <input type="number" id="ind-set-ichi-span" class="form-input" min="1" max="500" value="${p.spanPeriods || p.spanBPeriod || 52}">
         </div>
         <div class="field">
           <label>Displacement</label>
@@ -7339,15 +7061,15 @@
       fieldsHtml += `
         <div class="field">
           <label>%K Period</label>
-          <input type="number" id="ind-set-stoch-k" class="form-input" min="1" max="100" value="${p.period || 14}">
+          <input type="number" id="ind-set-stoch-k" class="form-input" min="1" max="100" value="${p.period || p.kPeriod || 14}">
         </div>
         <div class="field">
           <label>%K Smoothing</label>
-          <input type="number" id="ind-set-stoch-ksm" class="form-input" min="1" max="50" value="${p.smoothK || 3}">
+          <input type="number" id="ind-set-stoch-ksm" class="form-input" min="1" max="50" value="${p.smoothK || p.smooth || 3}">
         </div>
         <div class="field">
           <label>%D Smoothing</label>
-          <input type="number" id="ind-set-stoch-dsm" class="form-input" min="1" max="50" value="${p.smoothD || 3}">
+          <input type="number" id="ind-set-stoch-dsm" class="form-input" min="1" max="50" value="${p.smoothD || p.dPeriod || 3}">
         </div>
       `;
     } else if (type === 'EMA_CROSS') {
@@ -7375,6 +7097,14 @@
           <div class="field">
             <label>Multiplier</label>
             <input type="number" id="ind-set-mult" class="form-input" step="0.1" min="0.1" max="10" value="${p.mult || 2.0}">
+          </div>
+        `;
+      }
+      if (type === 'KELTNER') {
+        fieldsHtml += `
+          <div class="field">
+            <label>ATR Period</label>
+            <input type="number" id="ind-set-keltner-atr" class="form-input" min="1" max="100" value="${p.atrPeriod || 10}">
           </div>
         `;
       }
@@ -7560,10 +7290,15 @@
         const b = parseInt(dialog.querySelector('#ind-set-ichi-base')?.value);
         const s = parseInt(dialog.querySelector('#ind-set-ichi-span')?.value);
         const d = parseInt(dialog.querySelector('#ind-set-ichi-disp')?.value);
-        if (!isNaN(c)) p.conversionPeriods = c;
-        if (!isNaN(b)) p.basePeriods = b;
-        if (!isNaN(s)) p.spanPeriods = s;
+        if (!isNaN(c)) { p.conversionPeriods = c; p.convPeriod = c; }
+        if (!isNaN(b)) { p.basePeriods = b; p.basePeriod = b; }
+        if (!isNaN(s)) { p.spanPeriods = s; p.spanBPeriod = s; }
         if (!isNaN(d)) p.displacement = d;
+      } else if (type === 'SAR') {
+        const st = parseFloat(dialog.querySelector('#ind-set-sar-step')?.value);
+        const mst = parseFloat(dialog.querySelector('#ind-set-sar-max')?.value);
+        if (!isNaN(st)) p.step = st;
+        if (!isNaN(mst)) p.maxStep = mst;
       } else if (type === 'PIVOTS') {
         const pt = dialog.querySelector('#ind-set-piv-type')?.value;
         const tf = dialog.querySelector('#ind-set-piv-tf')?.value;
@@ -7573,9 +7308,9 @@
         const per = parseInt(dialog.querySelector('#ind-set-stoch-k')?.value);
         const k = parseInt(dialog.querySelector('#ind-set-stoch-ksm')?.value);
         const d = parseInt(dialog.querySelector('#ind-set-stoch-dsm')?.value);
-        if (!isNaN(per)) p.period = per;
-        if (!isNaN(k)) p.smoothK = k;
-        if (!isNaN(d)) p.smoothD = d;
+        if (!isNaN(per)) { p.period = per; p.kPeriod = per; }
+        if (!isNaN(k)) { p.smoothK = k; p.smooth = k; }
+        if (!isNaN(d)) { p.smoothD = d; p.dPeriod = d; }
       } else if (type === 'EMA_CROSS') {
         const f = parseInt(dialog.querySelector('#ind-set-cross-fast')?.value);
         const s = parseInt(dialog.querySelector('#ind-set-cross-slow')?.value);
@@ -7587,7 +7322,16 @@
           const val = parseInt(lenInput.value);
           if (!isNaN(val)) {
             p.length = val;
+            p.period = val;
             ind.length = val;
+            ind.period = val;
+          }
+        }
+        if (type === 'KELTNER') {
+          const atrInput = dialog.querySelector('#ind-set-keltner-atr');
+          if (atrInput) {
+            const val = parseInt(atrInput.value);
+            if (!isNaN(val)) p.atrPeriod = val;
           }
         }
         const multInput = dialog.querySelector('#ind-set-mult');

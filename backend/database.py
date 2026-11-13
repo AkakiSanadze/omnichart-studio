@@ -27,7 +27,6 @@ def get_db_connection(db_path: str = None) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(target_path), exist_ok=True)
     conn = sqlite3.connect(target_path, timeout=15.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
     return conn
 
@@ -537,6 +536,7 @@ DEFAULT_SCRIPTS = [
 def init_db(db_path: str = None) -> None:
     conn = get_db_connection(db_path)
     try:
+        conn.execute("PRAGMA journal_mode=WAL;")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS workspaces (
@@ -621,6 +621,11 @@ def init_db(db_path: str = None) -> None:
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (symbol, interval)
             );
+
+            CREATE TABLE IF NOT EXISTS app_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             """
         )
 
@@ -667,44 +672,50 @@ def init_db(db_path: str = None) -> None:
                 ("Multi-Timeframe Quad (2x2)", json.dumps(DEFAULT_THEME), json.dumps(DEFAULT_PANES), now)
             )
 
-        # Seed watchlist if empty or ensure new default cryptos (VVVUSDT, DIEMUSDT) are present
-        wl_count = conn.execute("SELECT COUNT(*) FROM watchlist").fetchone()[0]
-        if wl_count == 0:
-            conn.executemany(
-                """
-                INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                DEFAULT_WATCHLIST
-            )
-        else:
-            for item in [
-                ("VVVUSDT", "Venice Token / USDT", "CRYPTO", "BYBIT", 2),
-                ("DIEMUSDT", "Diem / USD", "CRYPTO", "COINGECKO", 3),
-            ]:
-                conn.execute(
+        # Seed watchlist versioned
+        seed_row = conn.execute("SELECT value FROM app_meta WHERE key = 'watchlist_seed_version'").fetchone()
+        seed_ver = int(seed_row[0]) if (seed_row and str(seed_row[0]).isdigit()) else 0
+        if seed_ver < 2:
+            wl_count = conn.execute("SELECT COUNT(*) FROM watchlist").fetchone()[0]
+            if wl_count == 0:
+                conn.executemany(
                     """
                     INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order)
                     VALUES (?, ?, ?, ?, ?)
                     """,
-                    item
+                    DEFAULT_WATCHLIST
                 )
-            # Ensure ATOMUSDT is present right after SUIUSDT
-            atom_exists = conn.execute("SELECT COUNT(*) FROM watchlist WHERE symbol = 'ATOMUSDT'").fetchone()[0]
-            if not atom_exists:
-                sui_row = conn.execute("SELECT sort_order FROM watchlist WHERE symbol = 'SUIUSDT'").fetchone()
-                if sui_row is not None:
-                    sui_order = sui_row[0]
-                    conn.execute("UPDATE watchlist SET sort_order = sort_order + 1 WHERE sort_order > ?", (sui_order,))
+            else:
+                for item in [
+                    ("VVVUSDT", "Venice Token / USDT", "CRYPTO", "BYBIT", 2),
+                    ("DIEMUSDT", "Diem / USD", "CRYPTO", "COINGECKO", 3),
+                ]:
                     conn.execute(
-                        "INSERT INTO watchlist (symbol, display_name, category, source, sort_order) VALUES (?, ?, ?, ?, ?)",
-                        ("ATOMUSDT", "Cosmos Hub / USDT", "CRYPTO", "BINANCE", sui_order + 1)
+                        """
+                        INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        item
                     )
-                else:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order) VALUES (?, ?, ?, ?, ?)",
-                        ("ATOMUSDT", "Cosmos Hub / USDT", "CRYPTO", "BINANCE", 13)
-                    )
+                # Ensure ATOMUSDT is present right after SUIUSDT
+                atom_exists = conn.execute("SELECT COUNT(*) FROM watchlist WHERE symbol = 'ATOMUSDT'").fetchone()[0]
+                if not atom_exists:
+                    sui_row = conn.execute("SELECT sort_order FROM watchlist WHERE symbol = 'SUIUSDT'").fetchone()
+                    if sui_row is not None:
+                        sui_order = sui_row[0]
+                        conn.execute("UPDATE watchlist SET sort_order = sort_order + 1 WHERE sort_order > ?", (sui_order,))
+                        conn.execute(
+                            "INSERT INTO watchlist (symbol, display_name, category, source, sort_order) VALUES (?, ?, ?, ?, ?)",
+                            ("ATOMUSDT", "Cosmos Hub / USDT", "CRYPTO", "BINANCE", sui_order + 1)
+                        )
+                    else:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order) VALUES (?, ?, ?, ?, ?)",
+                            ("ATOMUSDT", "Cosmos Hub / USDT", "CRYPTO", "BINANCE", 13)
+                        )
+            conn.execute(
+                "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '2')"
+            )
 
         # Seed starter custom scripts / ensure default custom scripts exist
         for sc in DEFAULT_SCRIPTS:
@@ -1236,16 +1247,18 @@ def update_paper_trade_levels(trade_id: int, entry_price: float = _UNSET, sl_pri
         else:
             new_tp = row["tp_price"]
 
-        side = row["side"]
+        side = str(row["side"] or "").upper()
+        is_long = side in ("LONG", "BUY")
+        is_short = side in ("SHORT", "SELL")
         if new_sl is not None:
-            if side == "LONG" and new_sl > new_entry:
+            if is_long and new_sl > new_entry:
                 raise ValueError(f"slPrice ({new_sl}) cannot be greater than entryPrice ({new_entry}) for LONG")
-            if side == "SHORT" and new_sl < new_entry:
+            if is_short and new_sl < new_entry:
                 raise ValueError(f"slPrice ({new_sl}) cannot be less than entryPrice ({new_entry}) for SHORT")
         if new_tp is not None:
-            if side == "LONG" and new_tp < new_entry:
+            if is_long and new_tp < new_entry:
                 raise ValueError(f"tpPrice ({new_tp}) cannot be less than entryPrice ({new_entry}) for LONG")
-            if side == "SHORT" and new_tp > new_entry:
+            if is_short and new_tp > new_entry:
                 raise ValueError(f"tpPrice ({new_tp}) cannot be greater than entryPrice ({new_entry}) for SHORT")
 
         conn.execute(
@@ -1692,7 +1705,7 @@ def import_full_backup(payload: dict, db_path: str = None) -> dict:
                     (
                         tr.get("id"),
                         str(tr.get("symbol")).upper(),
-                        str(tr.get("side")).upper(),
+                        ("LONG" if str(tr.get("side") or "").upper() in ("LONG", "BUY") else ("SHORT" if str(tr.get("side") or "").upper() in ("SHORT", "SELL") else str(tr.get("side") or "").upper())),
                         tr.get("order_type", tr.get("orderType", "MARKET")),
                         float(tr.get("entry_price", tr.get("entryPrice", 0.0))),
                         float(tr.get("qty", 1.0)),
