@@ -599,6 +599,47 @@ console.log('Testing OmniChart Indicators Engine...');
   assert.strictEqual(optResTrunc.totalRuns, 64, 'Total runs must be capped at 64');
 
   console.log('✔ Phase 5 Sandbox security, ADX Wilder, Gaussian, ta.cci/mfi & Optimizer tests passed');
+
+  // 6) BTC Apex Cycle Adaptive Strategy (Daily & Intraday modes + Optimizer)
+  const fs = require('fs');
+  const path = require('path');
+  const appJsText = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+  const apexMatch = appJsText.match(/name:\s*"BTC Apex Cycle Adaptive"[\s\S]*?code:\s*\(([\s\S]*?)\),\s*updatedAt:/);
+  assert(apexMatch && apexMatch[1], 'BTC Apex Cycle Adaptive script must exist in web/app.js');
+  const apexCode = new Function('return (' + apexMatch[1] + ')')();
+
+  // Synthetic 250-bar Daily bull->bear cycle
+  const dailyCycle = [];
+  for (let i = 0; i < 250; i++) {
+    const px = i < 140 ? (10000 + i * 250 + Math.sin(i * 0.25) * 400) : (45000 - (i - 140) * 220 + Math.sin(i * 0.25) * 400);
+    dailyCycle.push({
+      time: 1700000000 + i * 86400,
+      open: px - 80,
+      high: px + 260,
+      low: px - 260,
+      close: px,
+      volume: 1000 + (i % 15) * 80
+    });
+  }
+  const apexDailyBt = IndicatorsEngine.runStrategyBacktest(apexCode, dailyCycle, { initialCapital: 10000, feeRate: 0.0006 });
+  assert(apexDailyBt.success, 'BTC Apex Cycle Adaptive Daily backtest must succeed');
+  assert(apexDailyBt.totalTrades >= 1, 'BTC Apex Cycle Adaptive Daily must generate trades on trend cycle');
+  assert(apexDailyBt.netProfit > 0, `BTC Apex Cycle Adaptive Daily should be profitable on clear cycle, got ${apexDailyBt.netProfit}`);
+  assert(apexDailyBt.plots.some(p => p.name === 'Apex Fast EMA'), 'Daily mode must plot Apex Fast EMA');
+
+  // Synthetic 260-bar 4H swing cycle
+  const swing4h = dailyCycle.concat(dailyCycle.slice(0, 10)).map((c, idx) => ({
+    ...c,
+    time: 1700000000 + idx * 14400
+  }));
+  const apex4hBt = IndicatorsEngine.runStrategyBacktest(apexCode, swing4h, { initialCapital: 10000, feeRate: 0.0006 });
+  assert(apex4hBt.success, 'BTC Apex Cycle Adaptive 4H backtest must succeed');
+  assert(apex4hBt.plots.some(p => p.name === 'Apex HMA'), 'Intraday mode must plot Apex HMA');
+
+  // Optimizer grid check
+  const apexOpt = IndicatorsEngine.optimizeStrategy(apexCode, dailyCycle, { fastLen: [14, 16], longTrail: [4.0, 4.5] }, { initialCapital: 10000 });
+  assert(apexOpt.success && apexOpt.totalRuns === 4 && apexOpt.best, 'BTC Apex Cycle Adaptive optimizer sweep must succeed');
+  console.log(`✔ BTC Apex Cycle Adaptive tests passed (Daily Net=$${apexDailyBt.netProfit}, trades=${apexDailyBt.totalTrades}, 4H success=true)`);
 }
 
 console.log('\nAll Indicator, Math, Security & 10 Custom Indicators test suites passed successfully! 🎉');

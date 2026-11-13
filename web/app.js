@@ -755,6 +755,109 @@
         "wickConfirm = input.bool(true, 'Require Wick Absorption / Reversal')\n"
       ),
       updatedAt: new Date().toISOString()
+    },
+    {
+      id: 14,
+      name: "BTC Apex Cycle Adaptive",
+      overlay: true,
+      enabled: false,
+      params: { fastLen: 16, slowLen: 50, longTrail: 4.5, euphoriaTrail: 5.5, shortTrail: 2.8, hmaLen: 34 },
+      code: (
+        "// BTC Apex Cycle Adaptive Strategy (Daily Cycle + Intraday HMA-MACD Momentum)\n" +
+        "const n = close.length;\n" +
+        "const dt = n > 1 ? Math.max(60, time[1] - time[0]) : 86400;\n" +
+        "const isDailyOrHigher = dt >= 86400;\n" +
+        "const isSwing4h = dt >= 14400 && dt < 86400;\n\n" +
+        "const fastLen = params.fastLen || 16;\n" +
+        "const slowLen = params.slowLen || 50;\n" +
+        "const macroLen = params.macroLen || (isDailyOrHigher ? 120 : (isSwing4h ? 200 : 100));\n" +
+        "const adxMin = params.adxMin || (isDailyOrHigher ? 15 : 18);\n" +
+        "const longTrail = params.longTrail || 4.5;\n" +
+        "const euphoriaTrail = params.euphoriaTrail || 5.5;\n" +
+        "const euphoriaRsi = params.euphoriaRsi || 75;\n" +
+        "const shortTrail = params.shortTrail || 2.8;\n" +
+        "const hmaLen = params.hmaLen || 34;\n" +
+        "const atrMult = params.atrMult || (isSwing4h ? 2.5 : 3.5);\n" +
+        "const allowShort = params.allowShort !== undefined ? Boolean(params.allowShort) : (isDailyOrHigher || isSwing4h);\n\n" +
+        "const buySig = new Array(n).fill(false);\n" +
+        "const sellSig = new Array(n).fill(false);\n" +
+        "const closeSig = new Array(n).fill(false);\n\n" +
+        "const atrArr = ta.atr(14);\n" +
+        "const dmiRes = ta.dmi(14);\n" +
+        "const adxArr = dmiRes.adx;\n" +
+        "const pdi = dmiRes.plusDI;\n" +
+        "const mdi = dmiRes.minusDI;\n" +
+        "const macro = ta.ema(close, macroLen);\n\n" +
+        "if (isDailyOrHigher) {\n" +
+        "  const fast = ta.ema(close, fastLen);\n" +
+        "  const slow = ta.ema(close, slowLen);\n" +
+        "  const r = ta.rsi(close, 14);\n" +
+        "  let pos = 0, trail = 0, pending = 0, peakRsi = 0;\n" +
+        "  for (let i = 1; i < n - 1; i++) {\n" +
+        "    if (pending === 9) { pos = 0; trail = 0; peakRsi = 0; }\n" +
+        "    else if (pending === 1 && pos === 0) { pos = 1; trail = open[i] - (atrArr[i] || 0) * longTrail; peakRsi = r[i] || 50; }\n" +
+        "    else if (pending === -1 && pos === 0) { pos = -1; trail = open[i] + (atrArr[i] || 0) * shortTrail; peakRsi = r[i] || 50; }\n" +
+        "    pending = 0;\n" +
+        "    if (i < Math.max(slowLen, 30) || fast[i] === null || slow[i] === null || atrArr[i] === null || adxArr[i] === null || r[i] === null) continue;\n" +
+        "    const a = atrArr[i];\n" +
+        "    const macroVal = macro[i] !== null ? macro[i] : slow[i];\n" +
+        "    if (pos === 1) {\n" +
+        "      if (r[i] > peakRsi) peakRsi = r[i];\n" +
+        "      const mult = (peakRsi >= euphoriaRsi) ? euphoriaTrail : longTrail;\n" +
+        "      trail = Math.max(trail, high[i] - a * mult);\n" +
+        "      const crossDn = fast[i] < slow[i] && fast[i - 1] >= slow[i - 1];\n" +
+        "      if (close[i] < trail || crossDn) { closeSig[i] = true; pending = 9; }\n" +
+        "    } else if (pos === -1) {\n" +
+        "      if (r[i] < peakRsi) peakRsi = r[i];\n" +
+        "      const mult = (peakRsi <= (100 - euphoriaRsi)) ? euphoriaTrail : shortTrail;\n" +
+        "      trail = Math.min(trail, low[i] + a * mult);\n" +
+        "      const crossUp = fast[i] > slow[i] && fast[i - 1] <= slow[i - 1];\n" +
+        "      if (close[i] > trail || crossUp || close[i] > macroVal) { closeSig[i] = true; pending = 9; }\n" +
+        "    } else {\n" +
+        "      const bullTrend = fast[i] > slow[i] && close[i] > slow[i] && adxArr[i] >= adxMin && pdi[i] > mdi[i];\n" +
+        "      const bearTrend = allowShort && fast[i] < slow[i] && close[i] < slow[i] && close[i] < macroVal && adxArr[i] >= (adxMin + 4) && mdi[i] > pdi[i];\n" +
+        "      if (bullTrend) { buySig[i] = true; pending = 1; }\n" +
+        "      else if (bearTrend) { sellSig[i] = true; pending = -1; }\n" +
+        "    }\n" +
+        "  }\n" +
+        "  plot(fast, { name: 'Apex Fast EMA', color: '#10b981' });\n" +
+        "  plot(slow, { name: 'Apex Slow EMA', color: '#f59e0b' });\n" +
+        "  plot(macro, { name: 'Apex Macro EMA', color: '#6366f1' });\n" +
+        "} else {\n" +
+        "  const h = ta.hma(close, hmaLen);\n" +
+        "  const m = ta.macd(close, 12, 26, 9);\n" +
+        "  let pos = 0, trail = 0, pending = 0;\n" +
+        "  for (let i = 2; i < n - 1; i++) {\n" +
+        "    if (pending === 9) { pos = 0; trail = 0; }\n" +
+        "    else if (pending === 1 && pos === 0) { pos = 1; trail = open[i] - (atrArr[i] || 0) * atrMult; }\n" +
+        "    else if (pending === -1 && pos === 0) { pos = -1; trail = open[i] + (atrArr[i] || 0) * atrMult; }\n" +
+        "    pending = 0;\n" +
+        "    if (i < macroLen || h[i] === null || h[i - 1] === null || h[i - 2] === null || macro[i] === null || m.hist[i] === null || atrArr[i] === null || adxArr[i] === null) continue;\n" +
+        "    const a = atrArr[i];\n" +
+        "    const hTurnUp = h[i] > h[i - 1] && h[i - 1] <= h[i - 2];\n" +
+        "    const hTurnDn = h[i] < h[i - 1] && h[i - 1] >= h[i - 2];\n" +
+        "    if (pos === 1) {\n" +
+        "      trail = Math.max(trail, high[i] - a * atrMult);\n" +
+        "      if (close[i] < trail || (h[i] < h[i - 1] && m.hist[i] < 0)) { closeSig[i] = true; pending = 9; }\n" +
+        "    } else if (pos === -1) {\n" +
+        "      trail = Math.min(trail, low[i] + a * atrMult);\n" +
+        "      if (close[i] > trail || (h[i] > h[i - 1] && m.hist[i] > 0)) { closeSig[i] = true; pending = 9; }\n" +
+        "    } else {\n" +
+        "      if (hTurnUp && close[i] > macro[i] && m.hist[i] > 0 && adxArr[i] >= adxMin) { buySig[i] = true; pending = 1; }\n" +
+        "      else if (allowShort && hTurnDn && close[i] < macro[i] && m.hist[i] < 0 && adxArr[i] >= adxMin) { sellSig[i] = true; pending = -1; }\n" +
+        "    }\n" +
+        "  }\n" +
+        "  plot(h, { name: 'Apex HMA', color: '#10b981' });\n" +
+        "  plot(macro, { name: 'Apex Macro EMA', color: '#6366f1' });\n" +
+        "}\n\n" +
+        "strategy.entry('Long', strategy.long, buySig);\n" +
+        "if (allowShort) strategy.entry('Short', strategy.short, sellSig);\n" +
+        "strategy.close('All', closeSig);\n" +
+        "plotshape(buySig, { text: 'BUY', location: 'belowbar', color: '#10b981', shape: 'triangleup' });\n" +
+        "plotshape(sellSig, { text: 'SELL', location: 'abovebar', color: '#ef4444', shape: 'triangledown' });\n" +
+        "plotshape(closeSig, { text: 'EXIT', location: 'abovebar', color: '#f59e0b', shape: 'circle' });\n"
+      ),
+      updatedAt: new Date().toISOString()
     }
   ];
 
@@ -5093,7 +5196,8 @@
       global_m2: 10,
       uvov: 11,
       halving_profit: 12,
-      sentiment_extreme: 13
+      sentiment_extreme: 13,
+      btc_apex_adaptive: 14
     };
 
     const presets = {};
@@ -5110,7 +5214,7 @@
       if (code) {
         scriptEditor.value = code;
         inputScriptName.value = selectPreset.options[selectPreset.selectedIndex].text;
-        checkOverlay.checked = (selectPreset.value === 'ema_cross' || selectPreset.value === 'keltner' || selectPreset.value === 'halving_profit');
+        checkOverlay.checked = (selectPreset.value === 'ema_cross' || selectPreset.value === 'keltner' || selectPreset.value === 'halving_profit' || selectPreset.value === 'btc_apex_adaptive');
       }
     });
 
@@ -9152,6 +9256,24 @@
     let optCancelRequested = false;
 
     const STRATEGY_PARAM_DEFS = {
+      btc_apex_adaptive: {
+        settings: [
+          { id: 'fastLen', label: 'Fast EMA', def: 16, min: 3, max: 100, step: 1 },
+          { id: 'slowLen', label: 'Slow EMA', def: 50, min: 10, max: 300, step: 1 },
+          { id: 'longTrail', label: 'Trail ATR', def: 4.5, min: 1.0, max: 12.0, step: 0.5 },
+          { id: 'euphoriaTrail', label: 'Mom Trail', def: 5.5, min: 1.0, max: 15.0, step: 0.5 },
+          { id: 'shortTrail', label: 'Short ATR', def: 2.8, min: 1.0, max: 10.0, step: 0.2 },
+          { id: 'hmaLen', label: 'Intraday HMA', def: 34, min: 5, max: 150, step: 1 }
+        ],
+        sweepOptions: [
+          { id: 'longTrail', label: 'Long ATR Trail (2.5..7.0)', start: 2.5, end: 7.0, step: 0.5 },
+          { id: 'euphoriaTrail', label: 'Momentum ATR Trail (3.5..8.0)', start: 3.5, end: 8.0, step: 0.5 },
+          { id: 'fastLen', label: 'Fast EMA პერიოდი (8..28)', start: 8, end: 28, step: 2 },
+          { id: 'slowLen', label: 'Slow EMA პერიოდი (30..80)', start: 30, end: 80, step: 5 },
+          { id: 'shortTrail', label: 'Short ATR Trail (1.8..4.6)', start: 1.8, end: 4.6, step: 0.4 },
+          { id: 'hmaLen', label: 'Intraday HMA პერიოდი (16..56)', start: 16, end: 56, step: 4 }
+        ]
+      },
       ema_cross: {
         settings: [
           { id: 'fast', label: 'Fast EMA', def: 9, min: 1, max: 200, step: 1 },
@@ -9351,6 +9473,9 @@
           bloodLevel = params.bloodLevel || 15
           tattooLevel = params.tattooLevel || 85
         `;
+      } else if (stratType === 'btc_apex_adaptive') {
+        const apexScript = DEFAULT_STATIC_SCRIPTS.find(s => s.id === 14);
+        return apexScript ? apexScript.code : '';
       } else {
         return document.getElementById('script-editor')?.value || '';
       }
