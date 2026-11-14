@@ -3209,6 +3209,11 @@ body:not([data-theme="light"]) .tag-mtf {
   font-size: 0.75rem;
 }
 
+/* --- Mobile Quick Symbol Pill (Desktop Hidden) --- */
+.mobile-symbol-pill {
+  display: none;
+}
+
 /* --- Mobile Bottom Navigation --- */
 .mobile-bottom-nav {
   display: none;
@@ -3252,10 +3257,21 @@ body:not([data-theme="light"]) .tag-mtf {
     overscroll-behavior: none;
   }
 
+  /* Prevent iOS Safari / PWA unwanted viewport auto-zoom on input focus */
+  input[type="text"],
+  input[type="number"],
+  input[type="password"],
+  input[type="search"],
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
   /* Header compact */
   .studio-header {
-    padding: 0 0.5rem;
+    padding: 0 0.45rem;
     height: 44px;
+    gap: 0.4rem;
   }
 
   .brand .subtext {
@@ -3264,6 +3280,37 @@ body:not([data-theme="light"]) .tag-mtf {
 
   .brand-info h1 {
     font-size: 0.85rem;
+  }
+
+  .mobile-symbol-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    background: rgba(59, 130, 246, 0.14);
+    border: 1px solid rgba(59, 130, 246, 0.38);
+    color: var(--text-main);
+    border-radius: 8px;
+    padding: 0 8px;
+    height: 31px;
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .mobile-symbol-pill:active {
+    transform: scale(0.96);
+    background: rgba(59, 130, 246, 0.26);
+  }
+  .mobile-symbol-pill .msp-search {
+    font-size: 0.72rem;
+    opacity: 0.85;
+  }
+  .mobile-symbol-pill .msp-caret {
+    font-size: 0.68rem;
+    color: var(--color-accent);
   }
 
   .header-controls {
@@ -3276,6 +3323,52 @@ body:not([data-theme="light"]) .tag-mtf {
     display: none;
   }
 
+  /* Native 44px+ dropdown touch targets on mobile */
+  .dropdown-menu {
+    max-width: calc(100vw - 16px);
+    max-height: 68dvh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    padding: 6px;
+    border-radius: 12px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+  }
+  .dropdown-menu button,
+  .dropdown-menu .tf-menu-row,
+  .dropdown-menu .ws-item,
+  .dropdown-menu .theme-option {
+    min-height: 44px;
+    padding: 10px 12px;
+    font-size: 0.86rem;
+    border-radius: 8px;
+    touch-action: manipulation;
+  }
+  .dropdown-menu button:active,
+  .dropdown-menu .tf-menu-row:active,
+  .dropdown-menu .ws-item:active,
+  .dropdown-menu .theme-option:active {
+    background: var(--bg-card-hover);
+    transform: scale(0.985);
+  }
+  .tf-menu-row .btn-pin-tf,
+  .ws-item .ws-btn-icon {
+    min-width: 38px;
+    min-height: 38px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1rem;
+  }
+  .workspaces-dropdown-menu {
+    max-height: 70dvh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .ws-list {
+    max-height: 38dvh;
+  }
+
   .sync-group,
   #btn-fullscreen {
     display: none !important;
@@ -3284,6 +3377,11 @@ body:not([data-theme="light"]) .tag-mtf {
   .legend-ind-actions,
   .subpane-tools {
     opacity: 1 !important;
+  }
+  .legend-tool-btn,
+  .legend-collapse-btn {
+    min-height: 26px;
+    padding: 2px 7px;
   }
 
   #sb-panel-indicators .indicators-sidebar-body,
@@ -3369,20 +3467,42 @@ body:not([data-theme="light"]) .tag-mtf {
     height: 72vh !important;
   }
 
-  /* Bottom dock header fit for mobile (<= 390px) */
+  /* Bottom dock scrollable tabs fit cleanly on all phone widths */
   .dock-header {
-    gap: 0.25rem;
-    padding: 0 0.4rem;
+    height: 42px;
+    gap: 0.3rem;
+    padding: 0 0.5rem;
   }
 
   .dock-tabs {
-    gap: 0.25rem;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    flex-wrap: nowrap;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 0.3rem;
+    padding-right: 6px;
+  }
+  .dock-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .dock-tab-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+    min-height: 34px;
+    padding: 0 0.65rem !important;
+    font-size: 0.74rem !important;
   }
 
   .dock-header button {
-    padding-left: 0.45rem;
-    padding-right: 0.45rem;
-    font-size: 0.68rem;
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+    font-size: 0.74rem;
+    flex-shrink: 0;
   }
 
   /* Main chart area fills entire screen */
@@ -3418,15 +3538,16 @@ body:not([data-theme="light"]) .tag-mtf {
 
   .mb-nav-item {
     flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
+    gap: 2px;
     background: transparent;
     border: none;
     color: var(--text-sub);
-    padding: 6px 0;
+    padding: 6px 2px;
     cursor: pointer;
     transition: color 0.15s ease;
     -webkit-tap-highlight-color: transparent;
@@ -3443,8 +3564,8 @@ body:not([data-theme="light"]) .tag-mtf {
   }
 
   .mb-nav-item .mb-svg {
-    width: 20px;
-    height: 20px;
+    width: 19px;
+    height: 19px;
     stroke: var(--text-sub);
     transition: transform 0.12s ease, stroke 0.12s ease;
   }
@@ -3462,14 +3583,32 @@ body:not([data-theme="light"]) .tag-mtf {
   }
 
   .mb-nav-item .mb-label {
-    font-size: 0.65rem;
+    font-size: 0.6rem;
     font-weight: 600;
     font-family: var(--font-sans);
-    letter-spacing: 0.02em;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
   }
 
   .mb-nav-item.active .mb-label {
     color: var(--color-accent);
+  }
+
+  /* Native top snackbar toast positioning on mobile so bottom navigation and sheets are never covered */
+  .toast-container {
+    top: calc(50px + env(safe-area-inset-top));
+    bottom: auto;
+    left: 10px;
+    right: 10px;
+    align-items: center;
+    pointer-events: none;
+  }
+
+  .toast {
+    pointer-events: none;
+    max-width: calc(100vw - 24px);
+    font-size: 0.78rem;
+    padding: 0.45rem 0.85rem;
   }
 
   /* Paper trading layout stack vertically on mobile */
@@ -3848,8 +3987,10 @@ html, body {
   border-radius: var(--radius-md);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
   backdrop-filter: blur(14px);
-  z-index: 1000;
+  z-index: 9999;
   padding: 8px;
+  touch-action: manipulation;
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -5425,3 +5566,43 @@ html, body {
   gap: 8px;
   margin-top: 2px;
 }
+
+/* ==========================================================================
+   Touch / Coarse Pointer Accessibility (Mobile & Standalone PWA)
+   ========================================================================== */
+@media (hover: none) and (pointer: coarse) {
+  .wl-item .wl-del-btn {
+    opacity: 0.78;
+    min-width: 30px;
+    min-height: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .wl-item:active,
+  .sr-item:active,
+  .ind-card:active,
+  .cmd-palette-item:active {
+    background: var(--bg-card-hover);
+    transform: scale(0.99);
+  }
+
+  .ob-row:active .ob-row-actions {
+    display: inline-flex;
+  }
+
+  .legend-ind-actions button {
+    min-width: 28px;
+    min-height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .subpane-tools .btn-sub-tool {
+    min-width: 28px;
+    min-height: 28px;
+  }
+}
+

@@ -1056,9 +1056,31 @@
 
     openDockTab(dockName) {
       const dock = document.getElementById('bottom-dock');
-      if (dock) dock.classList.remove('collapsed');
+      const isMobile = window.innerWidth <= 900;
+      if (isMobile) {
+        document.getElementById('studio-sidebar')?.classList.remove('mobile-open');
+        document.getElementById('drawing-toolbar')?.classList.remove('mobile-open');
+        if (dock) {
+          dock.classList.remove('collapsed');
+          dock.classList.add('mobile-open');
+        }
+        document.getElementById('mobile-sheet-backdrop')?.classList.add('active');
+        const targetNav = dockName === 'paper-trading' ? 'trade' : 'studio';
+        document.querySelectorAll('.mb-nav-item').forEach(item => {
+          item.classList.toggle('active', item.dataset.nav === targetNav);
+        });
+      } else if (dock) {
+        dock.classList.remove('collapsed');
+      }
+
       document.querySelectorAll('.dock-tab-btn').forEach(b => {
-        b.classList.toggle('active', b.dataset.dock === dockName);
+        const isActive = b.dataset.dock === dockName;
+        b.classList.toggle('active', isActive);
+        if (isActive && b.scrollIntoView) {
+          try {
+            b.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+          } catch (_) {}
+        }
       });
       document.querySelectorAll('.dock-panel').forEach(p => {
         p.classList.toggle('active', p.id === `panel-${dockName}`);

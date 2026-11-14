@@ -246,7 +246,7 @@ class ChartPane {
     this.onRequestMoreHistory = null;
     this.onIndicatorSettings = null;
     this.onIndicatorsUpdated = null;
-    this.legendCollapsed = false;
+    this.legendCollapsed = (typeof window !== 'undefined' && window.innerWidth <= 600);
     this.ohlcHidden = false;
     this.indValuesHidden = false;
     this.subpaneH = 110;
@@ -263,6 +263,10 @@ class ChartPane {
     this._lastSubpanes = [];
     this._touchLoupe = { active: false, x: 0, y: 0 };
     this._lastLegendHtml = '';
+    this._lastLegendStructKey = '';
+    this._lastSubStructKey = '';
+    this._isTouchingLegend = false;
+    this._isTouchingSubpane = false;
     this._lastSubpaneHeadersHtml = '';
 
     // Synchronisation callbacks
@@ -6631,12 +6635,30 @@ class ChartPane {
   }
 
   _initLegendEvents() {
-    this.legendEl.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
-    this.legendEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.legendEl.addEventListener('touchstart', () => {
+      this._isTouchingLegend = true;
+    }, { passive: true });
+    this.legendEl.addEventListener('touchend', () => {
+      this._isTouchingLegend = false;
+    }, { passive: true });
+    this.legendEl.addEventListener('touchcancel', () => {
+      this._isTouchingLegend = false;
+    }, { passive: true });
+    this.legendEl.addEventListener('pointerdown', (e) => {
+      this._isTouchingLegend = true;
+      e.stopPropagation();
+    });
+    this.legendEl.addEventListener('pointerup', () => {
+      this._isTouchingLegend = false;
+    }, { passive: true });
+    this.legendEl.addEventListener('pointercancel', () => {
+      this._isTouchingLegend = false;
+    }, { passive: true });
     this.legendEl.addEventListener('mousedown', (e) => e.stopPropagation());
     this.legendEl.addEventListener('mousemove', (e) => e.stopPropagation());
     this.legendEl.addEventListener('pointermove', (e) => e.stopPropagation());
     this.legendEl.addEventListener('click', (e) => {
+      this._isTouchingLegend = false;
       if (typeof this.onActivate === 'function') {
         this.onActivate();
       }
@@ -6731,6 +6753,7 @@ class ChartPane {
   }
 
   _updateLegend(candles, visRange) {
+    if (this._isTouchingLegend) return;
     let bar = candles[candles.length - 1];
     if (this.crosshair.active && this.crosshair.barIndex >= 0 && candles[this.crosshair.barIndex]) {
       bar = candles[this.crosshair.barIndex];
@@ -6742,6 +6765,14 @@ class ChartPane {
     const diff = bar.close - bar.open;
     const diffPct = bar.open ? ((diff / bar.open) * 100).toFixed(2) : '0.00';
     const colorCls = isBull ? 'bull' : 'bear';
+
+    const oStr = this.formatPrice(bar.open);
+    const hStr = this.formatPrice(bar.high);
+    const lStr = this.formatPrice(bar.low);
+    const cStr = this.formatPrice(bar.close);
+    const diffStr = (isMobile && !this.crosshair.active)
+      ? `${diff >= 0 ? '+' : ''}${diffPct}%`
+      : `${diff >= 0 ? '+' : ''}${this.formatPrice(diff)} (${diffPct}%)`;
 
     const activeInds = (this.indicators || []).filter(ind => ind && ind.enabled);
     const overlayInds = activeInds.filter(ind => ind.overlay !== false);
@@ -6757,22 +6788,22 @@ class ChartPane {
       if (isMobile) {
         if (this.crosshair.active) {
           ohlcHtml = `
-            <span class="legend-ohlc">C: <b class="${colorCls}">${this.formatPrice(bar.close)}</b></span>
-            <span class="legend-diff ${colorCls}">${diff >= 0 ? '+' : ''}${this.formatPrice(diff)} (${diffPct}%)</span>
+            <span class="legend-ohlc">C: <b class="${colorCls}" data-ohlc-val="c">${cStr}</b></span>
+            <span class="legend-diff ${colorCls}" data-ohlc-val="diff">${diffStr}</span>
           `;
         } else {
           ohlcHtml = `
-            <span class="legend-ohlc"><b class="${colorCls}">${this.formatPrice(bar.close)}</b></span>
-            <span class="legend-diff ${colorCls}">${diff >= 0 ? '+' : ''}${diffPct}%</span>
+            <span class="legend-ohlc"><b class="${colorCls}" data-ohlc-val="c">${cStr}</b></span>
+            <span class="legend-diff ${colorCls}" data-ohlc-val="diff">${diffStr}</span>
           `;
         }
       } else {
         ohlcHtml = `
-          <span class="legend-ohlc">O: <b>${this.formatPrice(bar.open)}</b></span>
-          <span class="legend-ohlc">H: <b>${this.formatPrice(bar.high)}</b></span>
-          <span class="legend-ohlc">L: <b>${this.formatPrice(bar.low)}</b></span>
-          <span class="legend-ohlc">C: <b class="${colorCls}">${this.formatPrice(bar.close)}</b></span>
-          <span class="legend-diff ${colorCls}">${diff >= 0 ? '+' : ''}${this.formatPrice(diff)} (${diffPct}%)</span>
+          <span class="legend-ohlc">O: <b data-ohlc-val="o">${oStr}</b></span>
+          <span class="legend-ohlc">H: <b data-ohlc-val="h">${hStr}</b></span>
+          <span class="legend-ohlc">L: <b data-ohlc-val="l">${lStr}</b></span>
+          <span class="legend-ohlc">C: <b class="${colorCls}" data-ohlc-val="c">${cStr}</b></span>
+          <span class="legend-diff ${colorCls}" data-ohlc-val="diff">${diffStr}</span>
         `;
       }
     }
@@ -6790,18 +6821,8 @@ class ChartPane {
       </button>
     ` : '';
 
-    let html = `
-      <div class="legend-main-row">
-        <span class="legend-symbol" title="Search & Switch Symbol (Alt+S)">${this._escapeHtml(this.options.symbol)}</span>
-        <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
-        ${ohlcToggleBtn}
-        ${ohlcHtml}
-        ${collapseBtnHtml}
-      </div>
-    `;
-
+    const indItems = [];
     if (!this.legendCollapsed && legendInds.length > 0) {
-      html += `<div class="legend-indicators-list">`;
       const hoverIdx = (this.crosshair.active && this.crosshair.barIndex >= 0 && this.crosshair.barIndex < candles.length)
         ? this.crosshair.barIndex
         : candles.length - 1;
@@ -6996,16 +7017,77 @@ class ChartPane {
           }
         }
 
-        const paneBadge = isSubpane ? `<span class="legend-pane-tag">PANE</span>` : '';
-        const rowTitle = isHidden ? 'დააკლიკეთ ინდიკატორის გამოსაჩენად (Unhide)' : 'დააკლიკეთ პარამეტრებისთვის';
+        const indId = String(ind.id || ind.name || ind.type);
+        indItems.push({ indId, isHidden, isSubpane, color, label, valText });
+      }
+    }
 
+    const structKey = [
+      this.options.symbol,
+      this.options.interval,
+      isMobile ? 'M' : 'D',
+      this.ohlcHidden ? 'OH' : 'OS',
+      this.crosshair.active ? 'CA' : 'CN',
+      this.legendCollapsed ? 'LC' : 'LE',
+      anyVisible ? 'AV' : 'AH',
+      this.indValuesHidden ? 'VH' : 'VS',
+      legendInds.length,
+      ...indItems.map(it => `${it.indId}:${it.isHidden ? 1 : 0}:${it.isSubpane ? 1 : 0}:${it.color}:${it.label}`)
+    ].join('|');
+
+    if (structKey === this._lastLegendStructKey && this.legendEl.firstElementChild) {
+      if (!this.ohlcHidden) {
+        const oEl = this.legendEl.querySelector('[data-ohlc-val="o"]');
+        const hEl = this.legendEl.querySelector('[data-ohlc-val="h"]');
+        const lEl = this.legendEl.querySelector('[data-ohlc-val="l"]');
+        const cEl = this.legendEl.querySelector('[data-ohlc-val="c"]');
+        const dEl = this.legendEl.querySelector('[data-ohlc-val="diff"]');
+        if (oEl && oEl.textContent !== oStr) oEl.textContent = oStr;
+        if (hEl && hEl.textContent !== hStr) hEl.textContent = hStr;
+        if (lEl && lEl.textContent !== lStr) lEl.textContent = lStr;
+        if (cEl) {
+          if (cEl.textContent !== cStr) cEl.textContent = cStr;
+          cEl.className = colorCls;
+        }
+        if (dEl) {
+          if (dEl.textContent !== diffStr) dEl.textContent = diffStr;
+          dEl.className = `legend-diff ${colorCls}`;
+        }
+      }
+      if (indItems.length > 0) {
+        const valEls = this.legendEl.querySelectorAll('.legend-ind-val');
+        for (let idx = 0; idx < indItems.length && idx < valEls.length; idx++) {
+          const nextV = indItems[idx].valText || '';
+          if (valEls[idx].textContent !== nextV) {
+            valEls[idx].textContent = nextV;
+          }
+        }
+      }
+      return;
+    }
+
+    let html = `
+      <div class="legend-main-row">
+        <span class="legend-symbol" role="button" tabindex="0" title="Search & Switch Symbol (Alt+S)">${this._escapeHtml(this.options.symbol)}</span>
+        <span class="legend-tf">${this._escapeHtml(this.options.interval)}</span>
+        ${ohlcToggleBtn}
+        ${ohlcHtml}
+        ${collapseBtnHtml}
+      </div>
+    `;
+
+    if (indItems.length > 0) {
+      html += `<div class="legend-indicators-list">`;
+      for (const it of indItems) {
+        const paneBadge = it.isSubpane ? `<span class="legend-pane-tag">PANE</span>` : '';
+        const rowTitle = it.isHidden ? 'დააკლიკეთ ინდიკატორის გამოსაჩენად (Unhide)' : 'დააკლიკეთ პარამეტრებისთვის';
         html += `
-          <div class="legend-ind-row ${isHidden ? 'ind-hidden' : ''}" data-id="${this._escapeHtml(String(ind.id || ind.name || ind.type))}" title="${rowTitle}">
+          <div class="legend-ind-row ${it.isHidden ? 'ind-hidden' : ''}" data-id="${this._escapeHtml(it.indId)}" title="${rowTitle}">
             ${paneBadge}
-            <span class="legend-ind-dot" style="background:${color}"></span>
-            <span class="legend-ind-name">${this._escapeHtml(label)}${valText ? `<b class="legend-ind-val" style="color:${color}">${this._escapeHtml(valText)}</b>` : ''}</span>
+            <span class="legend-ind-dot" style="background:${it.color}"></span>
+            <span class="legend-ind-name">${this._escapeHtml(it.label)}<b class="legend-ind-val" style="color:${it.color}">${this._escapeHtml(it.valText)}</b></span>
             <span class="legend-ind-actions">
-              <button class="btn-ind-eye" title="${isHidden ? 'გამოჩენა (Unhide)' : 'დამალვა (Hide)'}" data-action="toggle-visibility">${isHidden ? ChartPane.ICONS.eyeOff : ChartPane.ICONS.eyeOn}</button>
+              <button class="btn-ind-eye" title="${it.isHidden ? 'გამოჩენა (Unhide)' : 'დამალვა (Hide)'}" data-action="toggle-visibility">${it.isHidden ? ChartPane.ICONS.eyeOff : ChartPane.ICONS.eyeOn}</button>
               <button class="btn-ind-gear" title="პარამეტრები" data-action="settings">${ChartPane.ICONS.gear}</button>
               <button class="btn-ind-remove" title="წაშლა" data-action="remove">${ChartPane.ICONS.remove}</button>
             </span>
@@ -7015,10 +7097,9 @@ class ChartPane {
       html += `</div>`;
     }
 
-    if (this._lastLegendHtml !== html) {
-      this.legendEl.innerHTML = html;
-      this._lastLegendHtml = html;
-    }
+    this.legendEl.innerHTML = html;
+    this._lastLegendHtml = html;
+    this._lastLegendStructKey = structKey;
   }
 
   _getSeparatorAt(x, y) {
@@ -7044,12 +7125,30 @@ class ChartPane {
   }
 
   _initSubpaneHeaderEvents() {
-    this.subpaneHeadersContainer.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
-    this.subpaneHeadersContainer.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.subpaneHeadersContainer.addEventListener('touchstart', () => {
+      this._isTouchingSubpane = true;
+    }, { passive: true });
+    this.subpaneHeadersContainer.addEventListener('touchend', () => {
+      this._isTouchingSubpane = false;
+    }, { passive: true });
+    this.subpaneHeadersContainer.addEventListener('touchcancel', () => {
+      this._isTouchingSubpane = false;
+    }, { passive: true });
+    this.subpaneHeadersContainer.addEventListener('pointerdown', (e) => {
+      this._isTouchingSubpane = true;
+      e.stopPropagation();
+    });
+    this.subpaneHeadersContainer.addEventListener('pointerup', () => {
+      this._isTouchingSubpane = false;
+    }, { passive: true });
+    this.subpaneHeadersContainer.addEventListener('pointercancel', () => {
+      this._isTouchingSubpane = false;
+    }, { passive: true });
     this.subpaneHeadersContainer.addEventListener('mousedown', (e) => e.stopPropagation());
     this.subpaneHeadersContainer.addEventListener('mousemove', (e) => e.stopPropagation());
     this.subpaneHeadersContainer.addEventListener('pointermove', (e) => e.stopPropagation());
     this.subpaneHeadersContainer.addEventListener('click', (e) => {
+      this._isTouchingSubpane = false;
       const actionEl = e.target.closest('[data-sub-action]');
       if (!actionEl) return;
       e.stopPropagation();
@@ -7126,11 +7225,12 @@ class ChartPane {
   }
 
   _updateSubpaneHeaders(candles) {
-    if (!this.subpaneHeadersContainer) return;
+    if (!this.subpaneHeadersContainer || this._isTouchingSubpane) return;
     if (!this._lastSubpaneLayouts || this._lastSubpaneLayouts.length === 0) {
       if (this._lastSubpaneHeadersHtml !== '') {
         this.subpaneHeadersContainer.innerHTML = '';
         this._lastSubpaneHeadersHtml = '';
+        this._lastSubStructKey = '';
       }
       return;
     }
@@ -7139,7 +7239,7 @@ class ChartPane {
     const cache = this._ensureIndicatorCache(candles);
     const closes = cache.closes;
 
-    let html = '';
+    const subItems = [];
     for (let s = 0; s < this._lastSubpaneLayouts.length; s++) {
       const layout = this._lastSubpaneLayouts[s];
       const ind = layout.ind;
@@ -7385,31 +7485,54 @@ class ChartPane {
       }
 
       const isCollapsed = !!ind.labelCollapsed;
+      subItems.push({ s, topY: layout.topY, indId, isMaximized, isHidden, isCustomScaled, color, indName, label, valText, isCollapsed });
+    }
+
+    const subStructKey = [
+      isMobile ? 'M' : 'D',
+      subItems.length,
+      ...subItems.map(it => `${it.indId}:${Math.round(it.topY)}:${it.isMaximized ? 1 : 0}:${it.isHidden ? 1 : 0}:${it.isCustomScaled ? 1 : 0}:${it.isCollapsed ? 1 : 0}:${it.color}:${it.label}`)
+    ].join('|');
+
+    if (subStructKey === this._lastSubStructKey && this.subpaneHeadersContainer.firstElementChild) {
+      for (const it of subItems) {
+        if (!it.isCollapsed) {
+          const valEl = this.subpaneHeadersContainer.querySelector(`.subpane-val[data-sub-ind-id="${CSS.escape ? CSS.escape(it.indId) : it.indId}"]`);
+          if (valEl && valEl.textContent !== it.valText) {
+            valEl.textContent = it.valText;
+          }
+        }
+      }
+      return;
+    }
+
+    let html = '';
+    for (const it of subItems) {
+      const escId = this._escapeHtml(it.indId);
       html += `
-        <div class="subpane-header ${isCollapsed ? 'is-collapsed' : ''}" style="top: ${layout.topY + 3}px; left: 6px;">
-          <button class="btn-sub-tool btn-sub-collapse" data-sub-action="toggle-collapse" data-ind-id="${this._escapeHtml(indId)}" title="${isCollapsed ? 'დასახელების ჩვენება (Expand)' : 'დასახელების დამალვა (Collapse)'}">
-            ${isCollapsed ? '▸' : '▾'}
+        <div class="subpane-header ${it.isCollapsed ? 'is-collapsed' : ''}" style="top: ${it.topY + 3}px; left: 6px;">
+          <button class="btn-sub-tool btn-sub-collapse" data-sub-action="toggle-collapse" data-ind-id="${escId}" title="${it.isCollapsed ? 'დასახელების ჩვენება (Expand)' : 'დასახელების დამალვა (Collapse)'}">
+            ${it.isCollapsed ? '▸' : '▾'}
           </button>
-          <div class="subpane-title-badge ${isCollapsed ? 'subpane-title-collapsed' : ''}" data-sub-action="toggle-collapse" data-ind-id="${this._escapeHtml(indId)}" title="${isCollapsed ? 'დააკლიკეთ დასახელების გამოსაჩენად' : 'დააკლიკეთ დასახელების დასამალად'}">
-            <span class="subpane-dot" style="background:${color}"></span>
-            ${!isCollapsed ? `<span class="subpane-label">${this._escapeHtml(label)}${this._escapeHtml(valText)}</span>` : `<span class="subpane-label-compact">${this._escapeHtml(indName)}</span>`}
+          <div class="subpane-title-badge ${it.isCollapsed ? 'subpane-title-collapsed' : ''}" role="button" tabindex="0" data-sub-action="toggle-collapse" data-ind-id="${escId}" title="${it.isCollapsed ? 'დააკლიკეთ დასახელების გამოსაჩენად' : 'დააკლიკეთ დასახელების დასამალად'}">
+            <span class="subpane-dot" style="background:${it.color}"></span>
+            ${!it.isCollapsed ? `<span class="subpane-label">${this._escapeHtml(it.label)}<span class="subpane-val" data-sub-ind-id="${escId}">${this._escapeHtml(it.valText)}</span></span>` : `<span class="subpane-label-compact">${this._escapeHtml(it.indName)}</span>`}
           </div>
           <div class="subpane-tools">
-            ${(!isMobile && s > 0) ? `<button class="btn-sub-tool" data-sub-action="move-up" data-ind-id="${this._escapeHtml(indId)}" title="Move Up">▲</button>` : ''}
-            ${(!isMobile && s < this._lastSubpaneLayouts.length - 1) ? `<button class="btn-sub-tool" data-sub-action="move-down" data-ind-id="${this._escapeHtml(indId)}" title="Move Down">▼</button>` : ''}
-            ${!isMobile ? `<button class="btn-sub-tool" data-sub-action="maximize" data-ind-id="${this._escapeHtml(indId)}" title="${isMaximized ? 'Restore Pane' : 'Maximize Pane'}">${isMaximized ? '❐' : '⛶'}</button>` : ''}
-            ${isCustomScaled ? `<button class="btn-sub-tool sub-tool-active" data-sub-action="reset-scale" data-ind-id="${this._escapeHtml(indId)}" title="Reset Scale (Double-click to reset)">⟲</button>` : ''}
-            <button class="btn-sub-tool" data-sub-action="settings" data-ind-id="${this._escapeHtml(indId)}" title="Settings">${ChartPane.ICONS.gear}</button>
-            ${!isMobile ? `<button class="btn-sub-tool" data-sub-action="toggle-visibility" data-ind-id="${this._escapeHtml(indId)}" title="${isHidden ? 'Show' : 'Hide'}">${isHidden ? ChartPane.ICONS.eyeOff : ChartPane.ICONS.eyeOn}</button>` : ''}
-            <button class="btn-sub-tool danger" data-sub-action="remove" data-ind-id="${this._escapeHtml(indId)}" title="Close Pane">${ChartPane.ICONS.remove}</button>
+            ${(!isMobile && it.s > 0) ? `<button class="btn-sub-tool" data-sub-action="move-up" data-ind-id="${escId}" title="Move Up">▲</button>` : ''}
+            ${(!isMobile && it.s < this._lastSubpaneLayouts.length - 1) ? `<button class="btn-sub-tool" data-sub-action="move-down" data-ind-id="${escId}" title="Move Down">▼</button>` : ''}
+            ${!isMobile ? `<button class="btn-sub-tool" data-sub-action="maximize" data-ind-id="${escId}" title="${it.isMaximized ? 'Restore Pane' : 'Maximize Pane'}">${it.isMaximized ? '❐' : '⛶'}</button>` : ''}
+            ${it.isCustomScaled ? `<button class="btn-sub-tool sub-tool-active" data-sub-action="reset-scale" data-ind-id="${escId}" title="Reset Scale (Double-click to reset)">⟲</button>` : ''}
+            <button class="btn-sub-tool" data-sub-action="settings" data-ind-id="${escId}" title="Settings">${ChartPane.ICONS.gear}</button>
+            ${!isMobile ? `<button class="btn-sub-tool" data-sub-action="toggle-visibility" data-ind-id="${escId}" title="${it.isHidden ? 'Show' : 'Hide'}">${it.isHidden ? ChartPane.ICONS.eyeOff : ChartPane.ICONS.eyeOn}</button>` : ''}
+            <button class="btn-sub-tool danger" data-sub-action="remove" data-ind-id="${escId}" title="Close Pane">${ChartPane.ICONS.remove}</button>
           </div>
         </div>
       `;
     }
-    if (this._lastSubpaneHeadersHtml !== html) {
-      this.subpaneHeadersContainer.innerHTML = html;
-      this._lastSubpaneHeadersHtml = html;
-    }
+    this.subpaneHeadersContainer.innerHTML = html;
+    this._lastSubpaneHeadersHtml = html;
+    this._lastSubStructKey = subStructKey;
   }
 
   _initFloatingDrawingToolbar() {
@@ -7436,7 +7559,7 @@ class ChartPane {
     this.container.appendChild(this.floatingToolbar);
 
     this.floatingToolbar.addEventListener('mousedown', (e) => e.stopPropagation());
-    this.floatingToolbar.addEventListener('touchstart', (e) => e.stopPropagation());
+    this.floatingToolbar.addEventListener('pointerdown', (e) => e.stopPropagation());
 
     this.floatingToolbar.querySelectorAll('.fdb-color-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -7756,6 +7879,7 @@ class ChartPane {
     this._onTouchStartBound = this._onTouchStart.bind(this);
     this._onTouchMoveBound = this._onTouchMove.bind(this);
     this._onTouchEndBound = this._onTouchEnd.bind(this);
+    this._onTouchCancelBound = this._onTouchCancel.bind(this);
 
     this.canvas.addEventListener('mousedown', this._onMouseDownBound);
     window.addEventListener('mousemove', this._onMouseMoveBound);
@@ -7778,6 +7902,7 @@ class ChartPane {
     this.canvas.addEventListener('touchstart', this._onTouchStartBound, { passive: false });
     window.addEventListener('touchmove', this._onTouchMoveBound, { passive: false });
     window.addEventListener('touchend', this._onTouchEndBound, { passive: false });
+    window.addEventListener('touchcancel', this._onTouchCancelBound, { passive: true });
   }
 
   destroy() {
@@ -7802,6 +7927,7 @@ class ChartPane {
     if (this._onTouchStartBound) this.canvas.removeEventListener('touchstart', this._onTouchStartBound);
     if (this._onTouchMoveBound) window.removeEventListener('touchmove', this._onTouchMoveBound);
     if (this._onTouchEndBound) window.removeEventListener('touchend', this._onTouchEndBound);
+    if (this._onTouchCancelBound) window.removeEventListener('touchcancel', this._onTouchCancelBound);
   }
 
   _onMouseDown(e) {
@@ -8713,6 +8839,23 @@ class ChartPane {
           this._startKineticPan(velocity);
         }
       }
+    }
+    this._touchHistory = [];
+    this._onMouseUp();
+  }
+
+  _onTouchCancel() {
+    this._isTouchingCanvas = false;
+    if (this._longPressTimer) {
+      clearTimeout(this._longPressTimer);
+      this._longPressTimer = null;
+    }
+    this._pinchDist = null;
+    if (this._touchLoupe) this._touchLoupe.active = false;
+    if (this._isLongPressCrosshair) {
+      this._isLongPressCrosshair = false;
+      this.crosshair.active = false;
+      this.render();
     }
     this._touchHistory = [];
     this._onMouseUp();

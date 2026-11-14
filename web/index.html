@@ -2,7 +2,7 @@
 <html lang="ka">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>OmniChart Studio | TradingView Pro Personal Analogue</title>
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=49">
+  <link rel="stylesheet" href="styles.css?v=52">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -29,6 +29,13 @@
       </div>
       <span id="static-mode-badge" class="static-mode-badge cloud-mode" title="OmniChart Live"><span class="status-dot"></span> Live</span>
     </div>
+
+    <!-- Mobile Quick Symbol Search Pill (visible <= 900px) -->
+    <button id="btn-mobile-symbol-pill" class="btn mobile-symbol-pill" type="button" title="Search & Switch Symbol">
+      <span class="msp-search">🔍</span>
+      <span id="lbl-mobile-symbol" class="msp-sym">BTCUSDT</span>
+      <span class="msp-caret">▾</span>
+    </button>
 
     <!-- Active Chart Controls Bar -->
     <div class="header-controls">
@@ -2158,7 +2165,7 @@
   </div>
 
   <!-- Mobile Sheet Backdrop for touch dismissals -->
-  <div id="mobile-sheet-backdrop" class="mobile-sheet-backdrop hidden"></div>
+  <div id="mobile-sheet-backdrop" class="mobile-sheet-backdrop"></div>
 
   <!-- Mobile Native Bottom Navigation Bar -->
   <nav class="mobile-bottom-nav" id="mobile-bottom-nav">
@@ -2209,6 +2216,17 @@
         </svg>
       </span>
       <span class="mb-label">Trade</span>
+    </button>
+    <button class="mb-nav-item" data-nav="studio" title="AI &amp; Pro Tools">
+      <span class="mb-icon">
+        <svg class="mb-svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+          <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+          <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+          <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+        </svg>
+      </span>
+      <span class="mb-label">Studio</span>
     </button>
   </nav>
 
@@ -2272,10 +2290,10 @@
   </div>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=49"></script>
-  <script src="chart_engine.js?v=50"></script>
-  <script src="app.js?v=51"></script>
-  <script src="pro_features.js?v=49"></script>
-  <script src="venice_ai.js?v=49"></script>
+  <script src="indicators_engine.js?v=52"></script>
+  <script src="chart_engine.js?v=52"></script>
+  <script src="app.js?v=52"></script>
+  <script src="pro_features.js?v=52"></script>
+  <script src="venice_ai.js?v=52"></script>
 </body>
 </html>

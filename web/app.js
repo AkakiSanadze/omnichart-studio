@@ -2693,13 +2693,20 @@
 
     function positionThemeMenu() {
       const rect = btnSwitcher.getBoundingClientRect();
-      menuSwitcher.style.top = `${rect.bottom + 4}px`;
+      const menuW = Math.min(280, window.innerWidth - 16);
+      menuSwitcher.style.maxWidth = `${menuW}px`;
+      menuSwitcher.style.top = `${Math.min(window.innerHeight - 120, rect.bottom + 4)}px`;
+      if (window.innerWidth <= 600) {
+        menuSwitcher.style.left = `${Math.max(8, Math.round((window.innerWidth - menuW) / 2))}px`;
+        menuSwitcher.style.right = 'auto';
+        return;
+      }
       const rightSpace = window.innerWidth - rect.right;
-      if (rightSpace >= 0 && rect.right >= 280) {
+      if (rightSpace >= 0 && rect.right >= menuW) {
         menuSwitcher.style.right = `${Math.max(8, rightSpace)}px`;
         menuSwitcher.style.left = 'auto';
       } else {
-        menuSwitcher.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 290))}px`;
+        menuSwitcher.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8))}px`;
         menuSwitcher.style.right = 'auto';
       }
     }
@@ -2717,23 +2724,23 @@
       }
     });
 
-    window.addEventListener('click', () => {
-      menuSwitcher.classList.add('hidden');
-    });
-
-    window.addEventListener('resize', () => {
-      if (!menuSwitcher.classList.contains('hidden')) {
-        positionThemeMenu();
+    window.addEventListener('click', (e) => {
+      if (!menuSwitcher.contains(e.target) && !btnSwitcher.contains(e.target)) {
+        menuSwitcher.classList.add('hidden');
       }
     });
 
+    const repositionIfOpen = () => {
+      if (!menuSwitcher.classList.contains('hidden')) {
+        positionThemeMenu();
+      }
+    };
+    window.addEventListener('resize', repositionIfOpen);
+    window.addEventListener('ocs-reposition-dropdowns', repositionIfOpen);
+
     const headerControls = document.querySelector('.header-controls');
     if (headerControls) {
-      headerControls.addEventListener('scroll', () => {
-        if (!menuSwitcher.classList.contains('hidden')) {
-          positionThemeMenu();
-        }
-      }, { passive: true });
+      headerControls.addEventListener('scroll', repositionIfOpen, { passive: true });
     }
 
     menuSwitcher.querySelectorAll('.theme-option').forEach(opt => {
@@ -3189,6 +3196,8 @@
     if (!activePane) return;
     const symEl = document.getElementById('hdr-active-symbol');
     if (symEl) symEl.textContent = activePane.options.symbol;
+    const mobileSymEl = document.getElementById('lbl-mobile-symbol');
+    if (mobileSymEl) mobileSymEl.textContent = activePane.options.symbol;
     const wlItem = state.watchlist.find(w => w.symbol === activePane.options.symbol);
     const source = wlItem?.source || (isCryptoSymbol(activePane.options.symbol) ? 'BINANCE' : 'YAHOO');
     const sourceBadge = document.getElementById('hdr-active-source');
@@ -3357,6 +3366,20 @@
     const menu = document.getElementById('menu-workspaces');
     if (!btn || !menu) return;
 
+    function positionWsMenu() {
+      const rect = btn.getBoundingClientRect();
+      const menuW = Math.min(320, window.innerWidth - 16);
+      menu.style.maxWidth = `${menuW}px`;
+      menu.style.top = `${Math.min(window.innerHeight - 140, rect.bottom + 6)}px`;
+      if (window.innerWidth <= 600) {
+        menu.style.left = `${Math.max(8, Math.round((window.innerWidth - menuW) / 2))}px`;
+        menu.style.right = 'auto';
+      } else {
+        menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8))}px`;
+        menu.style.right = 'auto';
+      }
+    }
+
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const isHidden = menu.classList.contains('hidden');
@@ -3364,17 +3387,28 @@
       if (isHidden) {
         renderWorkspacesMenu();
         menu.classList.remove('hidden');
-        const rect = btn.getBoundingClientRect();
-        menu.style.top = `${rect.bottom + 6}px`;
-        menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 320))}px`;
+        positionWsMenu();
+      } else {
+        menu.classList.add('hidden');
       }
     });
 
     window.addEventListener('click', (e) => {
-      if (menu && !menu.contains(e.target) && e.target !== btn) {
+      if (menu && !menu.contains(e.target) && !btn.contains(e.target)) {
         menu.classList.add('hidden');
       }
     });
+
+    const repositionIfOpen = () => {
+      if (!menu.classList.contains('hidden')) positionWsMenu();
+    };
+    window.addEventListener('resize', repositionIfOpen);
+    window.addEventListener('ocs-reposition-dropdowns', repositionIfOpen);
+
+    const headerControls = document.querySelector('.header-controls');
+    if (headerControls) {
+      headerControls.addEventListener('scroll', repositionIfOpen, { passive: true });
+    }
 
     const btnSaveCurrent = document.getElementById('btn-ws-save-current');
     if (btnSaveCurrent) {
@@ -3449,16 +3483,19 @@
     (state.workspacesList || []).forEach(ws => {
       const item = document.createElement('div');
       item.className = 'ws-item' + (ws.id === state.activeWorkspaceId ? ' active' : '');
+      item.setAttribute('role', 'button');
+      item.setAttribute('tabindex', '0');
       const safeName = escapeHtml(ws.name || 'Workspace');
       item.innerHTML = `
         <span class="ws-item-name" title="${safeName}">${safeName}</span>
         <div class="ws-item-actions">
-          <button class="ws-btn-icon btn-rename-ws" title="სახელის გადარქმევა">✏️</button>
-          ${state.workspacesList.length > 1 ? '<button class="ws-btn-icon btn-delete-ws" title="სესიის წაშლა">🗑️</button>' : ''}
+          <button class="ws-btn-icon btn-rename-ws" type="button" title="სახელის გადარქმევა">✏️</button>
+          ${state.workspacesList.length > 1 ? '<button class="ws-btn-icon btn-delete-ws" type="button" title="სესიის წაშლა">🗑️</button>' : ''}
         </div>
       `;
 
-      item.querySelector('.ws-item-name').addEventListener('click', async () => {
+      item.addEventListener('click', async (e) => {
+        if (e.target.closest('.ws-item-actions, button')) return;
         if (ws.id !== state.activeWorkspaceId) {
           try {
             await apiFetch('/api/workspaces/activate', {
@@ -3469,9 +3506,11 @@
             await applyWorkspace(ws);
             document.getElementById('menu-workspaces')?.classList.add('hidden');
             showToast(`სესია გადაირთო: ${ws.name}`, 'info');
-          } catch (e) {
-            console.error('Activate workspace error:', e);
+          } catch (err) {
+            console.error('Activate workspace error:', err);
           }
+        } else {
+          document.getElementById('menu-workspaces')?.classList.add('hidden');
         }
       });
 
@@ -4853,21 +4892,83 @@
   }
 
   function setupMobileTapReliability() {
-    const starts = new Map(); // touch identifier -> {x, y, t}
+    const starts = new Map(); // touch identifier -> {x, y, t, sc, sTop, sLeft}
+    let _dispatchingSynthClick = false;
+    let _lastSynthTap = null;
+
+    function findScrollableAncestor(node) {
+      let cur = node && node.nodeType === 1 ? node : node?.parentElement;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        const st = getComputedStyle(cur);
+        const canScrollY = (st.overflowY === 'auto' || st.overflowY === 'scroll') && cur.scrollHeight > cur.clientHeight;
+        const canScrollX = (st.overflowX === 'auto' || st.overflowX === 'scroll') && cur.scrollWidth > cur.clientWidth;
+        if (canScrollY || canScrollX) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+
+    // Intercept delayed browser ghost-clicks following synthetic touchend activation
+    document.addEventListener('click', (e) => {
+      if (_dispatchingSynthClick || !e.isTrusted) return;
+      if (_lastSynthTap && (Date.now() - _lastSynthTap.ts) < 420) {
+        const dx = Math.abs((e.clientX || 0) - _lastSynthTap.x);
+        const dy = Math.abs((e.clientY || 0) - _lastSynthTap.y);
+        if (e.target === _lastSynthTap.target || _lastSynthTap.target.contains?.(e.target) || (dx < 24 && dy < 24)) {
+          _lastSynthTap = null;
+          e.stopImmediatePropagation();
+          e.preventDefault();
+        }
+      }
+    }, true);
+
     document.addEventListener('touchstart', (e) => {
+      _lastSynthTap = null;
       const t = e.changedTouches && e.changedTouches[0];
-      if (t) starts.set(t.identifier, { x: t.clientX, y: t.clientY, t: Date.now() });
+      if (!t) return;
+      const sc = findScrollableAncestor(e.target);
+      starts.set(t.identifier, {
+        x: t.clientX,
+        y: t.clientY,
+        t: Date.now(),
+        sc,
+        sTop: sc ? sc.scrollTop : 0,
+        sLeft: sc ? sc.scrollLeft : 0
+      });
     }, { passive: true });
+
+    document.addEventListener('touchcancel', (e) => {
+      const t = e.changedTouches && e.changedTouches[0];
+      if (t) starts.delete(t.identifier);
+    }, { passive: true });
+
     document.addEventListener('touchend', (e) => {
       const t = e.changedTouches && e.changedTouches[0];
       if (!t) return;
       const s = starts.get(t.identifier);
       starts.delete(t.identifier);
       if (!s) return;
-      // never hijack native label toggling for text fields, but DO activate
-      // checkbox/radio controls wrapped in labels (their activation click can be
-      // swallowed by scrolling just like buttons)
-      let el = e.target && e.target.closest ? e.target.closest('button, input[type="checkbox"], input[type="radio"], [role="button"], .wl-item, .sr-item, .ind-card') : null;
+
+      const interactiveSelector = [
+        'button',
+        'input[type="checkbox"]',
+        'input[type="radio"]',
+        '[role="button"]',
+        '.wl-item',
+        '.sr-item',
+        '.ind-card',
+        '.tf-menu-row',
+        '.ws-item',
+        '.cmd-palette-item',
+        '.ob-row',
+        '.sb-active-ind-left',
+        '.legend-symbol',
+        '.legend-ind-row',
+        '.subpane-title-badge',
+        '.cmenu-item'
+      ].join(', ');
+
+      let el = e.target && e.target.closest ? e.target.closest(interactiveSelector) : null;
       if (!el || el.disabled) return;
       const labelEl = el.closest('label');
       if (labelEl) {
@@ -4876,24 +4977,30 @@
         el = ctrl;
       }
       if (el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'radio') return;
+      if (s.sc && (Math.abs(s.sc.scrollTop - s.sTop) >= 5 || Math.abs(s.sc.scrollLeft - s.sLeft) >= 5)) return;
+
       const dist = Math.hypot(t.clientX - s.x, t.clientY - s.y);
       const dt = Date.now() - s.t;
-      if (dist < 12 && dt < 600) {
-        // A clean tap: guarantee exactly one activation even if native scrolling
-        // swallowed the synthesized click. preventDefault stops the browser's own
-        // click, preventing a double toggle.
-        e.preventDefault();
-        el.click();
+      if (dist < 10 && dt < 550) {
+        if (e.cancelable) e.preventDefault();
+        _lastSynthTap = { ts: Date.now(), x: t.clientX, y: t.clientY, target: el };
+        _dispatchingSynthClick = true;
+        try {
+          el.click();
+        } finally {
+          _dispatchingSynthClick = false;
+        }
       }
     }, { passive: false });
-    // Close menus when the top toolbar is horizontally scrolled (fixed menus would drift)
+
+    // Reposition open menus when the top toolbar is horizontally scrolled instead of snapping them shut
     const hc = document.querySelector('.header-controls');
     if (hc) {
       let lastScrollLeft = hc.scrollLeft;
       hc.addEventListener('scroll', () => {
-        if (Math.abs(hc.scrollLeft - lastScrollLeft) > 4) {
+        if (Math.abs(hc.scrollLeft - lastScrollLeft) > 2) {
           lastScrollLeft = hc.scrollLeft;
-          closeAllDropdowns();
+          window.dispatchEvent(new CustomEvent('ocs-reposition-dropdowns'));
         }
       }, { passive: true });
     }
@@ -4926,7 +5033,7 @@
     const sidebar = document.getElementById('studio-sidebar');
     if (sidebar) sidebar.classList.remove('collapsed');
 
-    const isMobile = window.innerWidth <= 768;
+    const isMobile = window.innerWidth <= 900;
     const isAlreadyIndTab = document.getElementById('sb-panel-indicators')?.classList.contains('active');
     const isMobileOpen = sidebar?.classList.contains('mobile-open');
 
@@ -4942,6 +5049,9 @@
     activateSidebarTab('indicators');
 
     if (isMobile && sidebar) {
+      document.getElementById('drawing-toolbar')?.classList.remove('mobile-open');
+      document.getElementById('bottom-dock')?.classList.remove('mobile-open');
+      document.getElementById('bottom-dock')?.classList.add('collapsed');
       sidebar.classList.add('mobile-open');
       document.getElementById('mobile-sheet-backdrop')?.classList.add('active');
       document.querySelectorAll('.mb-nav-item').forEach(item => {
@@ -4953,21 +5063,25 @@
     }
   }
 
+  function openSymbolSearchModal() {
+    closeAllDropdowns();
+    const modal = document.getElementById('dialog-symbol-search');
+    if (modal && !modal.open) {
+      modal.showModal();
+      const input = document.getElementById('input-search-symbol');
+      if (input) input.focus();
+      renderSearchResults('');
+    }
+  }
+
   // --- 4. Top Toolbar Handlers ---
   function setupTopToolbar() {
     portalDropdownMenusToBody();
     setupMobileTapReliability();
 
-    // Symbol Search Modal Trigger
-    document.getElementById('btn-symbol-search').addEventListener('click', () => {
-      closeAllDropdowns();
-      const modal = document.getElementById('dialog-symbol-search');
-      if (modal && !modal.open) {
-        modal.showModal();
-        document.getElementById('input-search-symbol').focus();
-        renderSearchResults('');
-      }
-    });
+    // Symbol Search Modal Triggers (Desktop Sidebar + Mobile Header Pill)
+    document.getElementById('btn-symbol-search')?.addEventListener('click', openSymbolSearchModal);
+    document.getElementById('btn-mobile-symbol-pill')?.addEventListener('click', openSymbolSearchModal);
 
     // Pinned Timeframe Bar & TV Dropdown
     renderTimeframeBar();
@@ -4979,8 +5093,14 @@
 
     function positionChartTypeMenu() {
       const rect = btnChartType.getBoundingClientRect();
-      menuChartType.style.top = `${rect.bottom + 4}px`;
-      menuChartType.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 160))}px`;
+      const menuW = Math.min(200, window.innerWidth - 16);
+      menuChartType.style.maxWidth = `${menuW}px`;
+      menuChartType.style.top = `${Math.min(window.innerHeight - 140, rect.bottom + 4)}px`;
+      if (window.innerWidth <= 600) {
+        menuChartType.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8))}px`;
+      } else {
+        menuChartType.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 170))}px`;
+      }
       menuChartType.style.right = 'auto';
     }
 
@@ -4997,23 +5117,23 @@
       }
     });
 
-    window.addEventListener('click', () => {
-      menuChartType.classList.add('hidden');
-    });
-
-    window.addEventListener('resize', () => {
-      if (!menuChartType.classList.contains('hidden')) {
-        positionChartTypeMenu();
+    window.addEventListener('click', (e) => {
+      if (!menuChartType.contains(e.target) && !btnChartType.contains(e.target)) {
+        menuChartType.classList.add('hidden');
       }
     });
 
+    const repositionChartType = () => {
+      if (!menuChartType.classList.contains('hidden')) {
+        positionChartTypeMenu();
+      }
+    };
+    window.addEventListener('resize', repositionChartType);
+    window.addEventListener('ocs-reposition-dropdowns', repositionChartType);
+
     const headerControls = document.querySelector('.header-controls');
     if (headerControls) {
-      headerControls.addEventListener('scroll', () => {
-        if (!menuChartType.classList.contains('hidden')) {
-          positionChartTypeMenu();
-        }
-      }, { passive: true });
+      headerControls.addEventListener('scroll', repositionChartType, { passive: true });
     }
 
     menuChartType.querySelectorAll('button').forEach(btn => {
@@ -5361,6 +5481,17 @@
           maximizeBtn.textContent = '⛶';
           maximizeBtn.title = 'გადიდება / Fullscreen (⛶)';
         }
+      }
+      if (window.innerWidth <= 900) {
+        if (dock.classList.contains('mobile-open') || !dock.classList.contains('collapsed')) {
+          closeAllMobileSheets();
+        } else {
+          dock.classList.remove('collapsed');
+          dock.classList.add('mobile-open');
+          document.getElementById('mobile-sheet-backdrop')?.classList.add('active');
+        }
+        toggleBtn.textContent = dock.classList.contains('collapsed') ? '▲' : '▼';
+        return;
       }
       dock.classList.toggle('collapsed');
       toggleBtn.textContent = dock.classList.contains('collapsed') ? '▲' : '▼';
@@ -7293,12 +7424,14 @@
       grp.items.forEach(tf => {
         const row = document.createElement('div');
         row.className = 'tf-menu-row';
+        row.setAttribute('role', 'button');
+        row.setAttribute('tabindex', '0');
         if (tf.toUpperCase() === normCur) row.classList.add('active');
 
         const isPinned = state.pinnedTfs.some(p => p.toUpperCase() === tf.toUpperCase());
         row.innerHTML = `
           <span>${tf}</span>
-          <button class="btn-pin-tf ${isPinned ? 'pinned' : ''}" title="${isPinned ? 'Unpin' : 'Pin to bar'}">${isPinned ? '★' : '☆'}</button>
+          <button type="button" class="btn-pin-tf ${isPinned ? 'pinned' : ''}" title="${isPinned ? 'Unpin' : 'Pin to bar'}">${isPinned ? '★' : '☆'}</button>
         `;
 
         row.addEventListener('click', (e) => {
@@ -7331,15 +7464,17 @@
 
     function positionMenu() {
       const rect = btn.getBoundingClientRect();
-      const menuW = 200;
+      const menuW = Math.min(220, window.innerWidth - 16);
+      menu.style.maxWidth = `${menuW}px`;
       let left = rect.left;
-      let top = rect.bottom + 4;
+      let top = Math.min(window.innerHeight - 160, rect.bottom + 4);
       if (left + menuW > window.innerWidth - 8) {
         left = window.innerWidth - menuW - 8;
       }
       if (left < 8) left = 8;
       menu.style.top = `${top}px`;
       menu.style.left = `${left}px`;
+      menu.style.right = 'auto';
     }
 
     btn.addEventListener('click', (e) => {
@@ -7356,20 +7491,20 @@
     });
 
     window.addEventListener('click', (e) => {
-      if (menu && !menu.contains(e.target) && e.target !== btn) {
+      if (menu && !menu.contains(e.target) && !btn.contains(e.target)) {
         menu.classList.add('hidden');
       }
     });
 
-    window.addEventListener('resize', () => {
+    const repositionIfOpen = () => {
       if (!menu.classList.contains('hidden')) positionMenu();
-    });
+    };
+    window.addEventListener('resize', repositionIfOpen);
+    window.addEventListener('ocs-reposition-dropdowns', repositionIfOpen);
 
     const headerControls = document.querySelector('.header-controls');
     if (headerControls) {
-      headerControls.addEventListener('scroll', () => {
-        if (!menu.classList.contains('hidden')) positionMenu();
-      }, { passive: true });
+      headerControls.addEventListener('scroll', repositionIfOpen, { passive: true });
     }
   }
 
@@ -7582,44 +7717,53 @@
     });
   }
 
+  function closeAllMobileSheets() {
+    const sidebar = document.getElementById('studio-sidebar');
+    const drawingToolbar = document.getElementById('drawing-toolbar');
+    const bottomDock = document.getElementById('bottom-dock');
+    const backdrop = document.getElementById('mobile-sheet-backdrop');
+
+    if (sidebar) sidebar.classList.remove('mobile-open');
+    if (drawingToolbar) drawingToolbar.classList.remove('mobile-open');
+    if (bottomDock) {
+      bottomDock.classList.remove('mobile-open');
+      bottomDock.classList.add('collapsed');
+    }
+    if (backdrop) backdrop.classList.remove('active');
+    document.querySelectorAll('.mb-nav-item').forEach(item => {
+      item.classList.toggle('active', item.dataset.nav === 'chart');
+    });
+  }
+
   function setupMobileSwipeToDismiss() {
-    // 1. Bottom Dock swipe down to minimize
-    const dockHeader = document.querySelector('.dock-header');
-    if (dockHeader) {
-      let touchStartY = 0;
-      dockHeader.addEventListener('touchstart', (e) => {
-        if (e.touches && e.touches[0]) touchStartY = e.touches[0].clientY;
+    function attachVerticalSwipeDismiss(el) {
+      if (!el) return;
+      let startX = 0;
+      let startY = 0;
+      el.addEventListener('touchstart', (e) => {
+        const t = e.touches && e.touches[0];
+        if (t) {
+          startX = t.clientX;
+          startY = t.clientY;
+        }
       }, { passive: true });
-      dockHeader.addEventListener('touchend', (e) => {
-        if (e.changedTouches && e.changedTouches[0]) {
-          const dy = e.changedTouches[0].clientY - touchStartY;
-          if (dy > 40) {
-            const dock = document.querySelector('.bottom-dock');
-            if (dock && !dock.classList.contains('collapsed')) {
-              const toggleBtn = document.getElementById('btn-toggle-bottom-dock');
-              if (toggleBtn) toggleBtn.click();
-            }
-          }
+      el.addEventListener('touchend', (e) => {
+        if (window.innerWidth > 900) return;
+        const t = e.changedTouches && e.changedTouches[0];
+        if (!t) return;
+        const dx = t.clientX - startX;
+        const dy = t.clientY - startY;
+        if (dy > 55 && dy > Math.abs(dx) * 1.4) {
+          closeAllMobileSheets();
         }
       }, { passive: true });
     }
 
-    // 2. Right Sidebar swipe right to collapse
-    const sidebar = document.querySelector('.studio-sidebar');
-    if (sidebar) {
-      let touchStartX = 0;
-      sidebar.addEventListener('touchstart', (e) => {
-        if (e.touches && e.touches[0]) touchStartX = e.touches[0].clientX;
-      }, { passive: true });
-      sidebar.addEventListener('touchend', (e) => {
-        if (e.changedTouches && e.changedTouches[0]) {
-          const dx = e.changedTouches[0].clientX - touchStartX;
-          if (dx > 50 && window.innerWidth <= 768) {
-            sidebar.classList.add('collapsed');
-          }
-        }
-      }, { passive: true });
-    }
+    // Swipe down on Bottom Dock header/grabber or Sidebar grabber/tabs cleanly closes open mobile sheet
+    attachVerticalSwipeDismiss(document.querySelector('.dock-header'));
+    attachVerticalSwipeDismiss(document.querySelector('.bottom-dock .sheet-grabber'));
+    attachVerticalSwipeDismiss(document.querySelector('.studio-sidebar .sheet-grabber'));
+    attachVerticalSwipeDismiss(document.querySelector('.studio-sidebar .sidebar-tabs'));
   }
 
   function openCreateAlertDialog(symbol, price) {
@@ -10921,19 +11065,15 @@
     const sidebar = document.getElementById('studio-sidebar');
     const drawingToolbar = document.getElementById('drawing-toolbar');
     const bottomDock = document.getElementById('bottom-dock');
+    let lastStudioTab = 'ai-studio';
 
-    function closeAllMobileSheets() {
-      if (sidebar) sidebar.classList.remove('mobile-open');
-      if (drawingToolbar) drawingToolbar.classList.remove('mobile-open');
-      if (bottomDock) {
-        bottomDock.classList.remove('mobile-open');
-        bottomDock.classList.add('collapsed');
-      }
-      if (backdrop) backdrop.classList.remove('active');
-      document.querySelectorAll('.mb-nav-item').forEach(item => {
-        item.classList.toggle('active', item.dataset.nav === 'chart');
+    document.querySelectorAll('.dock-tab-btn').forEach(b => {
+      b.addEventListener('click', () => {
+        if (b.dataset.dock && b.dataset.dock !== 'paper-trading') {
+          lastStudioTab = b.dataset.dock;
+        }
       });
-    }
+    });
 
     if (backdrop) {
       backdrop.addEventListener('click', closeAllMobileSheets);
@@ -10985,26 +11125,38 @@
               if (backdrop) backdrop.classList.add('active');
             }
           } else if (nav === 'trade') {
-            const willOpen = bottomDock?.classList.contains('collapsed') || !bottomDock?.classList.contains('mobile-open') || !document.getElementById('panel-paper-trading')?.classList.contains('active');
+            const isTradeOpen = bottomDock?.classList.contains('mobile-open') &&
+              !bottomDock?.classList.contains('collapsed') &&
+              document.getElementById('panel-paper-trading')?.classList.contains('active');
             closeAllMobileSheets();
-            if (willOpen && bottomDock) {
-              btn.classList.add('active');
-              bottomDock.classList.remove('collapsed');
-              bottomDock.classList.add('mobile-open');
-              document.querySelectorAll('.dock-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.dock === 'paper-trading'));
-              document.querySelectorAll('.dock-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-paper-trading'));
-              if (backdrop) backdrop.classList.add('active');
+            if (!isTradeOpen && bottomDock) {
+              if (window.OmniProFeatures?.openDockTab) {
+                window.OmniProFeatures.openDockTab('paper-trading');
+              } else {
+                btn.classList.add('active');
+                bottomDock.classList.remove('collapsed');
+                bottomDock.classList.add('mobile-open');
+                document.querySelectorAll('.dock-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.dock === 'paper-trading'));
+                document.querySelectorAll('.dock-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-paper-trading'));
+                if (backdrop) backdrop.classList.add('active');
+              }
             }
           } else if (nav === 'studio') {
-            const willOpen = bottomDock?.classList.contains('collapsed') || !bottomDock?.classList.contains('mobile-open') || !document.getElementById('panel-strategy-tester')?.classList.contains('active');
+            const isStudioOpen = bottomDock?.classList.contains('mobile-open') &&
+              !bottomDock?.classList.contains('collapsed') &&
+              !document.getElementById('panel-paper-trading')?.classList.contains('active');
             closeAllMobileSheets();
-            if (willOpen && bottomDock) {
-              btn.classList.add('active');
-              bottomDock.classList.remove('collapsed');
-              bottomDock.classList.add('mobile-open');
-              document.querySelectorAll('.dock-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.dock === 'strategy-tester'));
-              document.querySelectorAll('.dock-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-strategy-tester'));
-              if (backdrop) backdrop.classList.add('active');
+            if (!isStudioOpen && bottomDock) {
+              if (window.OmniProFeatures?.openDockTab) {
+                window.OmniProFeatures.openDockTab(lastStudioTab);
+              } else {
+                btn.classList.add('active');
+                bottomDock.classList.remove('collapsed');
+                bottomDock.classList.add('mobile-open');
+                document.querySelectorAll('.dock-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.dock === lastStudioTab));
+                document.querySelectorAll('.dock-panel').forEach(p => p.classList.toggle('active', p.id === `panel-${lastStudioTab}`));
+                if (backdrop) backdrop.classList.add('active');
+              }
             }
           }
         });
