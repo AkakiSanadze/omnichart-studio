@@ -4850,6 +4850,722 @@ const IndicatorsEngine = (function () {
     };
   }
 
+  // =========================================================================
+  // 1. SMART MONEY CONCEPTS (SMC_PRO): Order Blocks, FVG & BOS/CHoCH
+  // =========================================================================
+  function calculateSmartMoneyConcepts(candles, params = {}) {
+    if (!Array.isArray(candles) || candles.length < 25) {
+      return { success: false, error: 'Insufficient candles (need at least 25)' };
+    }
+    const n = candles.length;
+    const swingLength = Math.max(2, Math.min(15, parseInt(params.swingLength ?? 5, 10) || 5));
+    const maxOb = Math.max(1, Math.min(8, parseInt(params.maxOb ?? 3, 10) || 3));
+    const maxFvg = Math.max(1, Math.min(10, parseInt(params.maxFvg ?? 4, 10) || 4));
+    const showFvg = params.showFvg !== false;
+    const showOb = params.showOb !== false;
+    const showStructure = params.showStructure !== false;
+    const showHud = params.showHud !== false;
+
+    const opens = candles.map(c => Number(c.open));
+    const highs = candles.map(c => Number(c.high));
+    const lows = candles.map(c => Number(c.low));
+    const closes = getCloses(candles);
+    const atrArr = atr(candles, 14);
+
+    let trend = 0; // 1 bull, -1 bear
+    let lastSwingHigh = null;
+    let lastSwingLow = null;
+    const orderBlocks = [];
+    const fvgs = [];
+    const structureEvents = [];
+
+    for (let i = swingLength * 2; i < n; i++) {
+      // 1) Causal pivot confirmation at p = i - swingLength
+      const p = i - swingLength;
+      let isPH = true;
+      let isPL = true;
+      for (let k = p - swingLength; k <= p + swingLength; k++) {
+        if (k === p || k < 0 || k >= n) continue;
+        if (highs[k] >= highs[p]) isPH = false;
+        if (lows[k] <= lows[p]) isPL = false;
+        if (!isPH && !isPL) break;
+      }
+      if (isPH) {
+        lastSwingHigh = { bar: p, price: highs[p], broken: false };
+      }
+      if (isPL) {
+        lastSwingLow = { bar: p, price: lows[p], broken: false };
+      }
+
+      // 2) Mitigate existing Order Blocks & FVGs causally at bar i
+      for (const ob of orderBlocks) {
+        if (ob.mitigated || i <= ob.bar + 1) continue;
+        if (ob.side === 'BULL' && lows[i] < ob.bottom) ob.mitigated = true;
+        else if (ob.side === 'BEAR' && highs[i] > ob.top) ob.mitigated = true;
+      }
+      for (const gap of fvgs) {
+        if (gap.mitigated || i <= gap.bar + 1) continue;
+        if (gap.side === 'BULL') {
+          if (lows[i] <= gap.bottom) gap.mitigated = true;
+          else if (lows[i] < gap.top) gap.top = lows[i];
+        } else {
+          if (highs[i] >= gap.top) gap.mitigated = true;
+          else if (highs[i] > gap.bottom) gap.bottom = highs[i];
+        }
+      }
+
+      // 3) Structure Break (BOS / CHoCH) + Order Block Formation
+      if (lastSwingHigh && !lastSwingHigh.broken && closes[i] > lastSwingHigh.price) {
+        lastSwingHigh.broken = true;
+        const evType = trend === -1 ? 'CHoCH' : 'BOS';
+        trend = 1;
+        structureEvents.push({
+          type: evType,
+          side: 'BULL',
+          fromBar: lastSwingHigh.bar,
+          toBar: i,
+          price: lastSwingHigh.price
+        });
+        // Find last opposing bearish candle before impulse up
+        let obIdx = -1;
+        const searchStart = Math.max(0, lastSwingHigh.bar);
+        for (let m = i - 1; m >= searchStart; m--) {
+          if (closes[m] < opens[m]) { obIdx = m; break; }
+        }
+        if (obIdx < 0) {
+          let minL = Infinity;
+          for (let m = searchStart; m < i; m++) {
+            if (lows[m] < minL) { minL = lows[m]; obIdx = m; }
+          }
+        }
+        if (obIdx >= 0) {
+          const top = Math.max(opens[obIdx], highs[obIdx]);
+          const bottom = lows[obIdx];
+          orderBlocks.push({ side: 'BULL', bar: obIdx, top, bottom, mitigated: false, mid: (top + bottom) / 2 });
+        }
+      }
+
+      if (lastSwingLow && !lastSwingLow.broken && closes[i] < lastSwingLow.price) {
+        lastSwingLow.broken = true;
+        const evType = trend === 1 ? 'CHoCH' : 'BOS';
+        trend = -1;
+        structureEvents.push({
+          type: evType,
+          side: 'BEAR',
+          fromBar: lastSwingLow.bar,
+          toBar: i,
+          price: lastSwingLow.price
+        });
+        // Find last opposing bullish candle before impulse down
+        let obIdx = -1;
+        const searchStart = Math.max(0, lastSwingLow.bar);
+        for (let m = i - 1; m >= searchStart; m--) {
+          if (closes[m] > opens[m]) { obIdx = m; break; }
+        }
+        if (obIdx < 0) {
+          let maxH = -Infinity;
+          for (let m = searchStart; m < i; m++) {
+            if (highs[m] > maxH) { maxH = highs[m]; obIdx = m; }
+          }
+        }
+        if (obIdx >= 0) {
+          const top = highs[obIdx];
+          const bottom = Math.min(opens[obIdx], lows[obIdx]);
+          orderBlocks.push({ side: 'BEAR', bar: obIdx, top, bottom, mitigated: false, mid: (top + bottom) / 2 });
+        }
+      }
+
+      // 4) 3-Candle Fair Value Gap (FVG) Detection
+      if (i >= 2) {
+        const refAtr = atrArr[i] || (closes[i] * 0.005);
+        const minGap = Math.max(closes[i] * 0.0005, refAtr * 0.15);
+        if (lows[i] > highs[i - 2] && (lows[i] - highs[i - 2]) >= minGap) {
+          fvgs.push({
+            side: 'BULL',
+            bar: i - 1,
+            bottom: highs[i - 2],
+            top: lows[i],
+            mitigated: false
+          });
+        } else if (highs[i] < lows[i - 2] && (lows[i - 2] - highs[i]) >= minGap) {
+          fvgs.push({
+            side: 'BEAR',
+            bar: i - 1,
+            bottom: highs[i],
+            top: lows[i - 2],
+            mitigated: false
+          });
+        }
+      }
+    }
+
+    const curPrice = closes[n - 1];
+    const activeBullObs = orderBlocks.filter(b => !b.mitigated && b.side === 'BULL')
+      .sort((a, b) => Math.abs(curPrice - a.mid) - Math.abs(curPrice - b.mid))
+      .slice(0, maxOb);
+    const activeBearObs = orderBlocks.filter(b => !b.mitigated && b.side === 'BEAR')
+      .sort((a, b) => Math.abs(curPrice - a.mid) - Math.abs(curPrice - b.mid))
+      .slice(0, maxOb);
+    const activeObs = [...activeBullObs, ...activeBearObs];
+
+    const activeBullFvgs = fvgs.filter(g => !g.mitigated && g.side === 'BULL')
+      .sort((a, b) => b.bar - a.bar)
+      .slice(0, maxFvg);
+    const activeBearFvgs = fvgs.filter(g => !g.mitigated && g.side === 'BEAR')
+      .sort((a, b) => b.bar - a.bar)
+      .slice(0, maxFvg);
+    const activeFvgs = [...activeBullFvgs, ...activeBearFvgs];
+
+    const recentEvents = structureEvents.slice(-14);
+    const lastEv = recentEvents.length > 0 ? recentEvents[recentEvents.length - 1] : null;
+    const statusTextKa = trend === 1
+      ? `🟢 Bullish სტრუქტურა (${lastEv ? lastEv.type : 'BOS'})`
+      : (trend === -1 ? `🔴 Bearish სტრუქტურა (${lastEv ? lastEv.type : 'BOS'})` : '⚪ ნეიტრალური სტრუქტურა');
+
+    return {
+      success: true,
+      overlay: true,
+      params: { swingLength, maxOb, maxFvg, showFvg, showOb, showStructure, showHud },
+      trend,
+      orderBlocks: activeObs,
+      fvgs: activeFvgs,
+      structureEvents: recentEvents,
+      summary: {
+        trend,
+        curPrice,
+        bullObsCount: activeBullObs.length,
+        bearObsCount: activeBearObs.length,
+        bullFvgsCount: activeBullFvgs.length,
+        bearFvgsCount: activeBearFvgs.length,
+        nearestBullOb: activeBullObs[0] || null,
+        nearestBearOb: activeBearObs[0] || null,
+        lastEvent: lastEv,
+        statusTextKa
+      }
+    };
+  }
+
+  // =========================================================================
+  // 2. AUTO-ANCHORED VWAP (ANCHORED_VWAP): Swing High / Low + Sigma Bands
+  // =========================================================================
+  function calculateAnchoredVwap(candles, params = {}) {
+    if (!Array.isArray(candles) || candles.length < 20) {
+      return { success: false, error: 'Insufficient candles (need at least 20)' };
+    }
+    const n = candles.length;
+    const lookback = Math.max(25, Math.min(400, parseInt(params.lookback ?? 120, 10) || 120));
+    const showBands = params.showBands !== false;
+    const anchorMode = String(params.anchorMode || 'both').toLowerCase();
+    const showHud = params.showHud !== false;
+
+    const searchStart = Math.max(0, n - lookback);
+    const searchEnd = Math.max(searchStart + 1, n - 2);
+    let hiIdx = searchStart;
+    let loIdx = searchStart;
+    for (let i = searchStart; i <= searchEnd; i++) {
+      if (Number(candles[i].high) > Number(candles[hiIdx].high)) hiIdx = i;
+      if (Number(candles[i].low) < Number(candles[loIdx].low)) loIdx = i;
+    }
+
+    const computeFromAnchor = (anchorIdx) => {
+      const vwapLine = new Array(n).fill(null);
+      const upper1 = new Array(n).fill(null);
+      const lower1 = new Array(n).fill(null);
+      const upper2 = new Array(n).fill(null);
+      const lower2 = new Array(n).fill(null);
+      let cumPV = 0;
+      let cumV = 0;
+      let cumP2V = 0;
+      for (let i = anchorIdx; i < n; i++) {
+        const c = candles[i];
+        const tp = (Number(c.high) + Number(c.low) + Number(c.close)) / 3;
+        const vol = Math.max(1e-8, Number(c.volume) || 1);
+        cumPV += tp * vol;
+        cumV += vol;
+        cumP2V += tp * tp * vol;
+        const mean = cumPV / cumV;
+        const variance = Math.max(0, (cumP2V / cumV) - mean * mean);
+        const sd = Math.sqrt(variance);
+        vwapLine[i] = mean;
+        upper1[i] = mean + sd;
+        lower1[i] = mean - sd;
+        upper2[i] = mean + sd * 2;
+        lower2[i] = mean - sd * 2;
+      }
+      return { anchorIdx, anchorPrice: null, vwap: vwapLine, upper1, lower1, upper2, lower2 };
+    };
+
+    const highAnchored = (anchorMode === 'both' || anchorMode === 'high') ? computeFromAnchor(hiIdx) : null;
+    if (highAnchored) highAnchored.anchorPrice = Number(candles[hiIdx].high);
+
+    const lowAnchored = (anchorMode === 'both' || anchorMode === 'low') ? computeFromAnchor(loIdx) : null;
+    if (lowAnchored) lowAnchored.anchorPrice = Number(candles[loIdx].low);
+
+    // Bounce / Rejection Signals near Anchored VWAPs
+    const bounceSignals = new Array(n).fill(false);
+    const rejectSignals = new Array(n).fill(false);
+    for (let i = Math.min(hiIdx, loIdx) + 3; i < n; i++) {
+      const c = candles[i];
+      if (lowAnchored && lowAnchored.vwap[i] !== null) {
+        const v = lowAnchored.vwap[i];
+        if (Number(c.low) <= v * 1.003 && Number(c.close) > v && Number(c.close) > Number(c.open) && Number(candles[i - 1].close) >= v * 0.992) {
+          bounceSignals[i] = true;
+        }
+      }
+      if (highAnchored && highAnchored.vwap[i] !== null) {
+        const v = highAnchored.vwap[i];
+        if (Number(c.high) >= v * 0.997 && Number(c.close) < v && Number(c.close) < Number(c.open) && Number(candles[i - 1].close) <= v * 1.008) {
+          rejectSignals[i] = true;
+        }
+      }
+    }
+
+    const last = n - 1;
+    const curClose = Number(candles[last].close);
+    const hiNow = highAnchored ? highAnchored.vwap[last] : null;
+    const loNow = lowAnchored ? lowAnchored.vwap[last] : null;
+    const distHighPct = hiNow ? Math.round(((curClose - hiNow) / hiNow) * 10000) / 100 : null;
+    const distLowPct = loNow ? Math.round(((curClose - loNow) / loNow) * 10000) / 100 : null;
+
+    let statusTextKa = '⚓ ფასი VWAP დერეფანშია';
+    if (hiNow && loNow) {
+      if (curClose > hiNow && curClose > loNow) statusTextKa = '🟢 ფასი ორივე VWAP-ის ზემოთაა (Bullish კონტროლი)';
+      else if (curClose < hiNow && curClose < loNow) statusTextKa = '🔴 ფასი ორივე VWAP-ის ქვემოთაა (Bearish წნეხი)';
+    }
+
+    return {
+      success: true,
+      overlay: true,
+      params: { lookback, showBands, anchorMode, showHud },
+      highAnchored,
+      lowAnchored,
+      bounceSignals,
+      rejectSignals,
+      summary: {
+        curClose,
+        hiAnchorBar: hiIdx,
+        hiAnchorPrice: Number(candles[hiIdx].high),
+        hiVwapNow: hiNow,
+        distHighPct,
+        loAnchorBar: loIdx,
+        loAnchorPrice: Number(candles[loIdx].low),
+        loVwapNow: loNow,
+        distLowPct,
+        statusTextKa
+      }
+    };
+  }
+
+  // =========================================================================
+  // 3. MULTI-TIMEFRAME CONFLUENCE RADAR (MTF_RADAR): 15m • 1h • 4h • 1D • 1W
+  // =========================================================================
+  function _aggregateCandlesToTf(candles, targetTf) {
+    const tfSec = getTfSeconds(targetTf);
+    if (!Array.isArray(candles) || candles.length < 10 || !tfSec) return [];
+    const baseSec = candles.length >= 2 ? Math.max(60, Number(candles[1].time) - Number(candles[0].time)) : 3600;
+    if (tfSec <= baseSec) return candles;
+    const grouped = [];
+    let cur = null;
+    for (const c of candles) {
+      const bucket = Math.floor(Number(c.time) / tfSec) * tfSec;
+      if (!cur || cur.time !== bucket) {
+        if (cur) grouped.push(cur);
+        cur = {
+          time: bucket,
+          open: Number(c.open),
+          high: Number(c.high),
+          low: Number(c.low),
+          close: Number(c.close),
+          volume: Number(c.volume) || 0
+        };
+      } else {
+        cur.high = Math.max(cur.high, Number(c.high));
+        cur.low = Math.min(cur.low, Number(c.low));
+        cur.close = Number(c.close);
+        cur.volume += Number(c.volume) || 0;
+      }
+    }
+    if (cur) grouped.push(cur);
+    return grouped;
+  }
+
+  function calculateMtfConfluenceRadar(candles, params = {}, mtfCandlesMap = {}) {
+    if (!Array.isArray(candles) || candles.length < 25) {
+      return { success: false, error: 'Insufficient candles (need at least 25)' };
+    }
+    const tfs = Array.isArray(params.timeframes) && params.timeframes.length > 0
+      ? params.timeframes
+      : ['15m', '1h', '4h', '1D', '1W'];
+    const currentInterval = String(params.currentInterval || '').trim();
+
+    const rows = [];
+    let bullCount = 0;
+    let bearCount = 0;
+    let overheatedCount = 0;
+    let oversoldCount = 0;
+
+    for (const tf of tfs) {
+      let tfCandles = null;
+      let source = 'LIVE';
+      if (mtfCandlesMap && Array.isArray(mtfCandlesMap[tf]) && mtfCandlesMap[tf].length >= 25) {
+        tfCandles = mtfCandlesMap[tf];
+      } else if (currentInterval && currentInterval.toLowerCase() === tf.toLowerCase()) {
+        tfCandles = candles;
+        source = 'CHART';
+      } else {
+        const agg = _aggregateCandlesToTf(candles, tf);
+        if (agg.length >= 25) {
+          tfCandles = agg;
+          source = 'AGG';
+        }
+      }
+
+      if (!tfCandles || tfCandles.length < 25) {
+        rows.push({
+          tf,
+          ready: false,
+          source: 'WAIT',
+          trend: 'WAIT',
+          rsi: null,
+          stretchPct: null,
+          tension: 0,
+          signalText: 'იტვირთება...'
+        });
+        continue;
+      }
+
+      const tfCloses = getCloses(tfCandles);
+      const e21 = ema(tfCloses, 21);
+      const e50 = ema(tfCloses, Math.min(50, Math.max(25, tfCloses.length - 1)));
+      const r14 = rsi(tfCloses, 14);
+      const idx = tfCandles.length - 1;
+      const cNow = tfCloses[idx];
+      const e21Now = e21[idx];
+      const e50Now = e50[idx];
+      const rsiNow = r14[idx] !== null ? Math.round(r14[idx] * 10) / 10 : null;
+
+      let trend = 'MIXED';
+      if (e21Now !== null && e50Now !== null) {
+        if (cNow > e21Now && e21Now >= e50Now) trend = 'BULL';
+        else if (cNow < e21Now && e21Now <= e50Now) trend = 'BEAR';
+        else if (cNow > e21Now) trend = 'REBOUND';
+        else trend = 'PULLBACK';
+      }
+      if (trend === 'BULL') bullCount++;
+      else if (trend === 'BEAR') bearCount++;
+
+      const esd = tfCandles.length >= 30
+        ? calculateEmaStretchDivergence(tfCandles, { emaLength: 21, lookback: 150, extremePercentile: 90, signalMode: 'both' })
+        : null;
+      const stretchPct = esd?.success ? esd.summary.curStretchPct : (e21Now ? Math.round(((cNow - e21Now) / e21Now) * 10000) / 100 : 0);
+      const tension = esd?.success ? esd.summary.curTension : 0;
+      const stCode = esd?.success ? esd.summary.statusCode : 'NORMAL';
+
+      if (tension >= 80 || stCode === 'SELL_DIV' || stCode === 'DEVELOPING_DIV') overheatedCount++;
+      if (tension <= -80 || stCode === 'BUY_DIV' || stCode === 'DEVELOPING_BUY_DIV') oversoldCount++;
+
+      let signalText = trend === 'BULL' ? '🟢 Bull' : (trend === 'BEAR' ? '🔴 Bear' : '🟡 Mix');
+      if (stCode === 'SELL_DIV') signalText = '🔴 SELL DIV';
+      else if (stCode === 'DEVELOPING_DIV') signalText = '🟠 DIV მზადდ.';
+      else if (stCode === 'EXTREME_STRETCH') signalText = '⚠️ TP1 ზონა';
+      else if (stCode === 'BUY_DIV') signalText = '🟢 BUY DIV';
+      else if (stCode === 'DEVELOPING_BUY_DIV') signalText = '💎 BUY მზადდ.';
+      else if (stCode === 'OVERSOLD_STRETCH') signalText = '💎 DIP1 ზონა';
+
+      rows.push({
+        tf,
+        ready: true,
+        source,
+        trend,
+        rsi: rsiNow,
+        stretchPct,
+        tension,
+        statusCode: stCode,
+        signalText
+      });
+    }
+
+    const readyCount = rows.filter(r => r.ready).length;
+    let biasKa = '⚖️ შერეული ფონი';
+    if (overheatedCount >= 2) biasKa = `🔴 გადახურება ${overheatedCount} TF-ზე!`;
+    else if (oversoldCount >= 2) biasKa = `💎 ფსკერი ${oversoldCount} TF-ზე!`;
+    else if (bullCount >= Math.max(3, Math.ceil(readyCount * 0.6))) biasKa = `🟢 მყარი Bull კონფლუენსი (${bullCount}/${readyCount})`;
+    else if (bearCount >= Math.max(3, Math.ceil(readyCount * 0.6))) biasKa = `🔴 მყარი Bear კონფლუენსი (${bearCount}/${readyCount})`;
+
+    return {
+      success: true,
+      overlay: true,
+      params: { timeframes: tfs },
+      rows,
+      summary: {
+        readyCount,
+        bullCount,
+        bearCount,
+        overheatedCount,
+        oversoldCount,
+        biasKa
+      }
+    };
+  }
+
+  // =========================================================================
+  // 4. CVD & WHALE ABSORPTION (CVD_ABSORPTION): Sub-pane + Main Badges
+  // =========================================================================
+  function calculateCvdAbsorption(candles, params = {}) {
+    if (!Array.isArray(candles) || candles.length < 20) {
+      return { success: false, error: 'Insufficient candles (need at least 20)' };
+    }
+    const n = candles.length;
+    const emaLength = Math.max(5, Math.min(100, parseInt(params.emaLength ?? 21, 10) || 21));
+    const showOnMainChart = params.showOnMainChart !== false;
+
+    const opens = candles.map(c => Number(c.open));
+    const highs = candles.map(c => Number(c.high));
+    const lows = candles.map(c => Number(c.low));
+    const closes = getCloses(candles);
+    const vols = getVolumes(candles);
+    const volSma = sma(vols, 20);
+
+    const delta = new Array(n).fill(0);
+    const cvd = new Array(n).fill(0);
+    let runningCvd = 0;
+
+    for (let i = 0; i < n; i++) {
+      const rng = Math.max(0, highs[i] - lows[i]);
+      const v = Math.max(0, vols[i] || 0);
+      const buyFrac = rng > 0
+        ? Math.max(0.05, Math.min(0.95, (closes[i] - lows[i]) / rng))
+        : (closes[i] >= opens[i] ? 0.65 : 0.35);
+      const d = v * (2 * buyFrac - 1);
+      delta[i] = d;
+      runningCvd += d;
+      cvd[i] = runningCvd;
+    }
+
+    const cvdEma = ema(cvd, emaLength);
+    const whaleBuy = new Array(n).fill(false);
+    const whaleSell = new Array(n).fill(false);
+
+    // Causal Pivot-based CVD Divergence + High-Volume Absorption Detection
+    const swingHighs = [];
+    const swingLows = [];
+    let lastBuyBar = -999;
+    let lastSellBar = -999;
+
+    for (let i = 10; i < n; i++) {
+      const rng = Math.max(1e-8, highs[i] - lows[i]);
+      const lowerWick = Math.min(opens[i], closes[i]) - lows[i];
+      const upperWick = highs[i] - Math.max(opens[i], closes[i]);
+      const avgV = volSma[i] && volSma[i] > 0 ? volSma[i] : vols[i];
+      const volRatio = avgV > 0 ? vols[i] / avgV : 1;
+
+      // Absorption candle: huge volume + strong opposing wick + delta disagrees with candle direction or strong absorption
+      if (i - lastBuyBar >= 6 && volRatio >= 1.45 && lowerWick >= rng * 0.38 && delta[i] > 0) {
+        whaleBuy[i] = true;
+        lastBuyBar = i;
+      } else if (i - lastSellBar >= 6 && volRatio >= 1.45 && upperWick >= rng * 0.38 && delta[i] < 0) {
+        whaleSell[i] = true;
+        lastSellBar = i;
+      }
+
+      // Causal 2-bar pivot CVD divergence
+      const p = i - 2;
+      if (p >= 6) {
+        const isPH = highs[p] > highs[p - 1] && highs[p] > highs[p - 2] && highs[p] > highs[p + 1] && highs[p] > highs[p + 2];
+        const isPL = lows[p] < lows[p - 1] && lows[p] < lows[p - 2] && lows[p] < lows[p + 1] && lows[p] < lows[p + 2];
+        if (isPH) {
+          for (let k = swingHighs.length - 1; k >= 0; k--) {
+            const prev = swingHighs[k];
+            const dist = p - prev.bar;
+            if (dist < 4) continue;
+            if (dist > 45) break;
+            if (highs[p] >= prev.price * 0.998 && cvd[p] < prev.cvd && i - lastSellBar >= 6) {
+              whaleSell[i] = true;
+              lastSellBar = i;
+              break;
+            }
+          }
+          swingHighs.push({ bar: p, price: highs[p], cvd: cvd[p] });
+          if (swingHighs.length > 16) swingHighs.shift();
+        }
+        if (isPL) {
+          for (let k = swingLows.length - 1; k >= 0; k--) {
+            const prev = swingLows[k];
+            const dist = p - prev.bar;
+            if (dist < 4) continue;
+            if (dist > 45) break;
+            if (lows[p] <= prev.price * 1.002 && cvd[p] > prev.cvd && i - lastBuyBar >= 6) {
+              whaleBuy[i] = true;
+              lastBuyBar = i;
+              break;
+            }
+          }
+          swingLows.push({ bar: p, price: lows[p], cvd: cvd[p] });
+          if (swingLows.length > 16) swingLows.shift();
+        }
+      }
+    }
+
+    const last = n - 1;
+    const netDeltaPct = Math.round(((delta[last] || 0) / Math.max(1e-8, volSma[last] || vols[last] || 1)) * 100);
+    const cvdTrend = (cvdEma[last] !== null && cvd[last] >= cvdEma[last]) ? 'BULL' : 'BEAR';
+
+    return {
+      success: true,
+      overlay: false,
+      params: { emaLength, showOnMainChart },
+      cvd,
+      delta,
+      cvdEma,
+      whaleBuy,
+      whaleSell,
+      plots: [
+        { name: 'CVD', series: cvd, color: '#06b6d4', width: 2.0 },
+        { name: 'CVD EMA', series: cvdEma, color: '#f59e0b', width: 1.3 }
+      ],
+      hlines: [],
+      shapes: [
+        { conditions: whaleBuy, shape: 'triangleup', location: 'bottom', color: '#10b981', text: 'WHALE BUY' },
+        { conditions: whaleSell, shape: 'triangledown', location: 'top', color: '#ef4444', text: 'WHALE SELL' }
+      ],
+      summary: {
+        curCvd: cvd[last],
+        curDelta: delta[last],
+        netDeltaPct,
+        cvdTrend,
+        totalWhaleBuys: whaleBuy.filter(Boolean).length,
+        totalWhaleSells: whaleSell.filter(Boolean).length
+      }
+    };
+  }
+
+  // =========================================================================
+  // 5. VOLATILITY SQUEEZE & OI EXPLOSION RADAR (VOL_SQUEEZE)
+  // =========================================================================
+  function calculateVolatilitySqueeze(candles, params = {}, futuresMetrics = null) {
+    if (!Array.isArray(candles) || candles.length < 30) {
+      return { success: false, error: 'Insufficient candles (need at least 30)' };
+    }
+    const n = candles.length;
+    const length = Math.max(10, Math.min(50, parseInt(params.length ?? 20, 10) || 20));
+    const bbMult = Number(params.bbMult ?? 2.0) || 2.0;
+    const kcMult = Number(params.kcMult ?? 1.5) || 1.5;
+    const showOnMainChart = params.showOnMainChart !== false;
+
+    const highs = candles.map(c => Number(c.high));
+    const lows = candles.map(c => Number(c.low));
+    const closes = getCloses(candles);
+
+    const bb = bollingerBands(closes, length, bbMult);
+    const kc = keltnerChannels(candles, length, kcMult, length);
+    const hh = highest(highs, length);
+    const ll = lowest(lows, length);
+    const smaC = sma(closes, length);
+
+    const rawDiff = new Array(n).fill(null);
+    for (let i = 0; i < n; i++) {
+      if (hh[i] === null || ll[i] === null || smaC[i] === null) continue;
+      const mid = (((hh[i] + ll[i]) / 2) + smaC[i]) / 2;
+      rawDiff[i] = closes[i] - mid;
+    }
+
+    // Linear regression value at end of window of length `length` (normalized % of price)
+    const momentum = new Array(n).fill(null);
+    for (let i = length * 2; i < n; i++) {
+      let sumX = 0, sumY = 0, sumXY = 0, sumXX = 0, cnt = 0;
+      for (let k = 0; k < length; k++) {
+        const y = rawDiff[i - length + 1 + k];
+        if (y === null || isNaN(y)) continue;
+        sumX += k;
+        sumY += y;
+        sumXY += k * y;
+        sumXX += k * k;
+        cnt++;
+      }
+      if (cnt >= Math.floor(length * 0.7)) {
+        const denom = cnt * sumXX - sumX * sumX;
+        const slope = denom !== 0 ? (cnt * sumXY - sumX * sumY) / denom : 0;
+        const intercept = (sumY - slope * sumX) / cnt;
+        const val = intercept + slope * (length - 1);
+        momentum[i] = Math.round(((val / Math.max(1e-8, closes[i])) * 100) * 1000) / 1000;
+      }
+    }
+
+    const squeezeOn = new Array(n).fill(false);
+    const firedUp = new Array(n).fill(false);
+    const firedDown = new Array(n).fill(false);
+    let consecSqueeze = 0;
+    const consecSeries = new Array(n).fill(0);
+
+    for (let i = length; i < n; i++) {
+      const bU = bb.upper[i], bL = bb.lower[i];
+      const kU = kc.upper[i], kL = kc.lower[i];
+      if (bU !== null && bL !== null && kU !== null && kL !== null) {
+        const inSq = bL > kL && bU < kU;
+        squeezeOn[i] = inSq;
+        if (inSq) {
+          consecSqueeze++;
+        } else {
+          if (i > 0 && squeezeOn[i - 1] && consecSqueeze >= 3 && momentum[i] !== null) {
+            if (momentum[i] >= 0) firedUp[i] = true;
+            else firedDown[i] = true;
+          }
+          consecSqueeze = 0;
+        }
+        consecSeries[i] = consecSqueeze;
+      }
+    }
+
+    // Futures Open Interest buildup check during active squeeze
+    let oiChangePct = null;
+    let oiBuildup = false;
+    const oiList = futuresMetrics && Array.isArray(futuresMetrics.openInterest) ? futuresMetrics.openInterest : [];
+    if (oiList.length >= 10) {
+      const recentOi = Number(oiList[oiList.length - 1].oi || oiList[oiList.length - 1].oiValue || 0);
+      const lookIdx = Math.max(0, oiList.length - 1 - Math.max(6, Math.min(24, consecSeries[n - 1] || 10)));
+      const prevOi = Number(oiList[lookIdx].oi || oiList[lookIdx].oiValue || 0);
+      if (recentOi > 0 && prevOi > 0) {
+        oiChangePct = Math.round(((recentOi - prevOi) / prevOi) * 10000) / 100;
+        if (oiChangePct >= 1.5 && squeezeOn[n - 1]) oiBuildup = true;
+      }
+    }
+
+    const last = n - 1;
+    const isSqNow = squeezeOn[last];
+    const momNow = momentum[last] ?? 0;
+    const sqBarsNow = consecSeries[last] || 0;
+    let statusTextKa = isSqNow
+      ? (oiBuildup ? `💣 SUPER SQUEEZE (${sqBarsNow} ბარი • OI +${oiChangePct}%)` : `🔥 ზამბარა იკუმშება (${sqBarsNow} ბარი)`)
+      : (firedUp[last] ? '🚀 SQUEEZE გასროლა ზემოთ!' : (firedDown[last] ? '💥 SQUEEZE გასროლა ქვემოთ!' : (momNow >= 0 ? '🟢 იმპულსი ზემოთ' : '🔴 იმპულსი ქვემოთ')));
+
+    return {
+      success: true,
+      overlay: false,
+      params: { length, bbMult, kcMult, showOnMainChart },
+      squeezeOn,
+      consecSeries,
+      momentum,
+      firedUp,
+      firedDown,
+      oiBuildup,
+      oiChangePct,
+      plots: [{ name: 'Momentum', series: momentum, color: '#38bdf8', width: 1.5 }],
+      hlines: [{ value: 0, color: '#64748b', label: '0', dashed: true }],
+      shapes: [
+        { conditions: firedUp, shape: 'triangleup', location: 'top', color: '#10b981', text: 'SQUEEZE UP' },
+        { conditions: firedDown, shape: 'triangledown', location: 'bottom', color: '#ef4444', text: 'SQUEEZE DOWN' }
+      ],
+      summary: {
+        squeezeNow: isSqNow,
+        squeezeBars: sqBarsNow,
+        momNow,
+        oiBuildup,
+        oiChangePct,
+        statusTextKa
+      }
+    };
+  }
+
   return {
     sma,
     ema,
@@ -4896,6 +5612,12 @@ const IndicatorsEngine = (function () {
     calculateApexCycle,
     evaluateApexAlertSignal,
     calculateEmaStretchDivergence,
+    // Institutional Smart Money, VWAP, MTF & Volatility Engines
+    calculateSmartMoneyConcepts,
+    calculateAnchoredVwap,
+    calculateMtfConfluenceRadar,
+    calculateCvdAbsorption,
+    calculateVolatilitySqueeze,
     // Crypto Derivatives Financial Metrics
     calculateFundingRate,
     calculateOpenInterest,

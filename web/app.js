@@ -107,8 +107,10 @@
     activeWorkspaceId: null,
     activeWorkspaceName: 'Default Pro Workspace',
     workspacesList: [],
-    obMode: 'ladder',
+    obMode: 'split', // 'split' | 'bids' | 'asks' | 'walls'
+    obVenue: 'spot', // 'spot' | 'futures' | 'all'
     obTickSize: 'auto',
+    obTickSymbol: null,
     openTrades: [],
     pendingTrades: [],
     alerts: [],
@@ -1229,6 +1231,17 @@
     return candles;
   }
 
+  function detectNativeTick(bids, asks) {
+    let minDiff = Infinity;
+    for (const side of [bids.slice(0, 40), asks.slice(0, 40)]) {
+      for (let i = 1; i < side.length; i++) {
+        const d = Math.abs(side[i][0] - side[i - 1][0]);
+        if (d > 1e-10 && d < minDiff) minDiff = d;
+      }
+    }
+    return Number.isFinite(minDiff) ? parseFloat(minDiff.toFixed(8)) : 0.01;
+  }
+
   function analyzeOrderbook(symbol, bids, asks, source = 'BINANCE') {
     const totalBidQty = bids.reduce((s, b) => s + b[1], 0);
     const totalAskQty = asks.reduce((s, a) => s + a[1], 0);
@@ -1237,16 +1250,17 @@
     const denom = totalBidUsd + totalAskUsd;
     const imbalance = denom > 0 ? ((totalBidUsd - totalAskUsd) / denom) : 0;
 
-    const topBids = bids.slice().sort((a, b) => (b[0] * b[1]) - (a[0] * a[1])).slice(0, 12);
-    const topAsks = asks.slice().sort((a, b) => (b[0] * b[1]) - (a[0] * a[1])).slice(0, 12);
+    const topBids = bids.slice().sort((a, b) => (b[0] * b[1]) - (a[0] * a[1])).slice(0, 16);
+    const topAsks = asks.slice().sort((a, b) => (b[0] * b[1]) - (a[0] * a[1])).slice(0, 16);
 
     const bestBid = bids.length > 0 ? bids[0][0] : 0;
     const bestAsk = asks.length > 0 ? asks[0][0] : 0;
-    const spread = (bestAsk && bestBid) ? parseFloat((bestAsk - bestBid).toFixed(6)) : 0;
+    const spread = (bestAsk && bestBid) ? parseFloat((bestAsk - bestBid).toFixed(8)) : 0;
 
     return {
       symbol: symbol,
       source: source,
+      nativeTick: detectNativeTick(bids, asks),
       bestBid: bestBid,
       bestAsk: bestAsk,
       spread: spread,
@@ -1257,8 +1271,8 @@
       imbalance: parseFloat(imbalance.toFixed(4)),
       bidWalls: topBids.map(b => ({ price: b[0], qty: b[1], usd: parseFloat((b[0] * b[1]).toFixed(2)) })),
       askWalls: topAsks.map(a => ({ price: a[0], qty: a[1], usd: parseFloat((a[0] * a[1]).toFixed(2)) })),
-      bids: bids.slice(0, 200),
-      asks: asks.slice(0, 200)
+      bids: bids.slice(0, 1000),
+      asks: asks.slice(0, 1000)
     };
   }
 
@@ -1856,7 +1870,7 @@
 
       if (path === '/api/orderbook' && method === 'GET') {
         const sym = (u.searchParams.get('symbol') || 'BTCUSDT').toUpperCase().trim();
-        const limit = parseInt(u.searchParams.get('limit') || '500');
+        const limit = parseInt(u.searchParams.get('limit') || '1000');
 
         const fetchFuturesWalls = async () => {
           try {
@@ -1870,8 +1884,14 @@
                 const topA = [...fAsks].sort((a, b) => (b[0] * b[1]) - (a[0] * a[1])).slice(0, 24);
                 return {
                   source: 'BINANCE_FUTURES',
+                  bestBid: fBids[0][0],
+                  bestAsk: fAsks[0][0],
+                  totalBidUsd: Math.round(fBids.reduce((s, b) => s + b[0] * b[1], 0) * 100) / 100,
+                  totalAskUsd: Math.round(fAsks.reduce((s, a) => s + a[0] * a[1], 0) * 100) / 100,
                   bidWalls: topB.map(([p, q]) => ({ price: p, qty: q, usd: Math.round(p * q * 100) / 100 })),
                   askWalls: topA.map(([p, q]) => ({ price: p, qty: q, usd: Math.round(p * q * 100) / 100 })),
+                  bids: fBids.slice(0, 1000),
+                  asks: fAsks.slice(0, 1000),
                   rawBids: fBids,
                   rawAsks: fAsks
                 };
@@ -1881,25 +1901,33 @@
           return null;
         };
 
+        const attachFuturesWalls = (obData, futWalls) => {
+          if (!futWalls) return obData;
+          obData.futuresWalls = {
+            source: futWalls.source,
+            bestBid: futWalls.bestBid,
+            bestAsk: futWalls.bestAsk,
+            totalBidUsd: futWalls.totalBidUsd,
+            totalAskUsd: futWalls.totalAskUsd,
+            bidWalls: futWalls.bidWalls,
+            askWalls: futWalls.askWalls,
+            bids: futWalls.bids,
+            asks: futWalls.asks
+          };
+          return obData;
+        };
+
         if (isCryptoSymbol(sym)) {
           const futPromise = limit >= 100 ? fetchFuturesWalls() : Promise.resolve(null);
           try {
-            const bLimit = 500;
+            const bLimit = limit >= 500 ? 1000 : 500;
             const resp = await _nativeFetch(`https://api.binance.com/api/v3/depth?symbol=${encodeURIComponent(sym)}&limit=${bLimit}`);
             if (resp.ok) {
               const raw = await resp.json();
               const bids = (raw.bids || []).map(b => [parseFloat(b[0]), parseFloat(b[1])]);
               const asks = (raw.asks || []).map(a => [parseFloat(a[0]), parseFloat(a[1])]);
               const obData = analyzeOrderbook(sym, bids, asks, 'BINANCE');
-              const futWalls = await futPromise;
-              if (futWalls) {
-                obData.futuresWalls = {
-                  source: futWalls.source,
-                  bidWalls: futWalls.bidWalls,
-                  askWalls: futWalls.askWalls
-                };
-              }
-              return makeJsonResponse(obData);
+              return makeJsonResponse(attachFuturesWalls(obData, await futPromise));
             }
           } catch (e) {
             console.warn('Binance depth error in static mode:', e);
@@ -1915,15 +1943,7 @@
                 const bids = byRes.b.map(b => [parseFloat(b[0]), parseFloat(b[1])]);
                 const asks = byRes.a.map(a => [parseFloat(a[0]), parseFloat(a[1])]);
                 const obData = analyzeOrderbook(sym, bids, asks, 'BYBIT');
-                const futWalls = await futPromise;
-                if (futWalls) {
-                  obData.futuresWalls = {
-                    source: futWalls.source,
-                    bidWalls: futWalls.bidWalls,
-                    askWalls: futWalls.askWalls
-                  };
-                }
-                return makeJsonResponse(obData);
+                return makeJsonResponse(attachFuturesWalls(obData, await futPromise));
               }
             }
           } catch (e) {
@@ -1933,12 +1953,7 @@
           const futOnly = await futPromise;
           if (futOnly && futOnly.rawBids && futOnly.rawAsks) {
             const obData = analyzeOrderbook(sym, futOnly.rawBids, futOnly.rawAsks, futOnly.source);
-            obData.futuresWalls = {
-              source: futOnly.source,
-              bidWalls: futOnly.bidWalls,
-              askWalls: futOnly.askWalls
-            };
-            return makeJsonResponse(obData);
+            return makeJsonResponse(attachFuturesWalls(obData, futOnly));
           }
         }
 
@@ -4045,7 +4060,7 @@
               'WILLIAMS_R', 'ADX', 'MFI', 'AO', 'CMF', 'FUNDING_RATE', 'OPEN_INTEREST',
               'LS_RATIO', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT',
               'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2',
-              'UVOV', 'SENTIMENT_EXTREME'
+              'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE'
             ].includes(targetType);
             const isOverlay = p.overlay !== undefined ? !!p.overlay : !isSubpaneType;
             let ind = (targetPane.indicators || []).find(i => i.type.toUpperCase() === targetType);
@@ -4055,7 +4070,7 @@
               ind = { id: `ind_${Date.now()}`, type: targetType, overlay: isOverlay, enabled: true, params: p.params || {} };
               targetPane.indicators.push(ind);
             }
-            if (enable && ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO', 'SENTIMENT_EXTREME', 'LIQUIDITY_MAP'].includes(targetType)) {
+            if (enable && ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO', 'SENTIMENT_EXTREME', 'LIQUIDITY_MAP', 'VOL_SQUEEZE'].includes(targetType)) {
               const sym = targetPane.options.symbol;
               const tf = targetPane.options.interval;
               if (!targetPane._futuresMetrics || targetPane._futuresMetrics.symbol !== sym || targetPane._futuresMetrics.interval !== tf) {
@@ -4067,6 +4082,14 @@
               if (targetType === 'LIQUIDITY_MAP') {
                 fetchActiveOrderbook(targetPane);
               }
+            }
+            if (enable && targetType === 'MTF_RADAR') {
+              ['15m', '1h', '4h', '1D', '1W'].forEach(htf => {
+                getHigherTfCandlesSync(targetPane.options.symbol, htf, () => {
+                  targetPane.invalidateIndicatorCache();
+                  targetPane.render();
+                });
+              });
             }
             targetPane.render();
             syncIndicatorModalWithActivePane();
@@ -4424,10 +4447,13 @@
   async function fetchActiveOrderbook(pane) {
     if (!pane || !pane.options) return null;
     const symbol = pane.options.symbol;
+    const reqId = (pane._obReqId = (pane._obReqId || 0) + 1);
     try {
-      const resp = await apiFetch(`/api/orderbook?symbol=${encodeURIComponent(symbol)}&limit=500`);
+      const resp = await apiFetch(`/api/orderbook?symbol=${encodeURIComponent(symbol)}&limit=1000`);
+      if (pane._obReqId !== reqId || pane.options.symbol !== symbol) return null;
       if (resp.ok) {
         const obData = await resp.json();
+        if (pane._obReqId !== reqId || pane.options.symbol !== symbol) return null;
         pane.setOrderbook(obData);
         if (pane === state.panes[state.activeSlotIndex]) {
           updateOrderbookUI(obData);
@@ -4512,7 +4538,7 @@
       pane.setAlerts(state.alerts);
 
       // 4b. Fetch crypto derivatives futures metrics if active on pane
-      const hasFuturesInd = (pane.indicators || []).some(ind => ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO', 'SENTIMENT_EXTREME', 'LIQUIDITY_MAP'].includes(ind.type) && ind.enabled);
+      const hasFuturesInd = (pane.indicators || []).some(ind => ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO', 'SENTIMENT_EXTREME', 'LIQUIDITY_MAP', 'VOL_SQUEEZE'].includes(ind.type) && ind.enabled);
       if (hasFuturesInd && (!pane._futuresMetrics || pane._futuresMetrics.symbol !== symbol || pane._futuresMetrics.interval !== interval)) {
         try {
           const fResp = await apiFetch(`/api/futures?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=200`);
@@ -4529,12 +4555,30 @@
       }
 
       // 4c. Pre-fetch higher-TF candles for any enabled MTF indicators
-      const mtfInds = (pane.indicators || []).filter(ind => ind && ind.enabled && (ind.type === 'MTF_EMA' || ind.type === 'MTF_RSI'));
+      const mtfInds = (pane.indicators || []).filter(ind => ind && ind.enabled && (ind.type === 'MTF_EMA' || ind.type === 'MTF_RSI' || ind.type === 'MTF_RADAR'));
+      const prefetchedTfs = new Set();
       for (const mtfInd of mtfInds) {
-        const higherTF = mtfInd.params?.higherTF || getNextHigherTF(interval);
-        getHigherTfCandlesSync(symbol, higherTF, () => {
-          if (pane._loadReqId === reqId) pane.render();
-        });
+        if (mtfInd.type === 'MTF_RADAR') {
+          ['15m', '1h', '4h', '1D', '1W'].forEach(htf => {
+            if (!prefetchedTfs.has(htf)) {
+              prefetchedTfs.add(htf);
+              getHigherTfCandlesSync(symbol, htf, () => {
+                if (pane._loadReqId === reqId) {
+                  pane.invalidateIndicatorCache();
+                  pane.render();
+                }
+              });
+            }
+          });
+        } else {
+          const higherTF = mtfInd.params?.higherTF || getNextHigherTF(interval);
+          if (!prefetchedTfs.has(higherTF)) {
+            prefetchedTfs.add(higherTF);
+            getHigherTfCandlesSync(symbol, higherTF, () => {
+              if (pane._loadReqId === reqId) pane.render();
+            });
+          }
+        }
       }
 
       // 5. Connect Binance Live WebSocket stream for crypto
@@ -5538,25 +5582,26 @@
       });
     });
 
-    // Order Book Mode & Controls
-    const btnObModeLadder = document.getElementById('btn-ob-mode-ladder');
-    const btnObModeWalls = document.getElementById('btn-ob-mode-walls');
-    if (btnObModeLadder && btnObModeWalls) {
-      btnObModeLadder.addEventListener('click', () => {
-        state.obMode = 'ladder';
-        btnObModeLadder.classList.add('active');
-        btnObModeWalls.classList.remove('active');
+    // Order Book Mode, Venue & Controls
+    document.querySelectorAll('.ob-mode-toggle [data-ob-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.obMode = btn.dataset.obMode || 'split';
+        document.querySelectorAll('.ob-mode-toggle [data-ob-mode]').forEach(b => b.classList.toggle('active', b === btn));
         const activePane = state.panes[state.activeSlotIndex];
         if (activePane && activePane.orderbook) updateOrderbookUI(activePane.orderbook);
       });
-      btnObModeWalls.addEventListener('click', () => {
-        state.obMode = 'walls';
-        btnObModeWalls.classList.add('active');
-        btnObModeLadder.classList.remove('active');
+    });
+
+    document.querySelectorAll('#ob-venue-toggle [data-venue]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.obVenue = btn.dataset.venue || 'spot';
+        document.querySelectorAll('#ob-venue-toggle [data-venue]').forEach(b => b.classList.toggle('active', b === btn));
+        _smoothedImbalanceRatio = null;
+        if (typeof _prevObRowUsd !== 'undefined') _prevObRowUsd.clear();
         const activePane = state.panes[state.activeSlotIndex];
         if (activePane && activePane.orderbook) updateOrderbookUI(activePane.orderbook);
       });
-    }
+    });
 
     const selectObTick = document.getElementById('ob-tick-group');
     if (selectObTick) {
@@ -5564,6 +5609,16 @@
         state.obTickSize = e.target.value;
         const activePane = state.panes[state.activeSlotIndex];
         if (activePane && activePane.orderbook) updateOrderbookUI(activePane.orderbook);
+      });
+    }
+
+    const spreadBarEl = document.getElementById('ob-spread');
+    if (spreadBarEl) {
+      spreadBarEl.addEventListener('click', () => {
+        const ladder = document.getElementById('ob-ladder-container');
+        if (!ladder) return;
+        const targetScroll = spreadBarEl.offsetTop - (ladder.clientHeight / 2) + (spreadBarEl.offsetHeight / 2);
+        ladder.scrollTo({ top: Math.max(0, targetScroll), behavior: 'smooth' });
       });
     }
 
@@ -5709,8 +5764,11 @@
       { id: 'ind-ob-walls', special: 'obWalls' },
       { id: 'ind-liquidity-map', type: 'LIQUIDITY_MAP', overlay: true, params: { displayMode: 'smart', maxLevels: 4, leverageTier: 'all', showVoids: true, showHud: true, lookbackBars: 180 } },
       { id: 'ind-ema21-div', type: 'EMA21_DIV', overlay: true, params: { emaLength: 21, lookback: 180, extremePercentile: 90, minDivDropPct: 12, signalMode: 'both', showTp1: true, showBuySignals: true, showGlow: true, showHud: true } },
+      { id: 'ind-smc-pro', type: 'SMC_PRO', overlay: true, params: { swingLength: 5, maxOb: 5, maxFvg: 6, showFvg: true, showOb: true, showStructure: true, showHud: true } },
+      { id: 'ind-anchored-vwap', type: 'ANCHORED_VWAP', overlay: true, params: { lookback: 120, anchorMode: 'both', showBands: true, showHud: true } },
+      { id: 'ind-mtf-radar', type: 'MTF_RADAR', overlay: true, params: { timeframes: ['15m', '1h', '4h', '1D', '1W'] } },
 
-      // Sub-pane Oscillators (13)
+      // Sub-pane Oscillators (15)
       { id: 'ind-rsi', type: 'RSI', overlay: false, params: { length: 14, color: '#f7931a', overbought: 70, oversold: 30 } },
       { id: 'ind-stoch', type: 'STOCH', overlay: false, params: { period: 14, smoothK: 3, smoothD: 3 } },
       { id: 'ind-stoch-rsi', type: 'STOCH_RSI', overlay: false, params: { rsiPeriod: 14, stochPeriod: 14, kSmooth: 3, dSmooth: 3 } },
@@ -5723,6 +5781,8 @@
       { id: 'ind-ao', type: 'AO', overlay: false },
       { id: 'ind-cmf', type: 'CMF', overlay: false, params: { length: 20 } },
       { id: 'ind-obv', type: 'OBV', overlay: false },
+      { id: 'ind-cvd-absorption', type: 'CVD_ABSORPTION', overlay: false, params: { emaLength: 20, showOnMainChart: true } },
+      { id: 'ind-vol-squeeze', type: 'VOL_SQUEEZE', overlay: false, params: { length: 20, bbMult: 2.0, kcMult: 1.5, showOnMainChart: true } },
       { id: 'ind-volume', special: 'volume' },
 
       // Crypto Derivatives Metrics (3)
@@ -5797,7 +5857,16 @@
               getHigherTfCandlesSync(activePane.options.symbol, higherTF, () => activePane.render());
             }
 
-            if (el.checked && ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO', 'SENTIMENT_EXTREME', 'LIQUIDITY_MAP'].includes(mapping.type)) {
+            if (el.checked && mapping.type === 'MTF_RADAR') {
+              ['15m', '1h', '4h', '1D', '1W'].forEach(htf => {
+                getHigherTfCandlesSync(activePane.options.symbol, htf, () => {
+                  activePane.invalidateIndicatorCache();
+                  activePane.render();
+                });
+              });
+            }
+
+            if (el.checked && ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO', 'SENTIMENT_EXTREME', 'LIQUIDITY_MAP', 'VOL_SQUEEZE'].includes(mapping.type)) {
               const sym = activePane.options.symbol;
               const tf = activePane.options.interval;
               if (!activePane._futuresMetrics || activePane._futuresMetrics.symbol !== sym || activePane._futuresMetrics.interval !== tf) {
@@ -7435,6 +7504,91 @@
           <label for="ind-set-ema21-hud" style="margin:0;cursor:pointer;">კუთხის საინფორმაციო დაფა (HUD)</label>
         </div>
       `;
+    } else if (type === 'SMC_PRO') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Swing სიგრძე (Pivot Bars, Default: 5)</label>
+          <input type="number" id="ind-set-smc-swing" class="form-input" min="2" max="20" value="${p.swingLength || 5}">
+        </div>
+        <div class="field">
+          <label>მაქს. Order Block-ები თითო მხარეს (1–12)</label>
+          <input type="number" id="ind-set-smc-ob" class="form-input" min="1" max="12" value="${p.maxOb || 5}">
+        </div>
+        <div class="field">
+          <label>მაქს. Fair Value Gap (FVG) ზონები (1–15)</label>
+          <input type="number" id="ind-set-smc-fvg" class="form-input" min="1" max="15" value="${p.maxFvg || 6}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-smc-show-ob" ${p.showOb !== false ? 'checked' : ''}>
+          <label for="ind-set-smc-show-ob" style="margin:0;cursor:pointer;">Order Block (OB) ზონების ჩვენება</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-smc-show-fvg" ${p.showFvg !== false ? 'checked' : ''}>
+          <label for="ind-set-smc-show-fvg" style="margin:0;cursor:pointer;">Fair Value Gap (FVG) ჩვენება</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-smc-show-str" ${p.showStructure !== false ? 'checked' : ''}>
+          <label for="ind-set-smc-show-str" style="margin:0;cursor:pointer;">BOS / CHoCH სტრუქტურული ხაზები</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-smc-hud" ${p.showHud !== false ? 'checked' : ''}>
+          <label for="ind-set-smc-hud" style="margin:0;cursor:pointer;">სტრუქტურის HUD პანელი</label>
+        </div>
+      `;
+    } else if (type === 'ANCHORED_VWAP') {
+      const curMode = String(p.anchorMode || 'both');
+      fieldsHtml += `
+        <div class="field">
+          <label>ანკორების ფანჯარა (Lookback Bars, Default: 120)</label>
+          <input type="number" id="ind-set-avwap-lb" class="form-input" min="30" max="400" value="${p.lookback || 120}">
+        </div>
+        <div class="field">
+          <label>ანკორის რეჟიმი</label>
+          <select id="ind-set-avwap-mode" class="form-select">
+            <option value="both" ${curMode === 'both' ? 'selected' : ''}>ორივე: Swing High + Swing Low</option>
+            <option value="high" ${curMode === 'high' ? 'selected' : ''}>მხოლოდ Swing High AVWAP</option>
+            <option value="low" ${curMode === 'low' ? 'selected' : ''}>მხოლოდ Swing Low AVWAP</option>
+          </select>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-avwap-bands" ${p.showBands !== false ? 'checked' : ''}>
+          <label for="ind-set-avwap-bands" style="margin:0;cursor:pointer;">±1σ სტანდარტული გადახრის არხები</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-avwap-hud" ${p.showHud !== false ? 'checked' : ''}>
+          <label for="ind-set-avwap-hud" style="margin:0;cursor:pointer;">კუთხის HUD პანელი</label>
+        </div>
+      `;
+    } else if (type === 'CVD_ABSORPTION') {
+      fieldsHtml += `
+        <div class="field">
+          <label>CVD EMA გლუვი პერიოდი (Default: 20)</label>
+          <input type="number" id="ind-set-cvd-len" class="form-input" min="5" max="100" value="${p.emaLength || 20}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-cvd-main" ${p.showOnMainChart !== false ? 'checked' : ''}>
+          <label for="ind-set-cvd-main" style="margin:0;cursor:pointer;">🐋 WHALE BUY / SELL ნიშნების ჩვენება მთავარ ჩარტზე</label>
+        </div>
+      `;
+    } else if (type === 'VOL_SQUEEZE') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Squeeze პერიოდი (Default: 20)</label>
+          <input type="number" id="ind-set-sqz-len" class="form-input" min="8" max="60" value="${p.length || 20}">
+        </div>
+        <div class="field">
+          <label>Bollinger Band გამრავლება (Default: 2.0)</label>
+          <input type="number" step="0.1" id="ind-set-sqz-bb" class="form-input" min="0.5" max="4.0" value="${p.bbMult || 2.0}">
+        </div>
+        <div class="field">
+          <label>Keltner Channel გამრავლება (Default: 1.5)</label>
+          <input type="number" step="0.1" id="ind-set-sqz-kc" class="form-input" min="0.5" max="4.0" value="${p.kcMult || 1.5}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-sqz-main" ${p.showOnMainChart !== false ? 'checked' : ''}>
+          <label for="ind-set-sqz-main" style="margin:0;cursor:pointer;">🚀 SQZ UP / 💥 SQZ DN ნიშნების ჩვენება მთავარ ჩარტზე</label>
+        </div>
+      `;
     } else if (type === 'ICHIMOKU') {
       fieldsHtml += `
         <div class="field">
@@ -7773,6 +7927,44 @@
         if (tp1Val !== undefined) p.showTp1 = tp1Val;
         if (glowVal !== undefined) p.showGlow = glowVal;
         if (hudVal !== undefined) p.showHud = hudVal;
+      } else if (type === 'SMC_PRO') {
+        const sw = parseInt(dialog.querySelector('#ind-set-smc-swing')?.value, 10);
+        const mo = parseInt(dialog.querySelector('#ind-set-smc-ob')?.value, 10);
+        const mf = parseInt(dialog.querySelector('#ind-set-smc-fvg')?.value, 10);
+        const sob = dialog.querySelector('#ind-set-smc-show-ob')?.checked;
+        const sfvg = dialog.querySelector('#ind-set-smc-show-fvg')?.checked;
+        const sstr = dialog.querySelector('#ind-set-smc-show-str')?.checked;
+        const shud = dialog.querySelector('#ind-set-smc-hud')?.checked;
+        if (!isNaN(sw)) p.swingLength = Math.max(2, Math.min(20, sw));
+        if (!isNaN(mo)) p.maxOb = Math.max(1, Math.min(12, mo));
+        if (!isNaN(mf)) p.maxFvg = Math.max(1, Math.min(15, mf));
+        if (sob !== undefined) p.showOb = sob;
+        if (sfvg !== undefined) p.showFvg = sfvg;
+        if (sstr !== undefined) p.showStructure = sstr;
+        if (shud !== undefined) p.showHud = shud;
+      } else if (type === 'ANCHORED_VWAP') {
+        const lb = parseInt(dialog.querySelector('#ind-set-avwap-lb')?.value, 10);
+        const mode = dialog.querySelector('#ind-set-avwap-mode')?.value;
+        const bands = dialog.querySelector('#ind-set-avwap-bands')?.checked;
+        const hud = dialog.querySelector('#ind-set-avwap-hud')?.checked;
+        if (!isNaN(lb)) p.lookback = Math.max(30, Math.min(400, lb));
+        if (mode) p.anchorMode = mode;
+        if (bands !== undefined) p.showBands = bands;
+        if (hud !== undefined) p.showHud = hud;
+      } else if (type === 'CVD_ABSORPTION') {
+        const len = parseInt(dialog.querySelector('#ind-set-cvd-len')?.value, 10);
+        const mainCh = dialog.querySelector('#ind-set-cvd-main')?.checked;
+        if (!isNaN(len)) p.emaLength = Math.max(5, Math.min(100, len));
+        if (mainCh !== undefined) p.showOnMainChart = mainCh;
+      } else if (type === 'VOL_SQUEEZE') {
+        const len = parseInt(dialog.querySelector('#ind-set-sqz-len')?.value, 10);
+        const bb = parseFloat(dialog.querySelector('#ind-set-sqz-bb')?.value);
+        const kc = parseFloat(dialog.querySelector('#ind-set-sqz-kc')?.value);
+        const mainCh = dialog.querySelector('#ind-set-sqz-main')?.checked;
+        if (!isNaN(len)) p.length = Math.max(8, Math.min(60, len));
+        if (!isNaN(bb)) p.bbMult = Math.max(0.5, Math.min(4.0, bb));
+        if (!isNaN(kc)) p.kcMult = Math.max(0.5, Math.min(4.0, kc));
+        if (mainCh !== undefined) p.showOnMainChart = mainCh;
       } else if (type === 'ICHIMOKU') {
         const c = parseInt(dialog.querySelector('#ind-set-ichi-conv')?.value);
         const b = parseInt(dialog.querySelector('#ind-set-ichi-base')?.value);
@@ -7852,8 +8044,34 @@
     });
   }
 
-  function fillOrderbookPriceToInputs(price) {
-    const pStr = typeof price === 'number' ? price.toFixed(2) : String(price);
+  function getTickDecimals(tick) {
+    if (!tick || !Number.isFinite(tick) || tick <= 0) return 2;
+    if (tick >= 1) return 0;
+    const s = tick.toExponential();
+    const match = s.match(/e-(\d+)/i);
+    if (match) return Math.min(8, parseInt(match[1], 10));
+    const parts = String(tick).split('.');
+    return parts[1] ? Math.min(8, parts[1].length) : 2;
+  }
+
+  function getPriceDecimals(price, tickVal) {
+    const tick = (tickVal && tickVal !== 'auto') ? parseFloat(tickVal) : null;
+    if (tick && Number.isFinite(tick) && tick > 0) {
+      const tDec = getTickDecimals(tick);
+      if (price >= 100 && tDec === 0) return 0;
+      return Math.max(tDec, price < 1 ? 4 : 2);
+    }
+    if (!price || !Number.isFinite(price)) return 2;
+    if (price < 0.001) return 6;
+    if (price < 0.05) return 5;
+    if (price < 1) return 4;
+    if (price < 20) return 3;
+    return 2;
+  }
+
+  function fillOrderbookPriceToInputs(price, nativeTick = null) {
+    const dec = getPriceDecimals(price, nativeTick);
+    const pStr = typeof price === 'number' ? price.toFixed(dec) : String(price);
     const orderPriceInput = document.getElementById('order-entry-price');
     if (orderPriceInput) {
       orderPriceInput.value = pStr;
@@ -7864,35 +8082,119 @@
     if (alertPriceInput) {
       alertPriceInput.value = pStr;
     }
-    showToast(`ფასი $${pStr} გადატანილია ორდერისა და ალერტის ველებში`, 'info', 2000);
+    showToast(`ფასი $${pStr} გადატანილია ორდერისა და ალერტის ველებში`, 'info', 1800);
   }
 
   let _smoothedImbalanceRatio = null;
+  let _lastObSymbol = null;
+  const _prevObRowUsd = new Map();
 
-  function getAutoTickSize(midPrice) {
-    if (!midPrice || midPrice <= 0) return 1;
-    if (midPrice >= 10000) return 5;
-    if (midPrice >= 1000) return 1;
-    if (midPrice >= 100) return 0.5;
-    if (midPrice >= 10) return 0.05;
-    if (midPrice >= 1) return 0.01;
-    return 0.0001;
+  function buildNiceTickSteps(minTick, maxTick) {
+    const steps = [];
+    const safeMin = Math.max(minTick || 1e-6, 1e-8);
+    const safeMax = Math.max(maxTick || safeMin * 1000, safeMin * 10);
+    const startExp = Math.floor(Math.log10(safeMin)) - 1;
+    const endExp = Math.ceil(Math.log10(safeMax)) + 1;
+    const bases = [1, 2, 2.5, 5];
+    for (let exp = startExp; exp <= endExp; exp++) {
+      const pow = Math.pow(10, exp);
+      for (const b of bases) {
+        const val = parseFloat((b * pow).toPrecision(6));
+        if (val + 1e-12 >= safeMin && val <= safeMax * 1.5) {
+          steps.push(val);
+        }
+      }
+    }
+    return steps;
+  }
+
+  function getAutoTickSize(midPrice, rawBids = [], rawAsks = [], nativeTick = null, targetRows = 14) {
+    if (!midPrice || midPrice <= 0) return nativeTick || 1;
+    const minTick = Math.max(nativeTick || (midPrice < 1 ? 0.00001 : 0.01), 1e-8);
+    const bidSpan = rawBids.length > 1 ? Math.abs(rawBids[0].price - rawBids[rawBids.length - 1].price) : 0;
+    const askSpan = rawAsks.length > 1 ? Math.abs(rawAsks[rawAsks.length - 1].price - rawAsks[0].price) : 0;
+    const validSpan = (bidSpan > 0 && askSpan > 0) ? Math.min(bidSpan, askSpan) : Math.max(bidSpan, askSpan);
+
+    if (validSpan > 0) {
+      const ideal = Math.max(minTick, validSpan / Math.max(8, targetRows));
+      const steps = buildNiceTickSteps(minTick, Math.max(ideal * 4, minTick * 100));
+      let bestStep = steps.length > 0 ? steps[0] : minTick;
+      for (let i = 0; i < steps.length; i++) {
+        if ((validSpan / steps[i]) >= targetRows) {
+          bestStep = steps[i];
+        } else {
+          break;
+        }
+      }
+      return bestStep;
+    }
+
+    if (midPrice >= 10000) return Math.max(minTick, 5);
+    if (midPrice >= 1000) return Math.max(minTick, 1);
+    if (midPrice >= 100) return Math.max(minTick, 0.25);
+    if (midPrice >= 10) return Math.max(minTick, 0.05);
+    if (midPrice >= 1) return Math.max(minTick, 0.01);
+    if (midPrice >= 0.1) return Math.max(minTick, 0.001);
+    return Math.max(minTick, 0.0001);
+  }
+
+  function syncObTickOptions(symbol, midPrice, nativeTick, rawBids, rawAsks) {
+    const select = document.getElementById('ob-tick-group');
+    if (!select) return;
+    const scopeKey = `${symbol}:${state.obVenue}`;
+    if (state.obTickSymbol === scopeKey && select.options.length > 2) return;
+
+    const prevSymbolOnly = state.obTickSymbol ? state.obTickSymbol.split(':')[0] : null;
+    if (prevSymbolOnly && prevSymbolOnly !== symbol) {
+      state.obTickSize = 'auto';
+    }
+    state.obTickSymbol = scopeKey;
+
+    const minTick = Math.max(nativeTick || (midPrice < 1 ? 0.00001 : 0.01), 1e-8);
+    const autoTick = getAutoTickSize(midPrice, rawBids, rawAsks, minTick, 14);
+    const allSteps = buildNiceTickSteps(minTick, Math.max(autoTick * 25, midPrice * 0.02));
+    // Pick ~7 well-spaced steps starting at minTick
+    const picked = [];
+    for (const st of allSteps) {
+      if (picked.length === 0 || st >= picked[picked.length - 1] * 1.8) {
+        picked.push(st);
+      }
+      if (picked.length >= 8) break;
+    }
+
+    select.innerHTML = '';
+    const autoOpt = document.createElement('option');
+    autoOpt.value = 'auto';
+    autoOpt.textContent = `Auto (${autoTick})`;
+    select.appendChild(autoOpt);
+
+    for (const val of picked) {
+      const opt = document.createElement('option');
+      opt.value = String(val);
+      opt.textContent = String(val);
+      select.appendChild(opt);
+    }
+
+    if (state.obTickSize !== 'auto' && Array.from(select.options).some(o => o.value === String(state.obTickSize))) {
+      select.value = String(state.obTickSize);
+    } else {
+      state.obTickSize = 'auto';
+      select.value = 'auto';
+    }
   }
 
   function formatObPrice(p, tickVal) {
     if (typeof p !== 'number' || isNaN(p)) return '0.00';
-    const tick = (tickVal && tickVal !== 'auto') ? parseFloat(tickVal) : null;
-    if (tick && tick < 0.01) return p.toFixed(4);
-    if (tick && tick < 1) return p.toFixed(2);
+    const dec = getPriceDecimals(p, tickVal);
     if (p >= 1000) {
-      return p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return p.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
     }
-    if (p >= 1) return p.toFixed(2);
-    return p.toFixed(4);
+    return p.toFixed(dec);
   }
 
   function formatObQty(q) {
     if (typeof q !== 'number' || isNaN(q)) return '0.00';
+    if (q >= 1e6) return `${(q / 1e6).toFixed(2)}M`;
     if (q >= 1000) return q.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
     if (q >= 10) return q.toFixed(2);
     if (q >= 1) return q.toFixed(3);
@@ -7907,12 +8209,77 @@
     return `$${Math.round(v)}`;
   }
 
-  function renderOrderbookDepthCanvas(rawBids, rawAsks, midPrice) {
+  function getVenueOrderbookData(ob, venue) {
+    const spotBids = (ob.bids || []).map(b => ({ price: b[0], qty: b[1], usd: b[0] * b[1] }));
+    const spotAsks = (ob.asks || []).map(a => ({ price: a[0], qty: a[1], usd: a[0] * a[1] }));
+    const fut = ob.futuresWalls;
+    const hasFut = !!(fut && Array.isArray(fut.bids) && fut.bids.length > 0 && Array.isArray(fut.asks) && fut.asks.length > 0);
+
+    if (venue === 'futures' && hasFut) {
+      const rawBids = fut.bids.map(b => ({ price: b[0], qty: b[1], usd: b[0] * b[1] }));
+      const rawAsks = fut.asks.map(a => ({ price: a[0], qty: a[1], usd: a[0] * a[1] }));
+      return {
+        rawBids,
+        rawAsks,
+        bestBid: fut.bestBid || rawBids[0]?.price || 0,
+        bestAsk: fut.bestAsk || rawAsks[0]?.price || 0,
+        sourceLabel: fut.source === 'BYBIT_FUTURES' ? 'BYBIT PERP' : 'PERP',
+        pillClass: 'perp',
+        nativeTick: detectNativeTick(fut.bids, fut.asks)
+      };
+    }
+
+    if (venue === 'all' && hasFut) {
+      const mergeSide = (listA, listB, isAsk) => {
+        const map = new Map();
+        for (const item of [...listA, ...listB]) {
+          const p = item.price;
+          const q = item.qty;
+          const key = p.toFixed(8);
+          if (!map.has(key)) map.set(key, { price: p, qty: 0, usd: 0 });
+          const e = map.get(key);
+          e.qty += q;
+          e.usd += p * q;
+        }
+        return Array.from(map.values()).sort((a, b) => isAsk ? a.price - b.price : b.price - a.price);
+      };
+      const futBids = fut.bids.map(b => ({ price: b[0], qty: b[1], usd: b[0] * b[1] }));
+      const futAsks = fut.asks.map(a => ({ price: a[0], qty: a[1], usd: a[0] * a[1] }));
+      const rawBids = mergeSide(spotBids, futBids, false);
+      const rawAsks = mergeSide(spotAsks, futAsks, true);
+      const bestBid = ob.bestBid || rawBids[0]?.price || 0;
+      const bestAsk = ob.bestAsk || rawAsks[0]?.price || 0;
+      return {
+        rawBids,
+        rawAsks,
+        bestBid,
+        bestAsk,
+        sourceLabel: 'SPOT+PERP',
+        pillClass: 'all',
+        nativeTick: ob.nativeTick || 0.01
+      };
+    }
+
+    const src = ob.source || 'SPOT';
+    const isSynth = src === 'SYNTHETIC';
+    const isPerpSrc = src.includes('FUTURES');
+    return {
+      rawBids: spotBids,
+      rawAsks: spotAsks,
+      bestBid: ob.bestBid || spotBids[0]?.price || 0,
+      bestAsk: ob.bestAsk || spotAsks[0]?.price || 0,
+      sourceLabel: isSynth ? 'SYNTH' : (isPerpSrc ? 'PERP' : (src === 'BYBIT' ? 'BYBIT' : 'SPOT')),
+      pillClass: isSynth ? 'synth' : (isPerpSrc ? 'perp' : ''),
+      nativeTick: ob.nativeTick || 0.01
+    };
+  }
+
+  function renderOrderbookDepthCanvas(rawBids, rawAsks, midPrice, nativeTick) {
     const canvas = document.getElementById('ob-depth-canvas');
     if (!canvas || !rawBids || !rawAsks || rawBids.length === 0 || rawAsks.length === 0) return;
     const rect = canvas.getBoundingClientRect();
     const width = rect.width || 280;
-    const height = rect.height || 95;
+    const height = rect.height || 92;
     const dpr = window.devicePixelRatio || 1;
 
     if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
@@ -7924,28 +8291,40 @@
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, width, height);
 
-    // Take up to 50 levels of bids and asks for depth curve
-    const bidsSlice = rawBids.slice(0, 50);
-    const asksSlice = rawAsks.slice(0, 50);
+    // Symmetric depth range around midPrice using deep levels
+    const bidsFull = rawBids.slice(0, 300);
+    const asksFull = rawAsks.slice(0, 300);
+    const maxBidDist = bidsFull.length > 0 ? Math.max(0, midPrice - bidsFull[bidsFull.length - 1].price) : 0;
+    const maxAskDist = asksFull.length > 0 ? Math.max(0, asksFull[asksFull.length - 1].price - midPrice) : 0;
+    const halfSpan = (maxBidDist > 0 && maxAskDist > 0)
+      ? Math.min(maxBidDist, maxAskDist)
+      : Math.max(maxBidDist, maxAskDist, midPrice * 0.01);
 
-    let cumB = 0;
-    const depthBids = bidsSlice.map(b => {
-      cumB += b.usd;
-      return { price: b.price, cumUsd: cumB };
-    });
-
-    let cumA = 0;
-    const depthAsks = asksSlice.map(a => {
-      cumA += a.usd;
-      return { price: a.price, cumUsd: cumA };
-    });
-
-    const minPrice = depthBids.length > 0 ? depthBids[depthBids.length - 1].price : (midPrice * 0.98);
-    const maxPrice = depthAsks.length > 0 ? depthAsks[depthAsks.length - 1].price : (midPrice * 1.02);
-    const priceRange = maxPrice - minPrice;
-    if (priceRange <= 0) {
+    if (halfSpan <= 0) {
       ctx.restore();
       return;
+    }
+
+    const minPrice = midPrice - halfSpan;
+    const maxPrice = midPrice + halfSpan;
+    const priceRange = maxPrice - minPrice;
+
+    let cumB = 0;
+    const depthBids = [];
+    for (const b of bidsFull) {
+      if (b.price < minPrice) break;
+      cumB += b.usd;
+      const qtySum = (depthBids.length > 0 ? depthBids[depthBids.length - 1].cumQty : 0) + b.qty;
+      depthBids.push({ price: b.price, cumUsd: cumB, cumQty: qtySum });
+    }
+
+    let cumA = 0;
+    const depthAsks = [];
+    for (const a of asksFull) {
+      if (a.price > maxPrice) break;
+      cumA += a.usd;
+      const qtySum = (depthAsks.length > 0 ? depthAsks[depthAsks.length - 1].cumQty : 0) + a.qty;
+      depthAsks.push({ price: a.price, cumUsd: cumA, cumQty: qtySum });
     }
 
     const maxCum = Math.max(cumB, cumA, 1);
@@ -7953,11 +8332,10 @@
     const topY = 6;
     const chartHeight = bottomY - topY;
 
-    const xForPrice = p => ((p - minPrice) / priceRange) * width;
+    const xForPrice = p => Math.max(0, Math.min(width, ((p - minPrice) / priceRange) * width));
     const yForCum = c => bottomY - (c / maxCum) * chartHeight;
 
-    // Save depth data for interactive hover
-    canvas._depthData = { depthBids, depthAsks, minPrice, maxPrice, priceRange, midPrice, maxCum };
+    canvas._depthData = { depthBids, depthAsks, minPrice, maxPrice, priceRange, midPrice, maxCum, nativeTick };
 
     if (!canvas._hasListeners) {
       canvas._hasListeners = true;
@@ -7969,9 +8347,9 @@
         const d = canvas._depthData;
         const hoverP = d.minPrice + (mouseX / cRect.width) * d.priceRange;
 
-        let closest = null;
-        let isBid = hoverP <= d.midPrice;
+        const isBid = hoverP <= d.midPrice;
         const searchList = isBid ? d.depthBids : d.depthAsks;
+        let closest = null;
         for (const pt of searchList) {
           if (!closest || Math.abs(pt.price - hoverP) < Math.abs(closest.price - hoverP)) {
             closest = pt;
@@ -7979,14 +8357,17 @@
         }
 
         if (closest && tooltip) {
+          const distPct = d.midPrice > 0 ? (((closest.price - d.midPrice) / d.midPrice) * 100) : 0;
+          const distStr = `${distPct >= 0 ? '+' : ''}${distPct.toFixed(2)}%`;
           tooltip.style.display = 'block';
           const sideColor = isBid ? '#10b981' : '#ef4444';
-          const sideText = isBid ? '🟢 BID' : '🔴 ASK';
-          tooltip.innerHTML = `<span style="color: ${sideColor}; font-weight: 600;">${sideText}</span> $${formatObPrice(closest.price, state.obTickSize)} · ჯამი: <strong>${formatUsdShort(closest.cumUsd)}</strong>`;
-          const tipLeft = Math.min(cRect.width - 160, Math.max(8, mouseX - 70));
+          const sideText = isBid ? 'BID' : 'ASK';
+          tooltip.innerHTML = `<span style="color: ${sideColor}; font-weight: 700;">${sideText}</span> $${formatObPrice(closest.price, d.nativeTick)} (${distStr}) · <strong>${formatUsdShort(closest.cumUsd)}</strong>`;
+          const tipLeft = Math.min(Math.max(4, cRect.width - 195), Math.max(4, mouseX - 80));
           tooltip.style.left = `${tipLeft}px`;
-          tooltip.style.top = '4px';
+          tooltip.style.top = '3px';
           canvas._hoveredPrice = closest.price;
+          canvas._hoveredNativeTick = d.nativeTick;
         }
       });
       canvas.addEventListener('pointerleave', () => {
@@ -7995,13 +8376,14 @@
       });
       canvas.addEventListener('click', () => {
         if (canvas._hoveredPrice) {
-          fillOrderbookPriceToInputs(canvas._hoveredPrice);
+          fillOrderbookPriceToInputs(canvas._hoveredPrice, canvas._hoveredNativeTick);
         }
       });
     }
 
-    // 1. Draw Bids Mountain Area (Green, left side)
     const midX = xForPrice(midPrice);
+
+    // 1. Draw Bids Mountain Area (Green, left half)
     if (depthBids.length > 0) {
       ctx.beginPath();
       ctx.moveTo(midX, bottomY);
@@ -8009,7 +8391,8 @@
       for (let i = 1; i < depthBids.length; i++) {
         ctx.lineTo(xForPrice(depthBids[i].price), yForCum(depthBids[i].cumUsd));
       }
-      ctx.lineTo(xForPrice(minPrice), bottomY);
+      ctx.lineTo(0, yForCum(depthBids[depthBids.length - 1].cumUsd));
+      ctx.lineTo(0, bottomY);
       ctx.closePath();
 
       const gradBid = ctx.createLinearGradient(0, topY, 0, bottomY);
@@ -8018,18 +8401,18 @@
       ctx.fillStyle = gradBid;
       ctx.fill();
 
-      // Stroke line
       ctx.beginPath();
       ctx.moveTo(midX, yForCum(depthBids[0].cumUsd));
       for (let i = 0; i < depthBids.length; i++) {
         ctx.lineTo(xForPrice(depthBids[i].price), yForCum(depthBids[i].cumUsd));
       }
+      ctx.lineTo(0, yForCum(depthBids[depthBids.length - 1].cumUsd));
       ctx.strokeStyle = '#10b981';
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
 
-    // 2. Draw Asks Mountain Area (Red, right side)
+    // 2. Draw Asks Mountain Area (Red, right half)
     if (depthAsks.length > 0) {
       ctx.beginPath();
       ctx.moveTo(midX, bottomY);
@@ -8037,7 +8420,8 @@
       for (let i = 1; i < depthAsks.length; i++) {
         ctx.lineTo(xForPrice(depthAsks[i].price), yForCum(depthAsks[i].cumUsd));
       }
-      ctx.lineTo(xForPrice(maxPrice), bottomY);
+      ctx.lineTo(width, yForCum(depthAsks[depthAsks.length - 1].cumUsd));
+      ctx.lineTo(width, bottomY);
       ctx.closePath();
 
       const gradAsk = ctx.createLinearGradient(0, topY, 0, bottomY);
@@ -8046,42 +8430,310 @@
       ctx.fillStyle = gradAsk;
       ctx.fill();
 
-      // Stroke line
       ctx.beginPath();
       ctx.moveTo(midX, yForCum(depthAsks[0].cumUsd));
       for (let i = 0; i < depthAsks.length; i++) {
         ctx.lineTo(xForPrice(depthAsks[i].price), yForCum(depthAsks[i].cumUsd));
       }
+      ctx.lineTo(width, yForCum(depthAsks[depthAsks.length - 1].cumUsd));
       ctx.strokeStyle = '#ef4444';
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
 
-    // 3. Middle reference line (Spread / Mid price)
+    // 3. Center Mid-Price Reference Line
     ctx.beginPath();
     ctx.setLineDash([3, 3]);
     ctx.moveTo(midX, topY);
     ctx.lineTo(midX, bottomY);
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
     ctx.lineWidth = 1;
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // 4. Axis labels at bottom
+    // 4. Symmetric Axis Labels
     ctx.font = '9px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
     ctx.fillStyle = '#64748b';
     ctx.textAlign = 'left';
-    ctx.fillText(`$${formatObPrice(minPrice, state.obTickSize)}`, 4, height - 3);
+    ctx.fillText(`$${formatObPrice(minPrice, nativeTick)}`, 4, height - 3);
     ctx.textAlign = 'center';
-    ctx.fillText(`$${formatObPrice(midPrice, state.obTickSize)}`, midX, height - 3);
+    ctx.fillText(`$${formatObPrice(midPrice, nativeTick)}`, midX, height - 3);
     ctx.textAlign = 'right';
-    ctx.fillText(`$${formatObPrice(maxPrice, state.obTickSize)}`, width - 4, height - 3);
+    ctx.fillText(`$${formatObPrice(maxPrice, nativeTick)}`, width - 4, height - 3);
 
     ctx.restore();
   }
 
+  async function createObQuickAlert(symbol, price, side, nativeTick) {
+    const dec = getPriceDecimals(price, nativeTick);
+    const pFormatted = parseFloat(price.toFixed(dec));
+    const condition = side === 'ask' ? 'CROSS_ABOVE' : 'CROSS_BELOW';
+    const sideTitle = side === 'ask' ? 'Ask Wall Break' : 'Bid Support Touch';
+    try {
+      await apiFetch('/api/alerts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol,
+          condition,
+          targetPrice: pFormatted,
+          message: `🧱 ${symbol} ${sideTitle} @ $${pFormatted}`,
+          alertType: 'PRICE',
+          repeatMode: 'ONCE',
+          cooldownSec: 30,
+          config: {}
+        })
+      });
+      if (typeof playAudioPing === 'function') playAudioPing('order');
+      showToast(`🔔 ალერტი დაყენდა: ${symbol} @ $${pFormatted}`, 'success', 2200);
+      if (typeof loadAlerts === 'function') await loadAlerts();
+      const activePane = state.panes[state.activeSlotIndex];
+      if (activePane && activePane.orderbook) updateOrderbookUI(activePane.orderbook);
+    } catch (err) {
+      showToast('ალერტის შექმნა ვერ მოხერხდა', 'error');
+    }
+  }
+
+  async function drawObLevelOnChart(symbol, price, side, usd, nativeTick) {
+    const activePane = state.panes[state.activeSlotIndex];
+    if (!activePane) return;
+    const dec = getPriceDecimals(price, nativeTick);
+    const pExact = parseFloat(price.toFixed(dec));
+    const drw = {
+      id: `drw_ob_${Date.now()}`,
+      symbol,
+      type: 'horizontal',
+      toolType: 'horizontal',
+      label: `OB ${side === 'bid' ? 'Bid' : 'Ask'} ${formatUsdShort(usd)}`,
+      color: side === 'bid' ? '#10b981' : '#ef4444',
+      lineWidth: 1.5,
+      points: [{ time: 0, price: pExact }]
+    };
+    activePane.drawings.push(drw);
+    activePane.render();
+    try {
+      await apiFetch('/api/drawings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(drw)
+      });
+      showToast(`📏 დონე $${pExact} დაიხაზა ჩარტზე`, 'success', 2000);
+    } catch (err) {
+      showToast('ხაზის შენახვა ვერ მოხერხდა', 'warn');
+    }
+  }
+
+  function buildUserPriceMarkers(symbol, bidRows, askRows, effectiveTick) {
+    const markers = new Map(); // key: `${side}:${priceKey}` -> array of { cls, text, title }
+    const allItems = [];
+    const trades = [...(state.openTrades || []), ...(state.pendingTrades || [])];
+    for (const t of trades) {
+      if (!t || (t.symbol || '').toUpperCase() !== symbol) continue;
+      if (t.entryPrice > 0) allItems.push({ price: t.entryPrice, cls: 'entry', text: '🎯', title: `Entry $${t.entryPrice}` });
+      if (t.takeProfit > 0) allItems.push({ price: t.takeProfit, cls: 'tp', text: 'TP', title: `Take Profit $${t.takeProfit}` });
+      if (t.stopLoss > 0) allItems.push({ price: t.stopLoss, cls: 'sl', text: 'SL', title: `Stop Loss $${t.stopLoss}` });
+    }
+    for (const a of (state.alerts || [])) {
+      if (!a || a.isTriggered || (a.symbol || '').toUpperCase() !== symbol) continue;
+      if (a.alertType === 'PRICE' && a.targetPrice > 0) {
+        allItems.push({ price: a.targetPrice, cls: 'alert', text: '🔔', title: a.message || `Alert $${a.targetPrice}` });
+      }
+    }
+    if (allItems.length === 0) return markers;
+
+    const maxDist = Math.max(effectiveTick * 1.5, 1e-8);
+    for (const item of allItems) {
+      let bestRow = null;
+      let bestSide = null;
+      let bestDiff = Infinity;
+      for (const b of bidRows) {
+        const diff = Math.abs(b.price - item.price);
+        if (diff <= maxDist && diff < bestDiff) {
+          bestDiff = diff;
+          bestRow = b;
+          bestSide = 'bid';
+        }
+      }
+      for (const a of askRows) {
+        const diff = Math.abs(a.price - item.price);
+        if (diff <= maxDist && diff < bestDiff) {
+          bestDiff = diff;
+          bestRow = a;
+          bestSide = 'ask';
+        }
+      }
+      if (bestRow && bestSide) {
+        const k = `${bestSide}:${bestRow.price.toFixed(8)}`;
+        if (!markers.has(k)) markers.set(k, []);
+        markers.get(k).push(item);
+      }
+    }
+    return markers;
+  }
+
+  function updateObHoverHud(side, rowData, midPrice, effectiveTick, nativeTick) {
+    const hud = document.getElementById('ob-hover-hud');
+    const ladder = document.getElementById('ob-ladder-container');
+    if (ladder) {
+      ladder.querySelectorAll('.ob-row.in-hover-range').forEach(el => el.classList.remove('in-hover-range'));
+    }
+    if (!hud) return;
+    if (!rowData) {
+      hud.className = 'ob-hover-hud';
+      hud.innerHTML = '<span class="ob-hover-hint">მიიტანეთ მაუსი მწკრივზე — VWAP, ჯამი &amp; 1-კლიკი</span>';
+      return;
+    }
+
+    const vwap = rowData.cumQty > 0 ? (rowData.cumUsd / rowData.cumQty) : rowData.price;
+    const distPct = midPrice > 0 ? (((rowData.price - midPrice) / midPrice) * 100) : 0;
+    const distStr = `${distPct >= 0 ? '+' : ''}${distPct.toFixed(2)}%`;
+    hud.className = `ob-hover-hud ${side === 'bid' ? 'active-bid' : 'active-ask'}`;
+    hud.innerHTML = `<span>Avg: <strong>$${formatObPrice(vwap, nativeTick || effectiveTick)}</strong></span><span>Σ <strong>${formatUsdShort(rowData.cumUsd)}</strong> (${distStr})</span>`;
+
+    // Highlight cumulative rows from spread up to hovered row
+    const listEl = document.getElementById(side === 'bid' ? 'ob-bids' : 'ob-asks');
+    if (listEl) {
+      const targetIdx = rowData.cumIdx;
+      Array.from(listEl.children).forEach(el => {
+        const idx = parseInt(el.dataset.cumIdx || '-1', 10);
+        if (idx >= 0 && idx <= targetIdx) {
+          el.classList.add('in-hover-range');
+        }
+      });
+    }
+  }
+
+  function renderObSideRows(container, rows, side, maxRowCumUsd, totalSideUsd, effectiveTick, nativeTick, markerMap, symbol, midPrice) {
+    if (!container) return;
+
+    if (!container._obDelegated) {
+      container._obDelegated = true;
+      container.addEventListener('click', (e) => {
+        const actBtn = e.target.closest('.ob-act-btn');
+        const rowEl = e.target.closest('.ob-row');
+        if (!rowEl) return;
+        const price = parseFloat(rowEl.dataset.price);
+        const usd = parseFloat(rowEl.dataset.usd || '0');
+        const rowSide = rowEl.dataset.side || side;
+        const rowSymbol = rowEl.dataset.symbol || symbol;
+        const rowNativeTick = parseFloat(rowEl.dataset.nativeTick || '0') || null;
+        if (!Number.isFinite(price)) return;
+
+        if (actBtn) {
+          e.stopPropagation();
+          const action = actBtn.dataset.action;
+          if (action === 'alert') {
+            createObQuickAlert(rowSymbol, price, rowSide, rowNativeTick);
+          } else if (action === 'line') {
+            drawObLevelOnChart(rowSymbol, price, rowSide, usd, rowNativeTick);
+          }
+          return;
+        }
+        fillOrderbookPriceToInputs(price, rowNativeTick);
+      });
+
+      container.addEventListener('mouseover', (e) => {
+        const rowEl = e.target.closest('.ob-row');
+        if (!rowEl) return;
+        const price = parseFloat(rowEl.dataset.price);
+        const cumUsd = parseFloat(rowEl.dataset.cumUsd || '0');
+        const cumQty = parseFloat(rowEl.dataset.cumQty || '0');
+        const cumIdx = parseInt(rowEl.dataset.cumIdx || '0', 10);
+        const curMid = parseFloat(container.dataset.midPrice || '0');
+        const curTick = parseFloat(container.dataset.effectiveTick || '0');
+        const curNative = parseFloat(container.dataset.nativeTick || '0') || null;
+        updateObHoverHud(side, { price, cumUsd, cumQty, cumIdx }, curMid, curTick, curNative);
+      });
+
+      container.addEventListener('mouseleave', () => {
+        updateObHoverHud(null, null);
+      });
+    }
+
+    container.dataset.midPrice = String(midPrice);
+    container.dataset.effectiveTick = String(effectiveTick);
+    container.dataset.nativeTick = String(nativeTick || '');
+
+    if (rows.length === 0) {
+      container.innerHTML = `<div class="ob-empty-state">${state.obMode === 'walls' ? '🐋 დიდი კედელი არ მოიძებნა ამ დიაპაზონში' : 'მონაცემები ცარიელია'}</div>`;
+      return;
+    }
+
+    // Clear empty state placeholder if present
+    if (container.firstElementChild && container.firstElementChild.classList.contains('ob-empty-state')) {
+      container.innerHTML = '';
+    }
+
+    // In-place DOM patching to eliminate flicker and keep hover active
+    while (container.children.length > rows.length) {
+      container.removeChild(container.lastElementChild);
+    }
+
+    const whaleThresh = totalSideUsd * 0.12;
+    rows.forEach((r, idx) => {
+      let row = container.children[idx];
+      if (!row) {
+        row = document.createElement('div');
+        row.innerHTML = `
+          <span class="ob-p"></span>
+          <span class="ob-q"></span>
+          <span class="ob-t"></span>
+          <div class="ob-row-actions">
+            <button type="button" class="ob-act-btn" data-action="alert" title="1-კლიკით ალერტის დაყენება ამ ფასზე">🔔</button>
+            <button type="button" class="ob-act-btn" data-action="line" title="1-კლიკით ჰორიზონტალური ხაზის გავლება ჩარტზე">📏</button>
+          </div>
+          <div class="ob-depth-bar ${side}"></div>
+        `;
+        container.appendChild(row);
+      }
+
+      const prevKey = `${symbol}:${side}:${r.price.toFixed(6)}`;
+      const prevUsd = _prevObRowUsd.get(prevKey);
+      let flashClass = '';
+      if (prevUsd !== undefined && prevUsd > 0) {
+        const changeRatio = (r.usd - prevUsd) / prevUsd;
+        if (changeRatio > 0.12) flashClass = 'flash-up';
+        else if (changeRatio < -0.12) flashClass = 'flash-down';
+      }
+      _prevObRowUsd.set(prevKey, r.usd);
+
+      row.className = `ob-row ob-row-${side}${flashClass ? ' ' + flashClass : ''}`;
+      row.dataset.price = String(r.price);
+      row.dataset.usd = String(r.usd);
+      row.dataset.cumUsd = String(r.cumUsd);
+      row.dataset.cumQty = String(r.cumQty);
+      row.dataset.cumIdx = String(r.cumIdx);
+      row.dataset.side = side;
+      row.dataset.symbol = symbol;
+      row.dataset.nativeTick = String(nativeTick || '');
+
+      const depthPct = Math.min(100, Math.max(4, (r.cumUsd / maxRowCumUsd) * 100));
+      const isWhale = r.usd > whaleThresh && r.usd > 0;
+      const mList = markerMap.get(`${side}:${r.price.toFixed(8)}`) || [];
+      const markerHtml = mList.map(m => `<span class="ob-user-marker ${m.cls}" title="${escapeHtml(m.title)}">${m.text}</span>`).join('');
+      const whaleHtml = isWhale ? '<span class="whale-wall-badge" title="დიდი ლიკვიდურობის კედელი">🐋</span>' : '';
+
+      const pEl = row.querySelector('.ob-p');
+      const qEl = row.querySelector('.ob-q');
+      const tEl = row.querySelector('.ob-t');
+      const barEl = row.querySelector('.ob-depth-bar');
+
+      const priceHtml = `${escapeHtml(formatObPrice(r.price, effectiveTick))}${whaleHtml}${markerHtml}`;
+      if (pEl && pEl.innerHTML !== priceHtml) pEl.innerHTML = priceHtml;
+      const qtyText = formatObQty(r.qty);
+      if (qEl && qEl.textContent !== qtyText) qEl.textContent = qtyText;
+      const totText = formatUsdShort(r.cumUsd);
+      if (tEl && tEl.textContent !== totText) tEl.textContent = totText;
+      if (barEl) {
+        barEl.className = `ob-depth-bar ${side}`;
+        barEl.style.width = `${depthPct.toFixed(1)}%`;
+      }
+    });
+  }
+
   function updateOrderbookUI(ob) {
     const imbalanceEl = document.getElementById('ob-imbalance-badge');
+    const sourcePillEl = document.getElementById('ob-source-pill');
     const spreadEl = document.getElementById('ob-spread');
     const asksList = document.getElementById('ob-asks');
     const bidsList = document.getElementById('ob-bids');
@@ -8099,10 +8751,25 @@
     }
 
     if (!ob) return;
+    const symbol = (ob.symbol || activePane?.options?.symbol || 'BTCUSDT').toUpperCase();
+    if (_lastObSymbol && _lastObSymbol !== symbol) {
+      _smoothedImbalanceRatio = null;
+      _prevObRowUsd.clear();
+    }
+    _lastObSymbol = symbol;
 
-    // 1. Raw Bids & Asks extraction
-    const rawBids = (ob.bids || []).map(b => ({ price: b[0], qty: b[1], usd: b[0] * b[1] }));
-    const rawAsks = (ob.asks || []).map(a => ({ price: a[0], qty: a[1], usd: a[0] * a[1] }));
+    // 1. Venue Selection (Spot / Futures / All)
+    const venueData = getVenueOrderbookData(ob, state.obVenue || 'spot');
+    const { rawBids, rawAsks, bestBid, bestAsk, sourceLabel, pillClass, nativeTick } = venueData;
+
+    if (sourcePillEl) {
+      sourcePillEl.textContent = sourceLabel;
+      sourcePillEl.className = `ob-source-pill${pillClass ? ' ' + pillClass : ''}`;
+      const hasFut = !!(ob.futuresWalls && ob.futuresWalls.bids && ob.futuresWalls.bids.length);
+      sourcePillEl.title = hasFut
+        ? `წყარო: ${sourceLabel} (Futures სიღრმე ხელმისაწვდომია)`
+        : `წყარო: ${sourceLabel}`;
+    }
 
     const totalBidUsd = rawBids.reduce((s, b) => s + b.usd, 0);
     const totalAskUsd = rawAsks.reduce((s, a) => s + a.usd, 0);
@@ -8113,7 +8780,7 @@
     if (_smoothedImbalanceRatio === null) {
       _smoothedImbalanceRatio = rawRatio;
     } else {
-      _smoothedImbalanceRatio = (_smoothedImbalanceRatio * 0.75) + (rawRatio * 0.25);
+      _smoothedImbalanceRatio = (_smoothedImbalanceRatio * 0.72) + (rawRatio * 0.28);
     }
     const bidPct = Math.min(99, Math.max(1, Math.round(_smoothedImbalanceRatio * 100)));
     const askPct = 100 - bidPct;
@@ -8135,14 +8802,20 @@
       imbalanceEl.title = `ბიდები: ${formatUsdShort(totalBidUsd)} (${bidPct}%) | ასკები: ${formatUsdShort(totalAskUsd)} (${askPct}%)`;
     }
 
-    // 3. Spread & Mid Price
-    const mid = (ob.bestBid && ob.bestAsk) ? ((ob.bestBid + ob.bestAsk) / 2) : (rawBids[0]?.price || 1);
-    const effectiveTick = state.obTickSize === 'auto' ? getAutoTickSize(mid) : parseFloat(state.obTickSize);
+    // 3. Spread, Mid Price & Adaptive Tick Options
+    const mid = (bestBid && bestAsk) ? ((bestBid + bestAsk) / 2) : (rawBids[0]?.price || rawAsks[0]?.price || 1);
+    const mode = state.obMode || 'split';
+    const rowLimit = (mode === 'bids' || mode === 'asks') ? 24 : 14;
+
+    syncObTickOptions(symbol, mid, nativeTick, rawBids, rawAsks);
+    const effectiveTick = state.obTickSize === 'auto'
+      ? getAutoTickSize(mid, rawBids, rawAsks, nativeTick, rowLimit)
+      : parseFloat(state.obTickSize);
 
     if (spreadEl) {
-      const sp = Math.abs((ob.bestAsk || mid) - (ob.bestBid || mid));
+      const sp = Math.abs((bestAsk || mid) - (bestBid || mid));
       const spPct = mid > 0 ? ((sp / mid) * 100).toFixed(3) : '0.000';
-      spreadEl.textContent = `Spread: $${formatObPrice(sp, effectiveTick)} (${spPct}%)`;
+      spreadEl.innerHTML = `<span>Mid: <strong>$${formatObPrice(mid, nativeTick)}</strong></span><span>Spread: $${formatObPrice(sp, nativeTick)} (${spPct}%)</span>`;
     }
 
     // 4. Pressure Bar totals
@@ -8159,7 +8832,7 @@
       const map = new Map();
       levels.forEach(l => {
         const p = isAsk ? Math.ceil(l.price / tick) * tick : Math.floor(l.price / tick) * tick;
-        const key = p.toFixed(6);
+        const key = p.toFixed(8);
         if (!map.has(key)) map.set(key, { price: p, qty: 0, usd: 0 });
         const entry = map.get(key);
         entry.qty += l.qty;
@@ -8171,79 +8844,50 @@
     let displayBids = aggregateLevels(rawBids, effectiveTick, false);
     let displayAsks = aggregateLevels(rawAsks, effectiveTick, true);
 
-    // Filter if in 'walls' mode
-    if (state.obMode === 'walls') {
+    if (mode === 'walls') {
       const avgBidUsd = displayBids.length > 0 ? totalBidUsd / displayBids.length : 1;
       const avgAskUsd = displayAsks.length > 0 ? totalAskUsd / displayAsks.length : 1;
       displayBids = displayBids.filter(b => b.usd >= avgBidUsd * 1.5).slice(0, 14);
       displayAsks = displayAsks.filter(a => a.usd >= avgAskUsd * 1.5).slice(0, 14);
     } else {
-      displayBids = displayBids.slice(0, 14);
-      displayAsks = displayAsks.slice(0, 14);
+      displayBids = displayBids.slice(0, rowLimit);
+      displayAsks = displayAsks.slice(0, rowLimit);
     }
 
     // 6. Cumulative calculations outward from spread
     let cumAskUsd = 0;
-    const askRowsWithCum = displayAsks.map(a => {
+    let cumAskQty = 0;
+    const askRowsWithCum = displayAsks.map((a, idx) => {
       cumAskUsd += a.usd;
-      return { ...a, cumUsd: cumAskUsd };
+      cumAskQty += a.qty;
+      return { ...a, cumUsd: cumAskUsd, cumQty: cumAskQty, cumIdx: idx };
     });
 
     let cumBidUsd = 0;
-    const bidRowsWithCum = displayBids.map(b => {
+    let cumBidQty = 0;
+    const bidRowsWithCum = displayBids.map((b, idx) => {
       cumBidUsd += b.usd;
-      return { ...b, cumUsd: cumBidUsd };
+      cumBidQty += b.qty;
+      return { ...b, cumUsd: cumBidUsd, cumQty: cumBidQty, cumIdx: idx };
     });
 
     const maxRowCumUsd = Math.max(1, cumAskUsd, cumBidUsd);
+    const markerMap = buildUserPriceMarkers(symbol, bidRowsWithCum, askRowsWithCum, effectiveTick);
 
-    // 7. Render Asks (Reversed so lowest/best ask is at bottom next to spread)
-    if (asksList) {
-      asksList.innerHTML = '';
+    // 7. Visibility by View Mode (Split / Bids / Asks / Walls)
+    if (asksList) asksList.style.display = (mode === 'bids') ? 'none' : '';
+    if (bidsList) bidsList.style.display = (mode === 'asks') ? 'none' : '';
+
+    if (asksList && mode !== 'bids') {
       const askRenderList = askRowsWithCum.slice().reverse();
-      askRenderList.forEach(a => {
-        const row = document.createElement('div');
-        row.className = 'ob-row ob-row-ask';
-        row.dataset.price = a.price.toFixed(4);
-        const depthPct = Math.min(100, Math.max(4, (a.cumUsd / maxRowCumUsd) * 100));
-        const isWhale = a.usd > totalAskUsd * 0.12;
-        row.innerHTML = `
-          <span class="ob-p">${escapeHtml(formatObPrice(a.price, effectiveTick))}${isWhale ? ' <span class="whale-wall-badge" title="დიდი ლიკვიდურობის კედელი">🐋</span>' : ''}</span>
-          <span class="ob-q">${escapeHtml(formatObQty(a.qty))}</span>
-          <span class="ob-t">${formatUsdShort(a.cumUsd)}</span>
-          <div class="ob-depth-bar ask" style="width: ${depthPct.toFixed(1)}%;"></div>
-        `;
-        row.addEventListener('click', () => {
-          fillOrderbookPriceToInputs(a.price);
-        });
-        asksList.appendChild(row);
-      });
+      renderObSideRows(asksList, askRenderList, 'ask', maxRowCumUsd, totalAskUsd, effectiveTick, nativeTick, markerMap, symbol, mid);
+    }
+    if (bidsList && mode !== 'asks') {
+      renderObSideRows(bidsList, bidRowsWithCum, 'bid', maxRowCumUsd, totalBidUsd, effectiveTick, nativeTick, markerMap, symbol, mid);
     }
 
-    // 8. Render Bids (Starts from best bid at top downward)
-    if (bidsList) {
-      bidsList.innerHTML = '';
-      bidRowsWithCum.forEach(b => {
-        const row = document.createElement('div');
-        row.className = 'ob-row ob-row-bid';
-        row.dataset.price = b.price.toFixed(4);
-        const depthPct = Math.min(100, Math.max(4, (b.cumUsd / maxRowCumUsd) * 100));
-        const isWhale = b.usd > totalBidUsd * 0.12;
-        row.innerHTML = `
-          <span class="ob-p">${escapeHtml(formatObPrice(b.price, effectiveTick))}${isWhale ? ' <span class="whale-wall-badge" title="დიდი ლიკვიდურობის კედელი">🐋</span>' : ''}</span>
-          <span class="ob-q">${escapeHtml(formatObQty(b.qty))}</span>
-          <span class="ob-t">${formatUsdShort(b.cumUsd)}</span>
-          <div class="ob-depth-bar bid" style="width: ${depthPct.toFixed(1)}%;"></div>
-        `;
-        row.addEventListener('click', () => {
-          fillOrderbookPriceToInputs(b.price);
-        });
-        bidsList.appendChild(row);
-      });
-    }
-
-    // 9. Render Mountain Depth Chart Canvas
-    renderOrderbookDepthCanvas(rawBids, rawAsks, mid);
+    // 8. Render Symmetric Mountain Depth Chart Canvas
+    renderOrderbookDepthCanvas(rawBids, rawAsks, mid, nativeTick);
   }
 
   async function loadTrades() {

@@ -592,6 +592,7 @@ def cmd_chart(args: argparse.Namespace):
             "FRACTAL_HARMONIC", "BOILING_POINT", "BTC_CONFLUENCE",
             "BTC_CONFLUENCE_PI", "GLOBAL_LIQUIDITY", "GLOBAL_M2", "UVOV",
             "MTF_RSI", "FUNDING_RATE", "OPEN_INTEREST", "LS_RATIO", "VOLUME",
+            "CVD_ABSORPTION", "VOL_SQUEEZE",
         }
         workspaces = get_workspaces()
         if workspaces:
@@ -631,6 +632,39 @@ def cmd_chart(args: argparse.Namespace):
                                     "showBuySignals": True,
                                     "showGlow": True,
                                     "showHud": True,
+                                }
+                            elif ind_type == "SMC_PRO":
+                                default_params = {
+                                    "swingLength": 5,
+                                    "maxOb": 5,
+                                    "maxFvg": 6,
+                                    "showFvg": True,
+                                    "showOb": True,
+                                    "showStructure": True,
+                                    "showHud": True,
+                                }
+                            elif ind_type == "ANCHORED_VWAP":
+                                default_params = {
+                                    "lookback": 120,
+                                    "anchorMode": "both",
+                                    "showBands": True,
+                                    "showHud": True,
+                                }
+                            elif ind_type == "MTF_RADAR":
+                                default_params = {
+                                    "timeframes": ["15m", "1h", "4h", "1D", "1W"],
+                                }
+                            elif ind_type == "CVD_ABSORPTION":
+                                default_params = {
+                                    "emaLength": 20,
+                                    "showOnMainChart": True,
+                                }
+                            elif ind_type == "VOL_SQUEEZE":
+                                default_params = {
+                                    "length": 20,
+                                    "bbMult": 2.0,
+                                    "kcMult": 1.5,
+                                    "showOnMainChart": True,
                                 }
                             inds.append({
                                 "id": f"{ind_type.lower()}_cli",
@@ -953,7 +987,7 @@ def main():
     p_c_style.add_argument("style_type", choices=["candles", "heikin", "renko", "linebreak", "line", "area"], help="Style")
 
     p_c_ind = sub_chart.add_parser("indicator", help="Toggle technical indicator on active pane")
-    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, MACD, SUPERTREND, APEX_CYCLE, LIQUIDITY_MAP, EMA21_DIV, SENTIMENT_EXTREME, BB, GAUSSIAN)")
+    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, MACD, SUPERTREND, APEX_CYCLE, LIQUIDITY_MAP, EMA21_DIV, SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE, SENTIMENT_EXTREME, BB, GAUSSIAN)")
     p_c_ind.add_argument("--on", action="store_true", default=True, help="Turn on")
     p_c_ind.add_argument("--off", action="store_true", help="Turn off")
     p_c_ind.add_argument("--pane", type=int, default=0, help="Pane slot index")

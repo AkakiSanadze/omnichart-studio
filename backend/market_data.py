@@ -605,9 +605,9 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: in
 
 # --- 2. Orderbook Depth & Liquidity Walls ---
 
-def _fetch_spot_orderbook(sym: str, limit: int = 500):
+def _fetch_spot_orderbook(sym: str, limit: int = 1000):
     try:
-        lim = 500 if limit >= 100 else 100
+        lim = 1000 if limit >= 500 else (500 if limit >= 100 else 100)
         url = f"https://api.binance.com/api/v3/depth?symbol={urllib.parse.quote(sym)}&limit={lim}"
         raw = _http_get_json(url, timeout=5.0)
         bids = [[float(p), float(q)] for p, q in (raw.get("bids") or [])]
@@ -662,18 +662,24 @@ def _fetch_futures_depth_walls(sym: str):
 
     top_bids = sorted(bids, key=lambda x: x[0] * x[1], reverse=True)[:24]
     top_asks = sorted(asks, key=lambda x: x[0] * x[1], reverse=True)[:24]
+    best_bid = bids[0][0] if bids else 0.0
+    best_ask = asks[0][0] if asks else 0.0
     return {
         "source": src,
+        "bestBid": best_bid,
+        "bestAsk": best_ask,
         "totalBidUsd": round(sum(b[0] * b[1] for b in bids), 2),
         "totalAskUsd": round(sum(a[0] * a[1] for a in asks), 2),
         "bidWalls": [{"price": p, "qty": q, "usd": round(p * q, 2)} for p, q in top_bids],
         "askWalls": [{"price": p, "qty": q, "usd": round(p * q, 2)} for p, q in top_asks],
+        "bids": bids[:1000],
+        "asks": asks[:1000],
         "rawBids": bids,
         "rawAsks": asks,
     }
 
 
-def get_orderbook_walls(symbol: str = "BTCUSDT", limit: int = 500) -> dict:
+def get_orderbook_walls(symbol: str = "BTCUSDT", limit: int = 1000) -> dict:
     sym = symbol.upper().strip()
     cache_key = f"ob:{sym}:{limit}"
     cached = _cache_get(cache_key, _CACHE_TTL["orderbook"])
@@ -700,10 +706,14 @@ def get_orderbook_walls(symbol: str = "BTCUSDT", limit: int = 500) -> dict:
             if fut_ob:
                 spot_ob["futuresWalls"] = {
                     "source": fut_ob["source"],
+                    "bestBid": fut_ob["bestBid"],
+                    "bestAsk": fut_ob["bestAsk"],
                     "totalBidUsd": fut_ob["totalBidUsd"],
                     "totalAskUsd": fut_ob["totalAskUsd"],
                     "bidWalls": fut_ob["bidWalls"],
                     "askWalls": fut_ob["askWalls"],
+                    "bids": fut_ob["bids"],
+                    "asks": fut_ob["asks"],
                 }
             return _cache_set(cache_key, spot_ob)
 
@@ -711,10 +721,14 @@ def get_orderbook_walls(symbol: str = "BTCUSDT", limit: int = 500) -> dict:
             ob_res = _analyze_orderbook(sym, fut_ob["rawBids"], fut_ob["rawAsks"], source=fut_ob["source"])
             ob_res["futuresWalls"] = {
                 "source": fut_ob["source"],
+                "bestBid": fut_ob["bestBid"],
+                "bestAsk": fut_ob["bestAsk"],
                 "totalBidUsd": fut_ob["totalBidUsd"],
                 "totalAskUsd": fut_ob["totalAskUsd"],
                 "bidWalls": fut_ob["bidWalls"],
                 "askWalls": fut_ob["askWalls"],
+                "bids": fut_ob["bids"],
+                "asks": fut_ob["asks"],
             }
             return _cache_set(cache_key, ob_res)
 
@@ -722,10 +736,23 @@ def get_orderbook_walls(symbol: str = "BTCUSDT", limit: int = 500) -> dict:
     kdata = get_klines(sym, "15m", 20)
     candles = kdata.get("candles") or []
     mid = candles[-1]["close"] if candles else 100.0
-    step = max(mid * 0.0004, 0.01)
-    bids = [[round(mid - (i + 1) * step, 4), round(1.2 + (i % 9) * 1.8 + (15 if i % 12 == 0 else 0), 3)] for i in range(100)]
-    asks = [[round(mid + (i + 1) * step, 4), round(1.1 + (i % 8) * 1.7 + (14 if i % 13 == 0 else 0), 3)] for i in range(100)]
+    step = max(mid * 0.0004, 0.0001)
+    bids = [[round(mid - (i + 1) * step, 6), round(1.2 + (i % 9) * 1.8 + (15 if i % 12 == 0 else 0), 3)] for i in range(120)]
+    asks = [[round(mid + (i + 1) * step, 6), round(1.1 + (i % 8) * 1.7 + (14 if i % 13 == 0 else 0), 3)] for i in range(120)]
     return _cache_set(cache_key, _analyze_orderbook(sym, bids, asks, source="SYNTHETIC"))
+
+
+def _detect_native_tick(bids: list, asks: list) -> float:
+    """Detect smallest meaningful price increment present in the orderbook."""
+    min_diff = None
+    for side in (bids[:40], asks[:40]):
+        for i in range(1, len(side)):
+            d = abs(side[i][0] - side[i - 1][0])
+            if d > 1e-10 and (min_diff is None or d < min_diff):
+                min_diff = d
+    if min_diff is None:
+        return 0.01
+    return round(min_diff, 8)
 
 
 def _analyze_orderbook(symbol: str, bids: list, asks: list, source: str = "BINANCE") -> dict:
@@ -736,8 +763,8 @@ def _analyze_orderbook(symbol: str, bids: list, asks: list, source: str = "BINAN
     denom = total_bid_usd + total_ask_usd
     imbalance = ((total_bid_usd - total_ask_usd) / denom) if denom > 0 else 0.0
 
-    top_bids = sorted(bids, key=lambda x: x[0] * x[1], reverse=True)[:12]
-    top_asks = sorted(asks, key=lambda x: x[0] * x[1], reverse=True)[:12]
+    top_bids = sorted(bids, key=lambda x: x[0] * x[1], reverse=True)[:16]
+    top_asks = sorted(asks, key=lambda x: x[0] * x[1], reverse=True)[:16]
 
     best_bid = bids[0][0] if bids else 0.0
     best_ask = asks[0][0] if asks else 0.0
@@ -746,13 +773,15 @@ def _analyze_orderbook(symbol: str, bids: list, asks: list, source: str = "BINAN
     spread_pct = round((spread / mid_price) * 100.0, 4) if mid_price > 0 else 0.0
     avg_level_usd = (denom / max(1, len(bids) + len(asks))) if denom > 0 else 0.0
     whale_threshold = round(avg_level_usd * 3.5, 2)
+    native_tick = _detect_native_tick(bids, asks)
 
     return {
         "symbol": symbol,
         "source": source,
+        "nativeTick": native_tick,
         "bestBid": best_bid,
         "bestAsk": best_ask,
-        "spread": round(spread, 6),
+        "spread": round(spread, 8),
         "spreadPct": spread_pct,
         "whaleThreshold": whale_threshold,
         "totalBidQty": round(total_bid_qty, 4),
@@ -762,8 +791,8 @@ def _analyze_orderbook(symbol: str, bids: list, asks: list, source: str = "BINAN
         "imbalance": round(imbalance, 4),
         "bidWalls": [{"price": p, "qty": q, "usd": round(p * q, 2)} for p, q in top_bids],
         "askWalls": [{"price": p, "qty": q, "usd": round(p * q, 2)} for p, q in top_asks],
-        "bids": bids[:200],
-        "asks": asks[:200]
+        "bids": bids[:1000],
+        "asks": asks[:1000]
     }
 
 

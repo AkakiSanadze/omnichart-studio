@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=40">
+  <link rel="stylesheet" href="styles.css?v=47">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -1062,39 +1062,43 @@
       <div class="sb-panel" id="sb-panel-orderbook">
         <div class="ob-header">
           <div class="ob-title-wrap">
-            <span class="ob-title">Order Book Depth</span>
+            <span class="ob-title">Order Book</span>
+            <span class="ob-source-pill" id="ob-source-pill" title="მონაცემების წყარო">SPOT</span>
             <span class="ob-info-icon"
-              data-tooltip-title="ორდერ ბუქი (Order Book Depth)"
-              data-tooltip-body="რეალურ დროში არსებული ყიდვის (Bids) და გაყიდვის (Asks) ლიმიტური ორდერების სრული სიღრმე.">ⓘ</span>
+              data-tooltip-title="Smart Order Book (სუპერ ორდერ ბუქი)"
+              data-tooltip-body="რეალურ დროში არსებული ყიდვის (Bids) და გაყიდვის (Asks) ლიკვიდურობა. შეგიძლიათ გადართოთ Spot, Perp (Futures) ან გაერთიანებულ (All) რეჟიმზე, ნახოთ VWAP შესრულების ფასი და 1 კლიკით დააყენოთ ალერტი ან ხაზი ჩარტზე.">ⓘ</span>
           </div>
           <span class="ob-imbalance" id="ob-imbalance-badge"
             data-tooltip-title="ბაზრის იმბალანსი (Order Book Imbalance)"
             data-tooltip-body="მყიდველებისა (Bids) და გამყიდველების (Asks) რეალური მოცულობის შეფარდება. 50%-ზე მეტი მწვანე ნიშნავს მოთხოვნის უპირატესობას.">⚖️ 50% / 50%</span>
         </div>
 
-        <!-- Controls: View Mode, Tick Grouping, Chart Walls Toggle -->
-        <div class="ob-controls-bar">
-          <div class="ob-mode-toggle" role="group">
-            <button class="btn-xs btn-mode active" id="btn-ob-mode-ladder" title="ორდერების სტანდარტული კიბე">Ladder</button>
-            <button class="btn-xs btn-mode" id="btn-ob-mode-walls" title="მხოლოდ დიდი ლიკვიდურობის კედლები (Whale Walls)">🐋 Walls</button>
+        <!-- Controls Row 1: View Mode & Venue Switcher -->
+        <div class="ob-controls-bar ob-controls-top">
+          <div class="ob-mode-toggle" role="group" aria-label="Order Book View Mode">
+            <button class="btn-xs btn-mode active" id="btn-ob-mode-split" data-ob-mode="split" title="ორივე მხარე (Bids + Asks)">Split</button>
+            <button class="btn-xs btn-mode" id="btn-ob-mode-bids" data-ob-mode="bids" title="მხოლოდ მყიდველები (Bids)">Bids</button>
+            <button class="btn-xs btn-mode" id="btn-ob-mode-asks" data-ob-mode="asks" title="მხოლოდ გამყიდველები (Asks)">Asks</button>
+            <button class="btn-xs btn-mode" id="btn-ob-mode-walls" data-ob-mode="walls" title="მხოლოდ დიდი ლიკვიდურობის კედლები (Whale Walls)">🐋</button>
           </div>
+          <div class="ob-venue-toggle" id="ob-venue-toggle" role="group" aria-label="Liquidity Venue">
+            <button class="btn-xs btn-venue active" data-venue="spot" title="მხოლოდ Spot ბაზრის ორდერ ბუქი">Spot</button>
+            <button class="btn-xs btn-venue" data-venue="futures" title="მხოლოდ Perpetual Futures-ის ორდერ ბუქი">Perp</button>
+            <button class="btn-xs btn-venue" data-venue="all" title="Spot + Futures გაერთიანებული (Aggregated) ლიკვიდურობა">All</button>
+          </div>
+        </div>
+
+        <!-- Controls Row 2: Tick Grouping & Chart Walls Overlay -->
+        <div class="ob-controls-bar ob-controls-sub">
           <div class="ob-tick-select-wrap">
             <label for="ob-tick-group" class="ob-tick-label">ბიჯი:</label>
             <select id="ob-tick-group" class="ob-tick-select" title="ფასის დაჯგუფება (Tick Aggregation)">
               <option value="auto" selected>Auto</option>
-              <option value="0.01">0.01</option>
-              <option value="0.1">0.1</option>
-              <option value="1">1.0</option>
-              <option value="5">5.0</option>
-              <option value="10">10</option>
-              <option value="25">25</option>
-              <option value="50">50</option>
-              <option value="100">100</option>
             </select>
           </div>
           <button class="btn-xs btn-ob-toggle-walls" id="btn-ob-chart-walls"
             data-tooltip-title="კედლები ჩარტზე (Chart Liquidity Walls)"
-            data-tooltip-body="ჩართავს ორდერ ბუქის ძირითადი კედლების ჰორიზონტალურ ვიზუალიზაციას უშუალოდ ჩარტის ფასის სკალაზე.">📊 კედლები</button>
+            data-tooltip-body="ჩართავს ორდერ ბუქის ძირითადი კედლების ჰორიზონტალურ ვიზუალიზაციას უშუალოდ ჩარტის ფასის სკალაზე.">📊 კედლები ჩარტზე</button>
         </div>
 
         <!-- Buy / Sell Pressure Bar -->
@@ -1111,30 +1115,35 @@
           </div>
         </div>
 
-        <!-- Interactive Market Depth Chart (Mountain Curve) -->
-        <div class="ob-depth-chart-wrap" id="ob-depth-chart-wrap" style="padding: 4px 8px; background: rgba(0,0,0,0.25); border-bottom: 1px solid var(--border-color); position: relative;">
-          <canvas id="ob-depth-canvas" width="280" height="95" style="width: 100%; height: 95px; display: block; border-radius: 4px; cursor: crosshair;"></canvas>
-          <div id="ob-depth-tooltip" style="position: absolute; display: none; pointer-events: none; background: var(--bg-card); border: 1px solid var(--color-accent); border-radius: var(--radius-sm); padding: 2px 6px; font-size: 0.65rem; color: var(--text-main); font-family: var(--font-mono); z-index: 10; white-space: nowrap; box-shadow: var(--shadow-elevated);"></div>
+        <!-- Interactive Market Depth Chart (Symmetric Mountain Curve) -->
+        <div class="ob-depth-chart-wrap" id="ob-depth-chart-wrap">
+          <canvas id="ob-depth-canvas" width="280" height="92"></canvas>
+          <div id="ob-depth-tooltip" class="ob-depth-tooltip"></div>
+        </div>
+
+        <!-- Cumulative Hover VWAP & Slippage HUD -->
+        <div class="ob-hover-hud" id="ob-hover-hud">
+          <span class="ob-hover-hint">მიიტანეთ მაუსი მწკრივზე — VWAP, ჯამი &amp; 1-კლიკი</span>
         </div>
 
         <!-- Column Headers -->
         <div class="ob-col-headers">
           <span class="ob-col-price"
             data-tooltip-title="ფასი (USD)"
-            data-tooltip-body="ლიმიტური ორდერის ფასი დოლარში. დააჭირეთ ფასს, რათა ავტომატურად გადაიტანოთ Paper Trading-ის Limit ფასში ან Alert-ში.">ფასი ($)</span>
+            data-tooltip-body="ლიმიტური ორდერის ფასი. დააჭირეთ ფასს Limit ორდერისთვის, ან გამოიყენეთ 🔔/📏 სწრაფი ღილაკები.">ფასი ($)</span>
           <span class="ob-col-qty"
             data-tooltip-title="რაოდენობა (Size)"
             data-tooltip-body="ამ ფასის დონეზე განთავსებული აქტივის საერთო რაოდენობა.">რაოდ.</span>
           <span class="ob-col-total"
             data-tooltip-title="კუმულაციური ჯამი ($)"
-            data-tooltip-body="მოცულობის კუმულაციური ჯამი საუკეთესო ფასიდან (სპრედიდან) მოცემულ დონემდე დოლარებში.">ჯამი ($)</span>
+            data-tooltip-body="მოცულობის კუმულაციური ჯამი სპრედიდან მოცემულ დონემდე დოლარებში.">ჯამი ($)</span>
         </div>
 
-        <div class="ob-ladder-container">
+        <div class="ob-ladder-container" id="ob-ladder-container">
           <div class="ob-asks-list" id="ob-asks"></div>
           <div class="ob-spread" id="ob-spread"
             data-tooltip-title="სპრედი (Spread)"
-            data-tooltip-body="სხვაობა საუკეთესო გაყიდვის ფასსა (Ask) და საუკეთესო ყიდვის ფასს (Bid) შორის. რაც უფრო ვიწროა სპრედი, მით მაღალია ბაზრის ლიკვიდურობა.">Spread: $0.00 (0.00%)</div>
+            data-tooltip-body="სხვაობა საუკეთესო Ask-სა და Bid-ს შორის. დააჭირეთ ცენტრირებისთვის.">Spread: $0.00 (0.00%)</div>
           <div class="ob-bids-list" id="ob-bids"></div>
         </div>
       </div>
@@ -1563,6 +1572,42 @@
               <span class="ind-tag tag-overlay">Overlay</span>
             </label>
 
+            <!-- Smart Money Concepts (SMC Pro) -->
+            <label class="ind-card" data-category="overlay custom" data-name="smart money concepts smc pro order blocks fvg fair value gaps bos choch liquidity structure ორდერ ბლოკი სტრუქტურა">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-smc-pro">
+                <div>
+                  <div class="ind-name">🏛️ Smart Money Concepts (OB + FVG + BOS) <span class="color-dot" style="background: #10b981;"></span></div>
+                  <div class="ind-desc">ინსტიტუციური Order Block-ები, Fair Value Gap (FVG) და BOS / CHoCH სტრუქტურა</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
+            </label>
+
+            <!-- Auto-Anchored Swing VWAP -->
+            <label class="ind-card" data-category="overlay custom" data-name="auto anchored vwap swing high low standard deviation bands institutional ავტო ვვაპი">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-anchored-vwap">
+                <div>
+                  <div class="ind-name">⚓ Auto-Anchored Swing VWAP <span class="color-dot" style="background: #38bdf8;"></span></div>
+                  <div class="ind-desc">Swing High/Low-ზე მიბმული ინსტიტუციური VWAP და ±1σ გადახრის არხები</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
+            </label>
+
+            <!-- MTF Confluence Radar -->
+            <label class="ind-card" data-category="overlay mtf" data-name="mtf confluence radar multi timeframe 15m 1h 4h 1d 1w score hud მულტი თაიმფრეიმი რადარი">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-mtf-radar">
+                <div>
+                  <div class="ind-name">📡 Multi-TF Confluence Radar <span class="color-dot" style="background: #f59e0b;"></span></div>
+                  <div class="ind-desc">15m/1h/4h/1D/1W ტრენდი, RSI, EMA21 დაჭიმვა და დივერგენცია ერთ კომპაქტურ პანელში</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
+            </label>
+
             <!-- EMA 21/55 Signal -->
             <label class="ind-card" data-category="overlay" data-name="ema 21 55 signal ema cross სიგნალი buy sell ისრები">
               <div class="ind-card-left">
@@ -1886,6 +1931,30 @@
               <span class="ind-tag tag-volume">Volume</span>
             </label>
 
+            <!-- CVD & Whale Absorption -->
+            <label class="ind-card" data-category="oscillator custom" data-name="cvd cumulative volume delta whale absorption institutional accumulation divergence ვეშაპები აბსორბცია">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-cvd-absorption">
+                <div>
+                  <div class="ind-name">🐋 CVD &amp; Whale Absorption <span class="color-dot" style="background: #06b6d4;"></span></div>
+                  <div class="ind-desc">კუმულატიური მოცულობის დელტა + ვეშაპების ფარული დაგროვების/განაწილების დივერგენცია</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-volume">Volume</span>
+            </label>
+
+            <!-- Volatility Squeeze & OI Radar -->
+            <label class="ind-card" data-category="oscillator custom" data-name="volatility squeeze ttm bollinger keltner open interest oi explosion breakout იმპულსი სქვიზი">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-vol-squeeze">
+                <div>
+                  <div class="ind-name">💥 Volatility Squeeze + OI Radar <span class="color-dot" style="background: #f97316;"></span></div>
+                  <div class="ind-desc">BB/KC შეკუმშვის წერტილები, იმპულსის ჰისტოგრამა და Open Interest აფეთქების ფილტრი</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-osc">Momentum</span>
+            </label>
+
             <!-- Volume Bars -->
             <label class="ind-card" data-category="oscillator" data-name="volume bars base trading volume ma">
               <div class="ind-card-left">
@@ -2135,10 +2204,10 @@
   </div>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=45"></script>
-  <script src="chart_engine.js?v=45"></script>
-  <script src="app.js?v=45"></script>
-  <script src="pro_features.js?v=45"></script>
-  <script src="venice_ai.js?v=45"></script>
+  <script src="indicators_engine.js?v=47"></script>
+  <script src="chart_engine.js?v=47"></script>
+  <script src="app.js?v=47"></script>
+  <script src="pro_features.js?v=47"></script>
+  <script src="venice_ai.js?v=47"></script>
 </body>
 </html>

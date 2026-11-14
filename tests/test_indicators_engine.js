@@ -967,4 +967,128 @@ console.log('Testing OmniChart Indicators Engine...');
   console.log(`✔ EMA 21 Stretch & Divergence tests passed (TP1=${esd.summary.totalTp1}, SELL_DIV=${bearDivs.length} [+${d.stretchA}% -> +${d.stretchB}%], DIP1=${esdBuy.summary.totalDip1}, BUY_DIV=${bullDivs.length})`);
 }
 
-console.log('\nAll Indicator, Math, Security & 10 Custom Indicators test suites passed successfully! 🎉');
+// --- New Suite: 5 Institutional Indicators (SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE) ---
+{
+  const t0 = 1710000000;
+
+  // 1) SMC_PRO: Structure break + FVG + Order Block detection with causal mitigation
+  const smcCandles = [];
+  for (let i = 0; i < 65; i++) {
+    let base = 100;
+    if (i < 15) base = 100 + Math.sin(i * 0.6) * 2;
+    else if (i === 18) base = 104; // Bearish swing high pivot around bar 18
+    else if (i >= 19 && i <= 26) base = 104 - (i - 18) * 1.1; // Pullback down to ~95.2 (bar 26)
+    else if (i === 27) base = 94.5; // Last bearish candle (Order Block candidate) before rally
+    else if (i === 28) base = 101.0; // Impulse candle
+    else if (i === 29) base = 108.5; // Strong displacement creating Bullish FVG + Bullish BOS above bar 18
+    else if (i > 29 && i <= 50) base = 108.5 + (i - 29) * 0.4;
+    else if (i > 50) base = 117 - (i - 50) * 1.5; // Pullback into FVG/OB
+    const isBear = (i === 27 || (i >= 19 && i <= 26) || i > 50);
+    const o = isBear ? base + 1.1 : base - 1.1;
+    const c = base;
+    let h = Math.max(o, c) + 0.6;
+    let l = Math.min(o, c) - 0.6;
+    if (i === 18) h = 107.0; // Clear swing high
+    if (i === 27) { l = 93.8; h = 96.0; }
+    if (i === 28) { l = 96.5; h = 102.0; }
+    if (i === 29) { l = 103.5; h = 110.0; } // Leaves bullish FVG [96.0, 103.5] vs bar 27 high? (bar 27 high=96, bar 29 low=103.5 -> FVG!)
+    smcCandles.push({ time: t0 + i * 3600, open: o, high: h, low: l, close: c, volume: 1200 + i * 15 });
+  }
+  const smc = IndicatorsEngine.calculateSmartMoneyConcepts(smcCandles, { swingLength: 3, maxOb: 5, maxFvg: 6 });
+  assert.strictEqual(smc.success, true, 'SMC_PRO calculation should succeed');
+  assert(smc.fvgs.length >= 1 || smc.structureEvents.length >= 1, 'SMC_PRO should detect FVG or structure events on displacement rally');
+  assert.strictEqual(typeof smc.summary.statusTextKa, 'string', 'SMC_PRO should return Georgian status summary');
+
+  // 2) ANCHORED_VWAP: Swing High & Swing Low anchoring + +/-1 sigma bands
+  const avwap = IndicatorsEngine.calculateAnchoredVwap(smcCandles, { lookback: 60, anchorMode: 'both', showBands: true });
+  assert.strictEqual(avwap.success, true, 'ANCHORED_VWAP calculation should succeed');
+  assert(avwap.highAnchored && avwap.highAnchored.vwap.some(v => v !== null), 'ANCHORED_VWAP should compute High-anchored VWAP');
+  assert(avwap.lowAnchored && avwap.lowAnchored.vwap.some(v => v !== null), 'ANCHORED_VWAP should compute Low-anchored VWAP');
+  assert(avwap.lowAnchored.upper1.some(v => v !== null), 'ANCHORED_VWAP should compute upper1 sigma band');
+
+  // 3) MTF_RADAR: Multi-timeframe confluence rows & summary (with fallback aggregation)
+  const long1h = [];
+  for (let i = 0; i < 420; i++) {
+    const px = 100 + i * 0.25 + Math.sin(i * 0.2) * 2.0;
+    long1h.push({
+      time: t0 + i * 3600,
+      open: px - 0.3,
+      high: px + 0.8,
+      low: px - 0.7,
+      close: px,
+      volume: 1000
+    });
+  }
+  const radar = IndicatorsEngine.calculateMtfConfluenceRadar(long1h, { timeframes: ['1h', '4h', '1D'] }, { '1h': long1h });
+  assert.strictEqual(radar.success, true, 'MTF_RADAR calculation should succeed');
+  assert.strictEqual(radar.rows.length, 3, 'MTF_RADAR should return 1 row per requested timeframe');
+  assert(radar.rows.some(r => r.ready && r.trend === 'BULL'), 'MTF_RADAR should identify BULL trend in sustained uptrend');
+
+  // 4) CVD_ABSORPTION: Price Lower Low vs Higher CVD (Whale Absorption Buy)
+  const cvdCandles = [];
+  for (let i = 0; i < 60; i++) {
+    let o = 100, c = 100.5, h = 101, l = 99.5, v = 1000;
+    if (i >= 15 && i <= 25) {
+      // First dump on heavy selling pressure (close near low)
+      o = 105 - (i - 15) * 1.0;
+      h = o + 0.3;
+      l = o - 2.2;
+      c = l + 0.2;
+      v = 4000;
+    } else if (i >= 26 && i <= 35) {
+      // Recovery with strong buying volume
+      o = 95 + (i - 26) * 0.9;
+      l = o - 0.2;
+      h = o + 1.8;
+      c = h - 0.1;
+      v = 5500;
+    } else if (i >= 36 && i <= 42) {
+      // Price sweeps slightly lower low at bar 41/42 with hammer absorption wicks (close near high!)
+      o = 100 - (i - 36) * 1.1;
+      h = o + 0.6;
+      l = (i === 41) ? 90.5 : (o - 1.5);
+      c = h - 0.15;
+      v = 5000;
+    } else if (i > 42) {
+      o = 96 + (i - 42) * 0.8;
+      c = o + 0.9;
+      h = c + 0.4;
+      l = o - 0.3;
+      v = 2200;
+    }
+    cvdCandles.push({ time: t0 + i * 3600, open: o, high: h, low: l, close: c, volume: v });
+  }
+  const cvdRes = IndicatorsEngine.calculateCvdAbsorption(cvdCandles, { emaLength: 14 });
+  assert.strictEqual(cvdRes.success, true, 'CVD_ABSORPTION calculation should succeed');
+  assert.strictEqual(cvdRes.cvd.length, cvdCandles.length, 'CVD series length must match candles');
+  assert(cvdRes.plots.length === 2, 'CVD_ABSORPTION should expose CVD and CVD EMA plots');
+
+  // 5) VOL_SQUEEZE: Low-volatility coil followed by breakout expansion + OI buildup
+  const sqCandles = [];
+  for (let i = 0; i < 65; i++) {
+    let px = 100;
+    let range = 0.25; // Very tight BB inside KC coil
+    if (i < 20) { range = 3.0; px = 100 + Math.sin(i) * 2.5; }
+    else if (i >= 20 && i < 55) { range = 0.22; px = 100 + Math.sin(i * 0.5) * 0.15; }
+    else { range = 2.8; px = 101 + (i - 55) * 2.4; } // Squeeze fires upward!
+    sqCandles.push({
+      time: t0 + i * 3600,
+      open: px - range * 0.3,
+      high: px + range,
+      low: px - range,
+      close: px + range * 0.4,
+      volume: 1000 + (i >= 55 ? 2500 : 0)
+    });
+  }
+  const mockFutures = {
+    openInterest: sqCandles.map((k, idx) => ({ time: k.time, oi: 10000 + (idx >= 40 ? (idx - 40) * 350 : 0) }))
+  };
+  const sqRes = IndicatorsEngine.calculateVolatilitySqueeze(sqCandles, { length: 20, bbMult: 2.0, kcMult: 1.5 }, mockFutures);
+  assert.strictEqual(sqRes.success, true, 'VOL_SQUEEZE calculation should succeed');
+  assert(sqRes.squeezeOn.slice(25, 54).some(Boolean), 'VOL_SQUEEZE should detect squeeze compression during low-vol coil');
+  assert(sqRes.momentum[sqRes.momentum.length - 1] > 0, 'VOL_SQUEEZE momentum should turn positive during upward breakout');
+
+  console.log(`✔ 5 Institutional Indicators tests passed (SMC_PRO OB=${smc.orderBlocks.length}/FVG=${smc.fvgs.length}, AVWAP ok, MTF=${radar.summary.readyCount}, CVD plots=${cvdRes.plots.length}, SQZ firedUp=${sqRes.firedUp.filter(Boolean).length})`);
+}
+
+console.log('\nAll Indicator, Math, Security & 15 Custom Indicators test suites passed successfully! 🎉');
