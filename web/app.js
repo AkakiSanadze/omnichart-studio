@@ -5708,7 +5708,7 @@
       { id: 'ind-vpvr', special: 'vpvr' },
       { id: 'ind-ob-walls', special: 'obWalls' },
       { id: 'ind-liquidity-map', type: 'LIQUIDITY_MAP', overlay: true, params: { displayMode: 'smart', maxLevels: 4, leverageTier: 'all', showVoids: true, showHud: true, lookbackBars: 180 } },
-      { id: 'ind-ema21-div', type: 'EMA21_DIV', overlay: true, params: { emaLength: 21, lookback: 180, extremePercentile: 90, minDivDropPct: 12, showTp1: true, showBuySignals: false, showGlow: true, showHud: true } },
+      { id: 'ind-ema21-div', type: 'EMA21_DIV', overlay: true, params: { emaLength: 21, lookback: 180, extremePercentile: 90, minDivDropPct: 12, signalMode: 'both', showTp1: true, showBuySignals: true, showGlow: true, showHud: true } },
 
       // Sub-pane Oscillators (13)
       { id: 'ind-rsi', type: 'RSI', overlay: false, params: { length: 14, color: '#f7931a', overbought: 70, oversold: 30 } },
@@ -7396,7 +7396,16 @@
         </div>
       `;
     } else if (type === 'EMA21_DIV') {
+      const curSigMode = String(p.signalMode || (p.showBuySignals === false ? 'sell' : 'both')).toLowerCase();
       fieldsHtml += `
+        <div class="field">
+          <label>სიგნალების რეჟიმი (Top &amp; Bottom)</label>
+          <select id="ind-set-ema21-mode" class="form-select">
+            <option value="both" ${curSigMode === 'both' ? 'selected' : ''}>🔴+🟢 ორივე: მწვერვალი (SELL) + ფსკერი (BUY)</option>
+            <option value="sell" ${curSigMode === 'sell' ? 'selected' : ''}>🔴 მხოლოდ მწვერვალი (SELL / TP1)</option>
+            <option value="buy" ${curSigMode === 'buy' ? 'selected' : ''}>🟢 მხოლოდ ფსკერი (BUY / DIP1)</option>
+          </select>
+        </div>
         <div class="field">
           <label>EMA პერიოდი (Default: 21)</label>
           <input type="number" id="ind-set-ema21-len" class="form-input" min="5" max="200" value="${p.emaLength || 21}">
@@ -7415,15 +7424,11 @@
         </div>
         <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
           <input type="checkbox" id="ind-set-ema21-tp1" ${p.showTp1 !== false ? 'checked' : ''}>
-          <label for="ind-set-ema21-tp1" style="margin:0;cursor:pointer;">⚠️ ადრეული TP1 / Climax გაფრთხილებები</label>
-        </div>
-        <div class="field" style="display:flex;align-items:center;gap:8px;">
-          <input type="checkbox" id="ind-set-ema21-buy" ${p.showBuySignals === true ? 'checked' : ''}>
-          <label for="ind-set-ema21-buy" style="margin:0;cursor:pointer;">🟢 BUY (ფსკერის დივერგენციის) სიგნალების ჩვენება</label>
+          <label for="ind-set-ema21-tp1" style="margin:0;cursor:pointer;">⚠️/💎 ადრეული კლიმაქს-გაფრთხილებები (TP1 / DIP1)</label>
         </div>
         <div class="field" style="display:flex;align-items:center;gap:8px;">
           <input type="checkbox" id="ind-set-ema21-glow" ${p.showGlow !== false ? 'checked' : ''}>
-          <label for="ind-set-ema21-glow" style="margin:0;cursor:pointer;">გადახურების მსუბუქი ნათება (Stretch Glow)</label>
+          <label for="ind-set-ema21-glow" style="margin:0;cursor:pointer;">გადაჭიმვის მსუბუქი ნათება (Stretch Glow)</label>
         </div>
         <div class="field" style="display:flex;align-items:center;gap:8px;">
           <input type="checkbox" id="ind-set-ema21-hud" ${p.showHud !== false ? 'checked' : ''}>
@@ -7749,20 +7754,23 @@
         if (voidsVal !== undefined) p.showVoids = voidsVal;
         if (hudVal !== undefined) p.showHud = hudVal;
       } else if (type === 'EMA21_DIV') {
+        const modeVal = dialog.querySelector('#ind-set-ema21-mode')?.value;
         const lenVal = parseInt(dialog.querySelector('#ind-set-ema21-len')?.value, 10);
         const pctVal = parseFloat(dialog.querySelector('#ind-set-ema21-pct')?.value);
         const dropVal = parseFloat(dialog.querySelector('#ind-set-ema21-drop')?.value);
         const lbVal = parseInt(dialog.querySelector('#ind-set-ema21-lb')?.value, 10);
         const tp1Val = dialog.querySelector('#ind-set-ema21-tp1')?.checked;
-        const buyVal = dialog.querySelector('#ind-set-ema21-buy')?.checked;
         const glowVal = dialog.querySelector('#ind-set-ema21-glow')?.checked;
         const hudVal = dialog.querySelector('#ind-set-ema21-hud')?.checked;
+        if (modeVal) {
+          p.signalMode = modeVal;
+          p.showBuySignals = (modeVal === 'both' || modeVal === 'buy');
+        }
         if (!isNaN(lenVal)) p.emaLength = Math.max(5, Math.min(200, lenVal));
         if (!isNaN(pctVal)) p.extremePercentile = Math.max(60, Math.min(99, pctVal));
         if (!isNaN(dropVal)) p.minDivDropPct = Math.max(5, Math.min(60, dropVal));
         if (!isNaN(lbVal)) p.lookback = Math.max(40, Math.min(400, lbVal));
         if (tp1Val !== undefined) p.showTp1 = tp1Val;
-        if (buyVal !== undefined) p.showBuySignals = buyVal;
         if (glowVal !== undefined) p.showGlow = glowVal;
         if (hudVal !== undefined) p.showHud = hudVal;
       } else if (type === 'ICHIMOKU') {

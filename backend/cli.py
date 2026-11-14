@@ -626,8 +626,9 @@ def cmd_chart(args: argparse.Namespace):
                                     "lookback": 180,
                                     "extremePercentile": 90,
                                     "minDivDropPct": 12,
+                                    "signalMode": "both",
                                     "showTp1": True,
-                                    "showBuySignals": False,
+                                    "showBuySignals": True,
                                     "showGlow": True,
                                     "showHud": True,
                                 }

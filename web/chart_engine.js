@@ -3226,7 +3226,7 @@ class ChartPane {
         const eVal = emaArr[i];
         const t = tension[i] || 0;
         if (eVal === null || eVal === undefined) continue;
-        if (t >= 80) {
+        if (params.showSellSignals !== false && t >= 80) {
           const x = this.barIndexToX(i);
           const yTop = this.priceToY(candles[i].high, priceRange, areaH);
           const yBot = this.priceToY(eVal, priceRange, areaH);
@@ -3248,7 +3248,7 @@ class ChartPane {
       }
 
       // Faint extreme band arc only across hot stretches so chart stays uncluttered
-      if (esd.upperExtremeBand) {
+      if (params.showSellSignals !== false && esd.upperExtremeBand) {
         ctx.strokeStyle = isLight ? 'rgba(220, 38, 38, 0.35)' : 'rgba(248, 113, 113, 0.35)';
         ctx.lineWidth = 1;
         ctx.setLineDash([3, 3]);
@@ -3268,9 +3268,29 @@ class ChartPane {
         ctx.stroke();
         ctx.setLineDash([]);
       }
+      if (params.showBuySignals && esd.lowerExtremeBand) {
+        ctx.strokeStyle = isLight ? 'rgba(5, 150, 105, 0.35)' : 'rgba(52, 211, 153, 0.35)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        let started = false;
+        for (let i = visRange.start; i <= visRange.end; i++) {
+          const bandVal = esd.lowerExtremeBand[i];
+          if (bandVal === null || (tension[i] || 0) > -70) {
+            started = false;
+            continue;
+          }
+          const x = this.barIndexToX(i);
+          const y = this.priceToY(bandVal, priceRange, areaH);
+          if (!started) { ctx.moveTo(x, y); started = true; }
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
     }
 
-    // 2. Dynamic-Color EMA 21 Line (Cool Blue -> Amber -> Hot Red)
+    // 2. Dynamic-Color EMA 21 Line (Cool Blue -> Amber/Red above -> Cyan/Emerald below)
     if (emaArr) {
       ctx.lineWidth = 2.1;
       for (let i = visRange.start + 1; i <= visRange.end; i++) {
@@ -3279,8 +3299,8 @@ class ChartPane {
         if (v1 === null || v2 === null || isNaN(v1) || isNaN(v2)) continue;
         const t = tension ? (tension[i] || 0) : 0;
         let col = '#38bdf8';
-        if (t >= 85) col = '#ef4444';
-        else if (t >= 60) col = '#f59e0b';
+        if (params.showSellSignals !== false && t >= 85) col = '#ef4444';
+        else if (params.showSellSignals !== false && t >= 60) col = '#f59e0b';
         else if (params.showBuySignals && t <= -85) col = '#10b981';
         else if (params.showBuySignals && t <= -60) col = '#06b6d4';
 
@@ -3445,7 +3465,7 @@ class ChartPane {
           drawBadge(
             x,
             yBadge,
-            `💎 DIP1 -${sig.stretchPct.toFixed(1)}%`,
+            `${sig.isPanicVol ? '🔥' : '💎'} DIP1 -${sig.stretchPct.toFixed(1)}%`,
             isLight ? '#ecfeff' : '#083344',
             '#06b6d4',
             isLight ? '#155e75' : '#67e8f9',
@@ -3487,7 +3507,7 @@ class ChartPane {
       );
       const liqOffset = hasLiqHud ? 110 : 0;
       const apexOffset = hasApexHud ? 104 : 0;
-      const hudW = 282;
+      const hudW = 286;
       const hudH = 92;
       const maxProfW = hasLiqHud ? Math.min(68, Math.max(46, Math.round(chartW * 0.08))) : 0;
       const hudX = Math.max(10, chartW - hudW - maxProfW - 14);
@@ -3495,10 +3515,16 @@ class ChartPane {
 
       if (hudY >= 8) {
         const isDanger = st.statusCode === 'SELL_DIV' || st.statusCode === 'DEVELOPING_DIV';
+        const isBuyHot = st.statusCode === 'BUY_DIV' || st.statusCode === 'DEVELOPING_BUY_DIV';
         const isWarn = st.statusCode === 'EXTREME_STRETCH';
+        const isOversold = st.statusCode === 'OVERSOLD_STRETCH' || st.statusCode === 'ELEVATED_DOWN';
         const borderCol = isDanger
           ? 'rgba(239, 68, 68, 0.55)'
-          : (isWarn ? 'rgba(245, 158, 11, 0.55)' : (isLight ? 'rgba(56, 189, 248, 0.45)' : 'rgba(56, 189, 248, 0.35)'));
+          : (isBuyHot
+            ? 'rgba(16, 185, 129, 0.58)'
+            : (isWarn
+              ? 'rgba(245, 158, 11, 0.55)'
+              : (isOversold ? 'rgba(6, 182, 212, 0.55)' : (isLight ? 'rgba(56, 189, 248, 0.45)' : 'rgba(56, 189, 248, 0.35)'))));
 
         ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(11, 15, 25, 0.89)';
         ctx.strokeStyle = borderCol;
@@ -3512,6 +3538,7 @@ class ChartPane {
         const titleCol = isLight ? '#0f172a' : '#f1f5f9';
         const mutedCol = isLight ? '#475569' : '#94a3b8';
         const absTension = Math.min(100, Math.abs(st.curTension || 0));
+        const isBelow = (st.curStretchPct || 0) < 0 || (st.curTension || 0) < 0;
 
         // Title + Tension %
         ctx.textAlign = 'left';
@@ -3522,8 +3549,10 @@ class ChartPane {
 
         ctx.textAlign = 'right';
         ctx.font = 'bold 9.5px JetBrains Mono, monospace';
-        ctx.fillStyle = st.curTension >= 85 ? '#ef4444' : (st.curTension >= 60 ? '#f59e0b' : '#38bdf8');
-        ctx.fillText(`დაჭიმვა: ${absTension}%`, hudX + hudW - 10, hudY + 14);
+        ctx.fillStyle = st.curTension >= 85
+          ? '#ef4444'
+          : (st.curTension >= 60 ? '#f59e0b' : (st.curTension <= -85 ? '#10b981' : (st.curTension <= -60 ? '#06b6d4' : '#38bdf8')));
+        ctx.fillText(`${isBelow ? '⬇️' : '⬆️'} დაჭიმვა: ${absTension}%`, hudX + hudW - 10, hudY + 14);
 
         // Row 1: Current distance from EMA 21
         ctx.textAlign = 'left';
@@ -3532,16 +3561,18 @@ class ChartPane {
         ctx.fillText('📏 დაშორება EMA21:', hudX + 10, hudY + 34);
         ctx.textAlign = 'right';
         const distSign = st.curStretchPct >= 0 ? '+' : '';
-        ctx.fillStyle = st.curStretchPct >= 0 ? (isLight ? '#0369a1' : '#7dd3fc') : (isLight ? '#b91c1c' : '#fca5a5');
-        ctx.fillText(`${distSign}${st.curStretchPct.toFixed(2)}% (${st.curHighAtr.toFixed(1)}x ATR)`, hudX + hudW - 10, hudY + 34);
+        const atrShow = st.curStretchPct >= 0 ? (st.curHighAtr ?? 0) : (st.curLowAtr ?? 0);
+        ctx.fillStyle = st.curStretchPct >= 0 ? (isLight ? '#0369a1' : '#7dd3fc') : (isLight ? '#047857' : '#6ee7b7');
+        ctx.fillText(`${distSign}${st.curStretchPct.toFixed(2)}% (${atrShow.toFixed(1)}x ATR)`, hudX + hudW - 10, hudY + 34);
 
-        // Row 2: Adaptive cutoff & Tension Bar
+        // Row 2: Adaptive cutoff for active direction & RSI
         ctx.textAlign = 'left';
         ctx.fillStyle = mutedCol;
-        ctx.fillText('🚧 TF პიკის ზღვარი:', hudX + 10, hudY + 52);
+        ctx.fillText(isBelow ? '🛡️ ფსკერის ზღვარი:' : '🚧 პიკის ზღვარი:', hudX + 10, hudY + 52);
         ctx.textAlign = 'right';
         ctx.fillStyle = titleCol;
-        ctx.fillText(`+${st.curCutoffPct.toFixed(2)}% (RSI ${st.curRsi ?? '-'})`, hudX + hudW - 10, hudY + 52);
+        const cutVal = isBelow ? (st.curLowerCutoffPct ?? st.curCutoffPct ?? 0) : (st.curCutoffPct ?? 0);
+        ctx.fillText(`${isBelow ? '-' : '+'}${cutVal.toFixed(2)}% (RSI ${st.curRsi ?? '-'})`, hudX + hudW - 10, hudY + 52);
 
         // Mini Tension Bar
         const barX = hudX + 10;
@@ -3551,13 +3582,17 @@ class ChartPane {
         ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.10)' : 'rgba(255, 255, 255, 0.10)';
         ctx.fillRect(barX, barY, barW, barH);
         const fillW = Math.round((absTension / 100) * barW);
-        ctx.fillStyle = st.curTension >= 85 ? '#ef4444' : (st.curTension >= 60 ? '#f59e0b' : (st.curTension <= -85 ? '#10b981' : '#38bdf8'));
+        ctx.fillStyle = st.curTension >= 85
+          ? '#ef4444'
+          : (st.curTension >= 60 ? '#f59e0b' : (st.curTension <= -85 ? '#10b981' : (st.curTension <= -60 ? '#06b6d4' : '#38bdf8')));
         ctx.fillRect(barX, barY, fillW, barH);
 
         // Row 3: Georgian Status Text
         ctx.textAlign = 'left';
         ctx.font = 'bold 9.5px JetBrains Mono, monospace';
-        ctx.fillStyle = isDanger ? '#ef4444' : (isWarn ? '#f59e0b' : (isLight ? '#047857' : '#6ee7b7'));
+        ctx.fillStyle = isDanger
+          ? '#ef4444'
+          : (isBuyHot ? '#10b981' : (isWarn ? '#f59e0b' : (isOversold ? '#06b6d4' : (isLight ? '#334155' : '#cbd5e1'))));
         ctx.fillText(st.statusTextKa, hudX + 10, hudY + 80);
       }
     }

@@ -914,45 +914,57 @@ console.log('Testing OmniChart Indicators Engine...');
     divCandles.push({ time: t0 + i * 3600, open: o, high: h, low: l, close: c, volume: 1000 });
   }
 
+  // 1) Default mode ('both'): Top SELL DIV + TP1 active cleanly
   const esd = IndicatorsEngine.calculateEmaStretchDivergence(divCandles, {
     emaLength: 21,
     lookback: 60,
     extremePercentile: 85,
     minDivDropPct: 12,
-    showTp1: true,
-    showBuySignals: false
+    showTp1: true
   });
 
   assert.strictEqual(esd.success, true, 'EMA21_DIV calculation should succeed');
+  assert.strictEqual(esd.params.signalMode, 'both', 'Default signalMode should be both');
+  assert.strictEqual(esd.params.showBuySignals, true, 'Bottom signals should be enabled by default');
   assert(esd.summary.totalTp1 >= 1, `Should detect at least one TP1 climax warning on Peak A spike, got ${esd.summary.totalTp1}`);
   const bearDivs = esd.divergences.filter(d => d.side === 'BEAR');
   assert(bearDivs.length >= 1, 'Should detect Bearish EMA21 Stretch Divergence when price makes Higher High with lower stretch');
   const d = bearDivs[bearDivs.length - 1];
   assert(d.priceB >= d.priceA * 0.998, `Peak B price (${d.priceB}) should be Higher High vs Peak A (${d.priceA})`);
   assert(d.stretchB < d.stretchA, `Peak B EMA21 stretch (${d.stretchB}%) must be lower than Peak A (${d.stretchA}%)`);
-  assert.strictEqual(esd.buyDivSignals.filter(Boolean).length, 0, 'Should emit zero BUY DIV signals when showBuySignals=false');
 
-  // Verify symmetrical BUY mode works when explicitly enabled on inverted candles
+  // 2) Sell-only mode blocks BUY DIV signals
+  const esdSellOnly = IndicatorsEngine.calculateEmaStretchDivergence(divCandles, {
+    emaLength: 21,
+    lookback: 60,
+    extremePercentile: 85,
+    minDivDropPct: 12,
+    signalMode: 'sell'
+  });
+  assert.strictEqual(esdSellOnly.buyDivSignals.filter(Boolean).length, 0, 'Should emit zero BUY DIV signals when signalMode=sell');
+
+  // 3) Symmetrical Bottom (DIP1 + BUY DIV) in default 'both' mode & 'buy' mode
   const invCandles = divCandles.map(k => ({
     time: k.time,
     open: 300 - k.open,
     high: 300 - k.low,
     low: 300 - k.high,
     close: 300 - k.close,
-    volume: k.volume
+    volume: k.volume * (k === divCandles[44] ? 2.2 : 1)
   }));
   const esdBuy = IndicatorsEngine.calculateEmaStretchDivergence(invCandles, {
     emaLength: 21,
     lookback: 60,
     extremePercentile: 85,
     minDivDropPct: 12,
-    showTp1: true,
-    showBuySignals: true
+    signalMode: 'buy'
   });
   const bullDivs = esdBuy.divergences.filter(x => x.side === 'BULL');
-  assert(bullDivs.length >= 1, 'Should detect symmetrical Bullish EMA21 Divergence when showBuySignals=true');
+  assert(bullDivs.length >= 1, 'Should detect symmetrical Bullish EMA21 Divergence at bottom');
+  assert(esdBuy.summary.totalDip1 >= 1, 'Should detect DIP1 panic climax at bottom');
+  assert.strictEqual(esdBuy.summary.totalSellDivs, 0, 'Buy-only mode should emit zero SELL DIV signals');
 
-  console.log(`✔ EMA 21 Stretch & Divergence tests passed (TP1=${esd.summary.totalTp1}, SELL_DIV=${bearDivs.length} [+${d.stretchA}% -> +${d.stretchB}%], BUY_DIV=${bullDivs.length})`);
+  console.log(`✔ EMA 21 Stretch & Divergence tests passed (TP1=${esd.summary.totalTp1}, SELL_DIV=${bearDivs.length} [+${d.stretchA}% -> +${d.stretchB}%], DIP1=${esdBuy.summary.totalDip1}, BUY_DIV=${bullDivs.length})`);
 }
 
 console.log('\nAll Indicator, Math, Security & 10 Custom Indicators test suites passed successfully! 🎉');
