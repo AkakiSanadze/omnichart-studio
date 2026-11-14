@@ -1710,6 +1710,12 @@ class ChartPane {
 
     const spotBids = this.orderbook.bids || [];
     const spotAsks = this.orderbook.asks || [];
+    const spotBestBid = spotBids.length > 0 ? spotBids[0][0] : 0;
+    const spotBestAsk = spotAsks.length > 0 ? spotAsks[0][0] : 0;
+    const spotMid = (spotBestBid > 0 && spotBestAsk > 0)
+      ? (spotBestBid + spotBestAsk) / 2
+      : (spotBestBid || spotBestAsk || this.orderbook.midPrice || 0);
+
     if (spotBids.length > 0 || spotAsks.length > 0) {
       for (const b of spotBids) addLevel(b[0], b[1], 'BID');
       for (const a of spotAsks) addLevel(a[0], a[1], 'ASK');
@@ -1720,12 +1726,27 @@ class ChartPane {
 
     const fut = this.orderbook.futuresWalls;
     if (fut) {
-      if (Array.isArray(fut.bids) && fut.bids.length > 0) {
-        for (const b of fut.bids) addLevel(b[0], b[1], 'BID');
-        for (const a of (fut.asks || [])) addLevel(a[0], a[1], 'ASK');
+      const fBids = fut.bids || [];
+      const fAsks = fut.asks || [];
+      const futBestBid = fBids.length > 0 ? fBids[0][0] : 0;
+      const futBestAsk = fAsks.length > 0 ? fAsks[0][0] : 0;
+      const futMid = (futBestBid > 0 && futBestAsk > 0) ? (futBestBid + futBestAsk) / 2 : (futBestBid || futBestAsk || 0);
+      const basis = (spotMid > 0 && futMid > 0) ? (spotMid - futMid) : 0;
+
+      if (fBids.length > 0 || fAsks.length > 0) {
+        for (const b of fBids) {
+          let p = b[0] + basis;
+          if (spotBestAsk > 0 && p >= spotBestAsk) p = spotBestBid > 0 ? spotBestBid : spotBestAsk * 0.9999;
+          addLevel(p, b[1], 'BID');
+        }
+        for (const a of fAsks) {
+          let p = a[0] + basis;
+          if (spotBestBid > 0 && p <= spotBestBid) p = spotBestAsk > 0 ? spotBestAsk : spotBestBid * 1.0001;
+          addLevel(p, a[1], 'ASK');
+        }
       } else {
-        for (const w of (fut.bidWalls || [])) addLevel(w.price, w.qty || (w.usd / Math.max(1e-8, w.price)), 'BID');
-        for (const w of (fut.askWalls || [])) addLevel(w.price, w.qty || (w.usd / Math.max(1e-8, w.price)), 'ASK');
+        for (const w of (fut.bidWalls || [])) addLevel(w.price + basis, w.qty || (w.usd / Math.max(1e-8, w.price)), 'BID');
+        for (const w of (fut.askWalls || [])) addLevel(w.price + basis, w.qty || (w.usd / Math.max(1e-8, w.price)), 'ASK');
       }
     }
 
@@ -1739,11 +1760,16 @@ class ChartPane {
     candidates.sort((a, b) => b.usd - a.usd);
     const topWalls = candidates.slice(0, 10);
     const maxCandidateUsd = Math.max(1000, ...topWalls.map(w => w.usd));
+    const midY = spotMid > 0 ? Math.floor(this.priceToY(spotMid, priceRange, areaH)) : null;
 
-    const wallsWithY = topWalls.map(w => ({
-      ...w,
-      y: Math.floor(this.priceToY(w.price, priceRange, areaH))
-    })).sort((a, b) => a.y - b.y);
+    const wallsWithY = topWalls.map(w => {
+      const rawY = Math.floor(this.priceToY(w.price, priceRange, areaH));
+      let y = rawY;
+      if (midY !== null) {
+        y = w.type === 'ASK' ? Math.min(rawY, midY - 7) : Math.max(rawY, midY + 7);
+      }
+      return { ...w, y };
+    }).sort((a, b) => a.y - b.y);
 
     const renderedLabelYs = [];
     const minLabelSpacing = 14;

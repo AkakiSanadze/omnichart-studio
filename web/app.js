@@ -8152,14 +8152,20 @@
 
     const minTick = Math.max(nativeTick || (midPrice < 1 ? 0.00001 : 0.01), 1e-8);
     const autoTick = getAutoTickSize(midPrice, rawBids, rawAsks, minTick, 14);
-    const allSteps = buildNiceTickSteps(minTick, Math.max(autoTick * 25, midPrice * 0.02));
-    // Pick ~7 well-spaced steps starting at minTick
-    const picked = [];
-    for (const st of allSteps) {
-      if (picked.length === 0 || st >= picked[picked.length - 1] * 1.8) {
+    const startSearch = Math.max(minTick, autoTick / 50);
+    const endSearch = Math.max(autoTick * 10, minTick * 100);
+    const candidateSteps = buildNiceTickSteps(startSearch, endSearch);
+
+    const picked = [minTick];
+    for (const st of candidateSteps) {
+      if (st > picked[picked.length - 1] * 1.6) {
         picked.push(st);
       }
-      if (picked.length >= 8) break;
+      if (picked.length >= 9) break;
+    }
+    if (!picked.includes(autoTick)) {
+      picked.push(autoTick);
+      picked.sort((a, b) => a - b);
     }
 
     select.innerHTML = '';
@@ -8230,11 +8236,30 @@
     }
 
     if (venue === 'all' && hasFut) {
-      const mergeSide = (listA, listB, isAsk) => {
+      const spotBestBid = ob.bestBid || spotBids[0]?.price || 0;
+      const spotBestAsk = ob.bestAsk || spotAsks[0]?.price || 0;
+      const spotMid = (spotBestBid && spotBestAsk) ? ((spotBestBid + spotBestAsk) / 2) : (spotBestBid || spotBestAsk);
+      const futBestBid = fut.bestBid || fut.bids[0]?.[0] || spotBestBid;
+      const futBestAsk = fut.bestAsk || fut.asks[0]?.[0] || spotBestAsk;
+      const futMid = (futBestBid && futBestAsk) ? ((futBestBid + futBestAsk) / 2) : spotMid;
+      // Align futures levels by spot-perp basis so combined book never crosses spread
+      const basis = (spotMid > 0 && futMid > 0) ? (spotMid - futMid) : 0;
+      const nTick = ob.nativeTick || 0.01;
+
+      const mergeSide = (spotList, futRawList, isAsk) => {
         const map = new Map();
-        for (const item of [...listA, ...listB]) {
-          const p = item.price;
-          const q = item.qty;
+        for (const item of spotList) {
+          const key = item.price.toFixed(8);
+          map.set(key, { price: item.price, qty: item.qty, usd: item.usd });
+        }
+        for (const f of futRawList) {
+          let p = f[0] + basis;
+          if (nTick > 0) {
+            p = Math.round(p / nTick) * nTick;
+          }
+          if (isAsk && spotBestAsk > 0 && p < spotBestAsk) p = spotBestAsk;
+          if (!isAsk && spotBestBid > 0 && p > spotBestBid) p = spotBestBid;
+          const q = f[1];
           const key = p.toFixed(8);
           if (!map.has(key)) map.set(key, { price: p, qty: 0, usd: 0 });
           const e = map.get(key);
@@ -8243,12 +8268,10 @@
         }
         return Array.from(map.values()).sort((a, b) => isAsk ? a.price - b.price : b.price - a.price);
       };
-      const futBids = fut.bids.map(b => ({ price: b[0], qty: b[1], usd: b[0] * b[1] }));
-      const futAsks = fut.asks.map(a => ({ price: a[0], qty: a[1], usd: a[0] * a[1] }));
-      const rawBids = mergeSide(spotBids, futBids, false);
-      const rawAsks = mergeSide(spotAsks, futAsks, true);
-      const bestBid = ob.bestBid || rawBids[0]?.price || 0;
-      const bestAsk = ob.bestAsk || rawAsks[0]?.price || 0;
+      const rawBids = mergeSide(spotBids, fut.bids, false);
+      const rawAsks = mergeSide(spotAsks, fut.asks, true);
+      const bestBid = rawBids[0]?.price || spotBestBid;
+      const bestAsk = rawAsks[0]?.price || spotBestAsk;
       return {
         rawBids,
         rawAsks,
@@ -8256,7 +8279,7 @@
         bestAsk,
         sourceLabel: 'SPOT+PERP',
         pillClass: 'all',
-        nativeTick: ob.nativeTick || 0.01
+        nativeTick: nTick
       };
     }
 
@@ -8529,14 +8552,19 @@
     const trades = [...(state.openTrades || []), ...(state.pendingTrades || [])];
     for (const t of trades) {
       if (!t || (t.symbol || '').toUpperCase() !== symbol) continue;
-      if (t.entryPrice > 0) allItems.push({ price: t.entryPrice, cls: 'entry', text: '🎯', title: `Entry $${t.entryPrice}` });
-      if (t.takeProfit > 0) allItems.push({ price: t.takeProfit, cls: 'tp', text: 'TP', title: `Take Profit $${t.takeProfit}` });
-      if (t.stopLoss > 0) allItems.push({ price: t.stopLoss, cls: 'sl', text: 'SL', title: `Stop Loss $${t.stopLoss}` });
+      const entryP = parseFloat(t.entryPrice ?? t.entry_price ?? 0);
+      const tpP = parseFloat(t.tpPrice ?? t.tp_price ?? t.takeProfit ?? 0);
+      const slP = parseFloat(t.slPrice ?? t.sl_price ?? t.stopLoss ?? 0);
+      if (entryP > 0) allItems.push({ price: entryP, cls: 'entry', text: '🎯', title: `Entry $${entryP}` });
+      if (tpP > 0) allItems.push({ price: tpP, cls: 'tp', text: 'TP', title: `Take Profit $${tpP}` });
+      if (slP > 0) allItems.push({ price: slP, cls: 'sl', text: 'SL', title: `Stop Loss $${slP}` });
     }
     for (const a of (state.alerts || [])) {
-      if (!a || a.isTriggered || (a.symbol || '').toUpperCase() !== symbol) continue;
-      if (a.alertType === 'PRICE' && a.targetPrice > 0) {
-        allItems.push({ price: a.targetPrice, cls: 'alert', text: '🔔', title: a.message || `Alert $${a.targetPrice}` });
+      if (!a || a.isTriggered || a.triggered || a.active === 0 || (a.symbol || '').toUpperCase() !== symbol) continue;
+      const aType = String(a.alertType || a.alert_type || 'PRICE').toUpperCase();
+      const targetP = parseFloat(a.targetPrice ?? a.target_price ?? 0);
+      if (aType === 'PRICE' && targetP > 0) {
+        allItems.push({ price: targetP, cls: 'alert', text: '🔔', title: a.message || `Alert $${targetP}` });
       }
     }
     if (allItems.length === 0) return markers;
@@ -8580,7 +8608,7 @@
     if (!hud) return;
     if (!rowData) {
       hud.className = 'ob-hover-hud';
-      hud.innerHTML = '<span class="ob-hover-hint">მიიტანეთ მაუსი მწკრივზე — VWAP, ჯამი &amp; 1-კლიკი</span>';
+      hud.innerHTML = '<span class="ob-hover-hint">მიიტანეთ მაუსი — VWAP, ჯამი &amp; 1-კლიკი</span>';
       return;
     }
 
@@ -8795,7 +8823,7 @@
         imbalanceEl.style.color = '#ef4444';
         imbalanceEl.style.background = 'rgba(239, 68, 68, 0.15)';
       } else {
-        imbalanceEl.textContent = `⚖️ ბალანსი ${bidPct}% / ${askPct}%`;
+        imbalanceEl.textContent = `⚖️ ${bidPct}% / ${askPct}%`;
         imbalanceEl.style.color = '#94a3b8';
         imbalanceEl.style.background = 'rgba(148, 163, 184, 0.12)';
       }

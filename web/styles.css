@@ -1750,21 +1750,26 @@ body.dark-terminal {
 
 /* Orderbook Depth Ladder */
 .ob-header {
-  padding: 0.5rem 0.75rem;
+  padding: 6px 10px;
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 6px;
   border-bottom: 1px solid var(--border-color);
-  font-size: 0.75rem;
+  font-size: 0.72rem;
+  white-space: nowrap;
 }
 
 .ob-imbalance {
   font-family: var(--font-mono);
+  font-size: 0.64rem;
   font-weight: 700;
-  padding: 2px 6px;
+  padding: 2px 5px;
   border-radius: 4px;
   background: rgba(59, 130, 246, 0.15);
   color: var(--color-accent);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ob-ladder-container {
