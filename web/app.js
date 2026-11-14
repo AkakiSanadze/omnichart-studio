@@ -6522,6 +6522,21 @@
 
     let currentIndFilter = 'all';
 
+    function updateIndicatorCatalogCounts() {
+      indFilterChips.forEach(chip => {
+        const flt = chip.dataset.filter || 'all';
+        const baseLabel = chip.dataset.label || chip.textContent.replace(/\s*\(\d+\)\s*$/, '').trim();
+        let count = 0;
+        indCards.forEach(card => {
+          const cat = card.dataset.category || '';
+          if (flt === 'all' || cat === flt || cat.split(' ').includes(flt)) {
+            count++;
+          }
+        });
+        chip.textContent = `${baseLabel} (${count})`;
+      });
+    }
+
     function applyIndicatorFilter() {
       const query = (indSearchInput?.value || '').toLowerCase().trim();
       if (indClearSearchBtn) {
@@ -6541,21 +6556,30 @@
         if (isVisible) totalVisible++;
       });
 
+      const isFiltered = (currentIndFilter !== 'all') || !!query;
       indCols.forEach(col => {
         const colCat = col.dataset.col || '';
         const matchesCategory = (currentIndFilter === 'all' || currentIndFilter === 'custom' || currentIndFilter === 'mtf') || (colCat === currentIndFilter);
-        const visibleCards = col.querySelectorAll('.ind-card');
-        let hasVisible = false;
-        visibleCards.forEach(c => {
-          if (c.style.display !== 'none') hasVisible = true;
+        const colCards = col.querySelectorAll('.ind-card');
+        let visibleCount = 0;
+        colCards.forEach(c => {
+          if (c.style.display !== 'none') visibleCount++;
         });
-        col.style.display = (matchesCategory && hasVisible) ? 'flex' : 'none';
+        const badge = col.querySelector('.col-badge');
+        if (badge) {
+          const unit = badge.dataset.unit || (colCat === 'oscillator' ? 'ოსცილატორი' : 'ინდიკატორი');
+          badge.textContent = isFiltered ? `${visibleCount} / ${colCards.length} ${unit}` : `${colCards.length} ${unit}`;
+        }
+        col.style.display = (matchesCategory && visibleCount > 0) ? 'flex' : 'none';
       });
 
       if (indEmptyState) {
         indEmptyState.style.display = (totalVisible === 0) ? 'flex' : 'none';
       }
     }
+
+    updateIndicatorCatalogCounts();
+    applyIndicatorFilter();
 
     if (indSearchInput) {
       indSearchInput.addEventListener('input', applyIndicatorFilter);

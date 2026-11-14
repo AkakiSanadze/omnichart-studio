@@ -1241,11 +1241,11 @@
             <button type="button" id="btn-clear-ind-search" class="btn-clear-search" title="გასუფთავება" style="display: none;">✕</button>
           </div>
           <div class="indicator-filter-chips">
-            <button type="button" class="chip-filter active" data-filter="all">ყველა (50)</button>
-            <button type="button" class="chip-filter" data-filter="overlay">ფენები (24)</button>
-            <button type="button" class="chip-filter" data-filter="oscillator">ოსცილ. (26)</button>
-            <button type="button" class="chip-filter" data-filter="custom">ქასტამ (10)</button>
-            <button type="button" class="chip-filter" data-filter="mtf">MTF (2)</button>
+            <button type="button" class="chip-filter active" data-filter="all" data-label="ყველა">ყველა (62)</button>
+            <button type="button" class="chip-filter" data-filter="overlay" data-label="ფენები">ფენები (33)</button>
+            <button type="button" class="chip-filter" data-filter="oscillator" data-label="ოსცილ.">ოსცილ. (29)</button>
+            <button type="button" class="chip-filter" data-filter="custom" data-label="ქასტამ">ქასტამ (18)</button>
+            <button type="button" class="chip-filter" data-filter="mtf" data-label="MTF">MTF (3)</button>
           </div>
         </div>
 
@@ -1259,7 +1259,7 @@
                 <span class="col-icon">📈</span>
                 <h4>გრაფიკის ფენები (Main Chart Overlays)</h4>
               </div>
-              <span class="col-badge">24 ინდიკატორი</span>
+              <span class="col-badge" data-unit="ინდიკატორი">33 ინდიკატორი</span>
             </div>
 
             <!-- MTF EMA -->
@@ -1666,7 +1666,7 @@
                 <span class="col-icon">📊</span>
                 <h4>ქვედა პანელის ოსცილატორები (Sub-pane Oscillators)</h4>
               </div>
-              <span class="col-badge">26 ოსცილატორი</span>
+              <span class="col-badge" data-unit="ოსცილატორი">29 ოსცილატორი</span>
             </div>
 
             <!-- MTF RSI -->
@@ -2274,7 +2274,7 @@
   <!-- Pure Vanilla Scripts -->
   <script src="indicators_engine.js?v=49"></script>
   <script src="chart_engine.js?v=50"></script>
-  <script src="app.js?v=50"></script>
+  <script src="app.js?v=51"></script>
   <script src="pro_features.js?v=49"></script>
   <script src="venice_ai.js?v=49"></script>
 </body>
