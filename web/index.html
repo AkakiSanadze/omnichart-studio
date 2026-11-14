@@ -1017,7 +1017,11 @@
     <aside class="studio-sidebar" id="studio-sidebar">
       <div class="sidebar-resize-handle" id="sidebar-resize-handle" title="Drag to resize sidebar (Double-click to reset)"></div>
       <div class="sidebar-tabs">
-        <button class="sb-tab active" data-sb="watchlist" title="Watchlist">📋 Watchlist</button>
+        <button class="sb-tab active" data-sb="watchlist" title="Watchlist">📋 Watch</button>
+        <button class="sb-tab" data-sb="indicators" title="ინდიკატორები და სესიები (fx)">
+          ƒx Ind
+          <span class="tab-count-badge hidden" id="sb-badge-indicators">0</span>
+        </button>
         <button class="sb-tab" data-sb="orderbook" title="Orderbook & Walls">🧱 Depth</button>
         <button class="sb-tab" data-sb="alerts" title="Price Alerts">
           🔔 Alerts
@@ -1192,64 +1196,62 @@
           <button id="btn-submit-import" class="btn btn-success btn-block">Import Dataset to Database</button>
         </div>
       </div>
-    </aside>
-  </div>
 
-  <!-- Native HTML5 Dialog: Symbol Search Modal -->
-  <dialog class="native-modal" id="dialog-symbol-search">
-    <div class="modal-box">
-      <div class="modal-header">
-        <h3>🔍 Search Symbol</h3>
-        <button class="btn-close-dialog" data-close="dialog-symbol-search">✕</button>
-      </div>
-      <div class="modal-body">
-        <input type="text" id="input-search-symbol" class="form-input search-input" placeholder="Search Bitcoin, NVDA, AAPL, EURUSD..." autofocus>
-        <div class="search-category-tabs">
-          <button class="btn-tab active" data-search-cat="ALL">All Assets</button>
-          <button class="btn-tab" data-search-cat="CRYPTO">Crypto</button>
-          <button class="btn-tab" data-search-cat="STOCKS">Stocks</button>
-          <button class="btn-tab" data-search-cat="FOREX">Forex</button>
-          <button class="btn-tab" data-search-cat="COMMODITIES">Commodities</button>
-          <button class="btn-tab" data-search-cat="CUSTOM">Custom Datasets</button>
-        </div>
-        <div class="symbol-search-results" id="search-results-list">
-          <!-- Dynamic search results -->
-        </div>
-      </div>
-    </div>
-  </dialog>
-
-  <!-- Native HTML5 Dialog: Indicators Modal (fx) -->
-  <dialog class="native-modal" id="dialog-indicators">
-    <div class="modal-box modal-lg">
-      <div class="modal-header">
-        <div class="modal-title-wrap">
-          <span class="modal-title-icon">ƒx</span>
-          <div>
-            <h3 style="margin: 0; font-size: 1.05rem;">ინდიკატორები და მეტრიკები (Indicators & Metrics)</h3>
-            <span class="modal-subtitle">აირჩიეთ გრაფიკის ფენები და ქვედა პანელის ოსცილატორები</span>
+      <!-- 5. Indicators & Sessions Hub Panel -->
+      <div class="sb-panel" id="sb-panel-indicators">
+        <!-- Sessions & Presets Section -->
+        <div class="sb-ind-sessions-box">
+          <div class="sb-ind-row">
+            <span class="sb-ind-row-label" title="გლობალური სესიები (Workspaces)">💾 სესია</span>
+            <select id="sb-workspace-select" class="form-select sb-ind-select" title="გლობალური სესიის გადართვა"></select>
+            <button type="button" id="btn-sb-ws-save" class="btn-sb-mini" title="მიმდინარე სესიის შენახვა">💾</button>
+            <button type="button" id="btn-sb-ws-new" class="btn-sb-mini" title="ახალი სესიის შექმნა">＋</button>
+          </div>
+          <div class="sb-ind-presets-wrap">
+            <div class="sb-ind-presets-header">
+              <span class="sb-ind-row-label" title="ინდიკატორების შაბლონები (Presets)">⚡ სეტები</span>
+              <button type="button" id="btn-sb-preset-save" class="btn-sb-mini-text" title="მიმდინარე ინდიკატორების შაბლონად შენახვა">+ შენახვა</button>
+            </div>
+            <div class="sb-ind-presets-list" id="sb-ind-presets-list"></div>
           </div>
         </div>
-        <button type="button" class="btn-close-dialog" data-close="dialog-indicators" title="დახურვა">✕</button>
-      </div>
 
-      <div class="indicator-search-header">
-        <div class="indicator-search-input-wrap">
-          <span class="search-lens">🔍</span>
-          <input type="text" id="input-search-indicators" placeholder="ძებნა (Search indicators, e.g. RSI, EMA, SAR, Keltner, Volume...)" autocomplete="off">
-          <button type="button" id="btn-clear-ind-search" class="btn-clear-search" title="გასუფთავება" style="display: none;">✕</button>
+        <!-- Active Indicators Section -->
+        <div class="sb-active-ind-box" id="sb-active-indicators-box">
+          <div class="sb-active-ind-header">
+            <div class="sb-active-ind-title">
+              <span>აქტიური ინდიკატორები</span>
+              <span class="sb-active-count-pill" id="indicators-active-count">0</span>
+            </div>
+            <div class="sb-active-ind-actions">
+              <button type="button" id="btn-ind-toggle-all-vis" class="btn-sb-mini" title="ყველას დამალვა / გამოჩენა">👁</button>
+              <button type="button" id="btn-export-indicators-csv" class="btn-sb-mini" title="ინდიკატორების მონაცემების CSV ექსპორტი">📥</button>
+              <button type="button" id="btn-ind-clear-all" class="btn-sb-mini btn-sb-danger" title="ყველა ინდიკატორის გამორთვა">🗑</button>
+              <button type="button" id="btn-sb-active-collapse" class="btn-sb-mini" title="ჩაკეცვა / გაშლა">▾</button>
+            </div>
+          </div>
+          <div class="sb-active-ind-list" id="sb-active-indicators-list"></div>
         </div>
-        <div class="indicator-filter-chips">
-          <button type="button" class="chip-filter active" data-filter="all">ყველა (50)</button>
-          <button type="button" class="chip-filter" data-filter="overlay">გრაფიკის ფენები (24)</button>
-          <button type="button" class="chip-filter" data-filter="oscillator">ოსცილატორები (26)</button>
-          <button type="button" class="chip-filter" data-filter="custom">ქასტამ ინდიკატორები (10)</button>
-          <button type="button" class="chip-filter" data-filter="mtf">მრავალ-TF (2)</button>
-        </div>
-      </div>
 
-      <div class="indicators-modal-body modal-body">
-        <div class="indicators-modal-grid">
+        <!-- Search & Category Filters -->
+        <div class="indicator-search-header sb-ind-search-header">
+          <div class="indicator-search-input-wrap">
+            <span class="search-lens">🔍</span>
+            <input type="text" id="input-search-indicators" placeholder="ძებნა (RSI, EMA, Gaussian, SMC...)" autocomplete="off">
+            <button type="button" id="btn-clear-ind-search" class="btn-clear-search" title="გასუფთავება" style="display: none;">✕</button>
+          </div>
+          <div class="indicator-filter-chips">
+            <button type="button" class="chip-filter active" data-filter="all">ყველა (50)</button>
+            <button type="button" class="chip-filter" data-filter="overlay">ფენები (24)</button>
+            <button type="button" class="chip-filter" data-filter="oscillator">ოსცილ. (26)</button>
+            <button type="button" class="chip-filter" data-filter="custom">ქასტამ (10)</button>
+            <button type="button" class="chip-filter" data-filter="mtf">MTF (2)</button>
+          </div>
+        </div>
+
+        <!-- All Indicators Catalog -->
+        <div class="indicators-sidebar-body">
+        <div class="indicators-sidebar-grid">
           <!-- Left: Main Chart Overlays -->
           <div class="indicator-group-col" data-col="overlay">
             <div class="col-title-bar">
@@ -2017,19 +2019,37 @@
           </div>
         </div>
 
-        <!-- Empty search state -->
-        <div class="ind-empty-state" id="indicators-empty-state" style="display: none;">
-          <div class="ind-empty-icon">🔍</div>
-          <h4>შესატყვისი ინდიკატორი ვერ მოიძებნა</h4>
-          <p>სცადეთ სხვა საძიებო სიტყვა (მაგ. RSI, EMA, Bollinger, Volume...)</p>
+          <!-- Empty search state -->
+          <div class="ind-empty-state" id="indicators-empty-state" style="display: none;">
+            <div class="ind-empty-icon">🔍</div>
+            <h4>შესატყვისი ინდიკატორი ვერ მოიძებნა</h4>
+            <p>სცადეთ სხვა საძიებო სიტყვა (მაგ. RSI, EMA, Bollinger, Volume...)</p>
+          </div>
         </div>
       </div>
-      <div class="modal-footer">
-        <div class="modal-footer-left">
-          <span id="indicators-active-count" class="ind-active-count">0 აქტიური ინდიკატორი</span>
+    </aside>
+  </div>
+
+  <!-- Native HTML5 Dialog: Symbol Search Modal -->
+  <dialog class="native-modal" id="dialog-symbol-search">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>🔍 Search Symbol</h3>
+        <button class="btn-close-dialog" data-close="dialog-symbol-search">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="text" id="input-search-symbol" class="form-input search-input" placeholder="Search Bitcoin, NVDA, AAPL, EURUSD..." autofocus>
+        <div class="search-category-tabs">
+          <button class="btn-tab active" data-search-cat="ALL">All Assets</button>
+          <button class="btn-tab" data-search-cat="CRYPTO">Crypto</button>
+          <button class="btn-tab" data-search-cat="STOCKS">Stocks</button>
+          <button class="btn-tab" data-search-cat="FOREX">Forex</button>
+          <button class="btn-tab" data-search-cat="COMMODITIES">Commodities</button>
+          <button class="btn-tab" data-search-cat="CUSTOM">Custom Datasets</button>
         </div>
-        <button type="button" class="btn btn-toolbar" id="btn-export-indicators-csv" title="ინდიკატორების მონაცემების CSV ექსპორტი">ექსპორტი (CSV)</button>
-        <button type="button" class="btn btn-primary" data-close="dialog-indicators">დახურვა (Done)</button>
+        <div class="symbol-search-results" id="search-results-list">
+          <!-- Dynamic search results -->
+        </div>
       </div>
     </div>
   </dialog>
@@ -2253,8 +2273,8 @@
 
   <!-- Pure Vanilla Scripts -->
   <script src="indicators_engine.js?v=49"></script>
-  <script src="chart_engine.js?v=49"></script>
-  <script src="app.js?v=49"></script>
+  <script src="chart_engine.js?v=50"></script>
+  <script src="app.js?v=50"></script>
   <script src="pro_features.js?v=49"></script>
   <script src="venice_ai.js?v=49"></script>
 </body>

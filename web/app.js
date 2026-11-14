@@ -3129,6 +3129,9 @@
           state.paneConfigs[i].indicators = indicators;
           saveWorkspacePanesState();
         }
+        if (i === state.activeSlotIndex) {
+          syncIndicatorModalWithActivePane();
+        }
       };
 
       // Context menu action handler (Add Alert, Buy/Long, Sell/Short)
@@ -3219,6 +3222,8 @@
       } else {
         fetchActiveOrderbook(activePane);
       }
+
+      syncIndicatorModalWithActivePane();
     }
   }
 
@@ -3275,6 +3280,19 @@
     }, 300);
   }
 
+  function syncSidebarWorkspaceSelect() {
+    const sel = document.getElementById('sb-workspace-select');
+    if (!sel) return;
+    sel.innerHTML = '';
+    (state.workspacesList || []).forEach(ws => {
+      const opt = document.createElement('option');
+      opt.value = String(ws.id);
+      opt.textContent = ws.name || 'Workspace';
+      if (ws.id === state.activeWorkspaceId) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
   async function applyWorkspace(ws) {
     if (!ws) return;
     state.activeWorkspaceId = ws.id;
@@ -3328,6 +3346,7 @@
     });
 
     renderTimeframeBar();
+    syncSidebarWorkspaceSelect();
     if (typeof syncIndicatorModalFn === 'function') {
       syncIndicatorModalFn();
     }
@@ -3422,6 +3441,7 @@
   }
 
   function renderWorkspacesMenu() {
+    syncSidebarWorkspaceSelect();
     const listEl = document.getElementById('ws-menu-list');
     if (!listEl) return;
     listEl.innerHTML = '';
@@ -4879,14 +4899,57 @@
     }
   }
 
-  function openIndicatorsModal() {
-    closeAllDropdowns();
-    if (typeof syncIndicatorModalFn === 'function') {
-      syncIndicatorModalFn();
+  function activateSidebarTab(tabName) {
+    const targetTab = document.querySelector(`.sb-tab[data-sb="${tabName}"]`);
+    const targetPanel = document.getElementById(`sb-panel-${tabName}`);
+    if (!targetTab || !targetPanel) return;
+
+    document.querySelectorAll('.sb-tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.sb-panel').forEach(p => p.classList.remove('active'));
+    targetTab.classList.add('active');
+    targetPanel.classList.add('active');
+
+    if (tabName === 'orderbook') {
+      const activePane = state.panes[state.activeSlotIndex];
+      if (activePane) {
+        if (activePane.orderbook) updateOrderbookUI(activePane.orderbook);
+        fetchActiveOrderbook(activePane);
+      }
+    } else if (tabName === 'indicators') {
+      syncIndicatorModalWithActivePane();
+      syncSidebarWorkspaceSelect();
     }
-    const indModal = document.getElementById('dialog-indicators');
-    if (indModal && !indModal.open) {
-      indModal.showModal();
+  }
+
+  function openIndicatorsModal(opts = {}) {
+    closeAllDropdowns();
+    const sidebar = document.getElementById('studio-sidebar');
+    if (sidebar) sidebar.classList.remove('collapsed');
+
+    const isMobile = window.innerWidth <= 768;
+    const isAlreadyIndTab = document.getElementById('sb-panel-indicators')?.classList.contains('active');
+    const isMobileOpen = sidebar?.classList.contains('mobile-open');
+
+    if (isMobile && opts.toggle && isMobileOpen && isAlreadyIndTab) {
+      sidebar.classList.remove('mobile-open');
+      document.getElementById('mobile-sheet-backdrop')?.classList.remove('active');
+      document.querySelectorAll('.mb-nav-item').forEach(item => {
+        item.classList.toggle('active', item.dataset.nav === 'chart');
+      });
+      return;
+    }
+
+    activateSidebarTab('indicators');
+
+    if (isMobile && sidebar) {
+      sidebar.classList.add('mobile-open');
+      document.getElementById('mobile-sheet-backdrop')?.classList.add('active');
+      document.querySelectorAll('.mb-nav-item').forEach(item => {
+        item.classList.toggle('active', item.dataset.nav === 'indicators');
+      });
+    } else if (opts.focusSearch) {
+      const searchEl = document.getElementById('input-search-indicators');
+      if (searchEl) setTimeout(() => searchEl.focus(), 40);
     }
   }
 
@@ -5559,17 +5622,7 @@
     // Sidebar Tabs
     document.querySelectorAll('.sb-tab').forEach(tab => {
       tab.addEventListener('click', () => {
-        document.querySelectorAll('.sb-tab').forEach(t => t.classList.remove('active'));
-        document.querySelectorAll('.sb-panel').forEach(p => p.classList.remove('active'));
-        tab.classList.add('active');
-        document.getElementById(`sb-panel-${tab.dataset.sb}`).classList.add('active');
-        if (tab.dataset.sb === 'orderbook') {
-          const activePane = state.panes[state.activeSlotIndex];
-          if (activePane) {
-            if (activePane.orderbook) updateOrderbookUI(activePane.orderbook);
-            fetchActiveOrderbook(activePane);
-          }
-        }
+        activateSidebarTab(tab.dataset.sb);
       });
     });
 
@@ -5628,10 +5681,12 @@
         const activePane = state.panes[state.activeSlotIndex];
         if (!activePane) return;
         activePane.options.showOrderbookWalls = !activePane.options.showOrderbookWalls;
+        if (activePane.options.showOrderbookWalls) activePane.options.hideOrderbookWalls = false;
         btnObChartWalls.classList.toggle('active', activePane.options.showOrderbookWalls);
         const indCheck = document.getElementById('ind-ob-walls');
         if (indCheck) indCheck.checked = activePane.options.showOrderbookWalls;
         activePane.render();
+        syncIndicatorModalWithActivePane();
         saveWorkspacePanesState();
         showToast(`ორდერ ბუქის კედლები ჩარტზე: ${activePane.options.showOrderbookWalls ? 'ჩართულია' : 'გამორთულია'}`, 'info', 1800);
       });
@@ -5824,6 +5879,120 @@
       return true;
     }
 
+    function fetchExtrasForIndicator(activePane, type) {
+      if (!activePane) return;
+      const t = String(type || '').toUpperCase();
+      if (t === 'MTF_EMA' || t === 'MTF_RSI') {
+        const higherTF = getNextHigherTF(activePane.options.interval);
+        getHigherTfCandlesSync(activePane.options.symbol, higherTF, () => activePane.render());
+      } else if (t === 'MTF_RADAR') {
+        ['15m', '1h', '4h', '1D', '1W'].forEach(htf => {
+          getHigherTfCandlesSync(activePane.options.symbol, htf, () => {
+            activePane.invalidateIndicatorCache();
+            activePane.render();
+          });
+        });
+      }
+      if (['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO', 'SENTIMENT_EXTREME', 'LIQUIDITY_MAP', 'VOL_SQUEEZE'].includes(t)) {
+        const sym = activePane.options.symbol;
+        const tf = activePane.options.interval;
+        if (!activePane._futuresMetrics || activePane._futuresMetrics.symbol !== sym || activePane._futuresMetrics.interval !== tf) {
+          apiFetch(`/api/futures?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=200`)
+            .then(r => r.json())
+            .then(m => { activePane._futuresMetrics = m; activePane.render(); })
+            .catch(() => {});
+        }
+        if (t === 'LIQUIDITY_MAP') {
+          fetchActiveOrderbook(activePane);
+        }
+      }
+    }
+
+    function getIndicatorDisplayInfo(ind) {
+      const p = ind.params || {};
+      const type = String(ind.type || ind.id || 'Indicator').toUpperCase();
+      const defaultColors = {
+        EMA: '#3b82f6',
+        EMA_CROSS: '#38bdf8',
+        SMA: '#06b6d4',
+        WMA: '#14b8a6',
+        HMA: '#8b5cf6',
+        BB: '#06b6d4',
+        KELTNER: '#3b82f6',
+        DONCHIAN: '#f59e0b',
+        GAUSSIAN: '#10b981',
+        VWAP: '#00e5ff',
+        SUPERTREND: '#10b981',
+        APEX_CYCLE: '#f59e0b',
+        SAR: '#eab308',
+        ICHIMOKU: '#38bdf8',
+        PIVOTS: '#94a3b8',
+        LIQUIDITY_MAP: '#facc15',
+        EMA21_DIV: '#ef4444',
+        SMC_PRO: '#10b981',
+        ANCHORED_VWAP: '#38bdf8',
+        MTF_RADAR: '#f59e0b',
+        MC_A: '#06b6d4',
+        MC_SR: '#facc15',
+        MC_DBSI: '#10b981',
+        MC_B: '#38bdf8',
+        HALVING_PROFIT: '#f97316',
+        MTF_EMA: '#f59e0b',
+        MTF_RSI: '#a78bfa',
+        RSI: '#f7931a',
+        STOCH: '#38bdf8',
+        STOCH_RSI: '#a855f7',
+        MACD: '#3b82f6',
+        SENTIMENT_EXTREME: '#ef4444',
+        CVD_ABSORPTION: '#06b6d4',
+        VOL_SQUEEZE: '#f97316'
+      };
+      const friendlyNames = {
+        GAUSSIAN: `Gaussian (${p.period || 144})`,
+        EMA_CROSS: `EMA ${p.fast || 21}/${p.slow || 55}`,
+        APEX_CYCLE: 'Apex Cycle Adaptive',
+        LIQUIDITY_MAP: 'Liquidity Map',
+        EMA21_DIV: `EMA ${p.emaLength || 21} Stretch & Div`,
+        SMC_PRO: 'SMC Pro (OB/FVG/BOS)',
+        ANCHORED_VWAP: 'Auto-Anchored VWAP',
+        MTF_RADAR: 'MTF Confluence Radar',
+        MC_A: 'Market Cipher A',
+        MC_SR: 'Market Cipher SR',
+        MC_DBSI: 'Market Cipher DBSI',
+        MC_B: 'Market Cipher B',
+        HALVING_PROFIT: 'Halving Cycle Profit',
+        ADAPT_EFV: 'Adaptive EFV',
+        FRACTAL_HARMONIC: 'Fractal Harmonic',
+        BOILING_POINT: 'Boiling Point',
+        BTC_CONFLUENCE: 'BTC Confluence',
+        BTC_CONFLUENCE_PI: 'BTC Confluence + Pi 2',
+        GLOBAL_LIQUIDITY: 'Global Liquidity',
+        GLOBAL_M2: 'Global M2 Supply',
+        UVOV: 'UV-OV Index',
+        SENTIMENT_EXTREME: 'Bloodbath & Tattoo',
+        CVD_ABSORPTION: 'CVD & Whale Absorption',
+        VOL_SQUEEZE: 'Volatility Squeeze + OI',
+        FUNDING_RATE: 'Funding Rate (8h)',
+        OPEN_INTEREST: 'Open Interest (OI)',
+        LS_RATIO: 'Long / Short Ratio',
+        MTF_EMA: `MTF EMA (${p.period || 50})`,
+        MTF_RSI: `MTF RSI (${p.period || 14})`,
+        STOCH_RSI: 'Stoch RSI',
+        WILLIAMS_R: 'Williams %R'
+      };
+      let label = friendlyNames[type];
+      if (!label) {
+        const len = p.length || p.period || p.atrPeriod || '';
+        const baseName = ind.name || ind.title || type;
+        label = len ? `${baseName} (${len})` : baseName;
+      }
+      return {
+        label,
+        color: ind.color || p.color || defaultColors[type] || '#3b82f6',
+        tag: ind.overlay !== false ? 'OV' : 'PANE'
+      };
+    }
+
     indMappings.forEach(mapping => {
       const el = document.getElementById(mapping.id);
       if (el) {
@@ -5833,10 +6002,15 @@
 
           if (mapping.special === 'vpvr') {
             activePane.options.showVpvr = el.checked;
+            if (el.checked) activePane.options.hideVpvr = false;
           } else if (mapping.special === 'obWalls') {
             activePane.options.showOrderbookWalls = el.checked;
+            if (el.checked) activePane.options.hideOrderbookWalls = false;
+            const btnObWalls = document.getElementById('btn-ob-chart-walls');
+            if (btnObWalls) btnObWalls.classList.toggle('active', el.checked);
           } else if (mapping.special === 'volume') {
             activePane.options.showVolume = el.checked;
+            if (el.checked) activePane.options.hideVolume = false;
           } else {
             let existing = activePane.indicators.find(ind => matchesIndicator(ind, mapping));
             if (existing) {
@@ -5856,50 +6030,468 @@
               });
             }
 
-            if (el.checked && (mapping.type === 'MTF_EMA' || mapping.type === 'MTF_RSI')) {
-              const higherTF = getNextHigherTF(activePane.options.interval);
-              getHigherTfCandlesSync(activePane.options.symbol, higherTF, () => activePane.render());
-            }
-
-            if (el.checked && mapping.type === 'MTF_RADAR') {
-              ['15m', '1h', '4h', '1D', '1W'].forEach(htf => {
-                getHigherTfCandlesSync(activePane.options.symbol, htf, () => {
-                  activePane.invalidateIndicatorCache();
-                  activePane.render();
-                });
-              });
-            }
-
-            if (el.checked && ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO', 'SENTIMENT_EXTREME', 'LIQUIDITY_MAP', 'VOL_SQUEEZE'].includes(mapping.type)) {
-              const sym = activePane.options.symbol;
-              const tf = activePane.options.interval;
-              if (!activePane._futuresMetrics || activePane._futuresMetrics.symbol !== sym || activePane._futuresMetrics.interval !== tf) {
-                apiFetch(`/api/futures?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=200`)
-                  .then(r => r.json())
-                  .then(m => { activePane._futuresMetrics = m; activePane.render(); })
-                  .catch(() => {});
-              }
-              if (mapping.type === 'LIQUIDITY_MAP') {
-                fetchActiveOrderbook(activePane);
-              }
+            if (el.checked) {
+              fetchExtrasForIndicator(activePane, mapping.type);
             }
           }
           activePane.render();
-          updateIndicatorsActiveCount();
+          renderActiveIndicatorsSidebarList();
           saveWorkspacePanesState();
         });
       }
     });
 
-    // Update active count badge in modal footer
-    function updateIndicatorsActiveCount() {
-      const activeCountEl = document.getElementById('indicators-active-count');
-      if (!activeCountEl) return;
-      const count = document.querySelectorAll('#dialog-indicators .ind-card input[type="checkbox"]:checked').length;
-      activeCountEl.textContent = `${count} აქტიური ინდიკატორი`;
+    function renderActiveIndicatorsSidebarList() {
+      const activePane = state.panes[state.activeSlotIndex];
+      const listEl = document.getElementById('sb-active-indicators-list');
+      const countEl = document.getElementById('indicators-active-count');
+      const badgeEl = document.getElementById('sb-badge-indicators');
+      const eyeAllBtn = document.getElementById('btn-ind-toggle-all-vis');
+
+      const entries = [];
+      if (activePane) {
+        (activePane.indicators || []).forEach(ind => {
+          if (!ind || ind.enabled === false) return;
+          const info = getIndicatorDisplayInfo(ind);
+          entries.push({
+            kind: 'indicator',
+            id: String(ind.id || ind.name || ind.type),
+            ind,
+            label: info.label,
+            color: info.color,
+            tag: info.tag,
+            hidden: !!ind.hidden,
+            hasSettings: true
+          });
+        });
+
+        if (activePane.options.showVpvr) {
+          entries.push({
+            kind: 'special',
+            special: 'vpvr',
+            label: 'VPVR (Volume Profile)',
+            color: '#3b82f6',
+            tag: 'OV',
+            hidden: !!activePane.options.hideVpvr,
+            hasSettings: false
+          });
+        }
+        if (activePane.options.showOrderbookWalls) {
+          entries.push({
+            kind: 'special',
+            special: 'obWalls',
+            label: 'Orderbook Walls',
+            color: '#06b6d4',
+            tag: 'OV',
+            hidden: !!activePane.options.hideOrderbookWalls,
+            hasSettings: false
+          });
+        }
+        if (activePane.options.showVolume) {
+          entries.push({
+            kind: 'special',
+            special: 'volume',
+            label: 'Volume Bars & 20-MA',
+            color: '#10b981',
+            tag: 'VOL',
+            hidden: !!activePane.options.hideVolume,
+            hasSettings: false
+          });
+        }
+      }
+
+      const count = entries.length;
+      if (countEl) countEl.textContent = String(count);
+      if (badgeEl) {
+        badgeEl.textContent = String(count);
+        badgeEl.classList.toggle('hidden', count === 0);
+      }
+
+      const anyVisible = entries.some(e => !e.hidden);
+      if (eyeAllBtn) {
+        eyeAllBtn.classList.toggle('is-dim', count > 0 && !anyVisible);
+        eyeAllBtn.title = anyVisible ? 'ყველას დამალვა' : 'ყველას გამოჩენა';
+      }
+
+      if (!listEl) return;
+      if (entries.length === 0) {
+        listEl.innerHTML = '<div class="sb-active-ind-empty">აქტიური ინდიკატორები არ არის — ჩართეთ ქვემოთ სიიდან</div>';
+        return;
+      }
+
+      const eyeOnSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+      const eyeOffSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+
+      listEl.innerHTML = entries.map(entry => {
+        const keyAttr = entry.kind === 'special'
+          ? `data-special="${entry.special}"`
+          : `data-ind-id="${escapeHtml(entry.id)}"`;
+        return `
+          <div class="sb-active-ind-item ${entry.hidden ? 'is-hidden' : ''}" ${keyAttr}>
+            <div class="sb-active-ind-left" title="${entry.hidden ? 'დააკლიკეთ გამოსაჩენად' : (entry.hasSettings ? 'დააკლიკეთ პარამეტრებისთვის' : escapeHtml(entry.label))}">
+              <span class="sb-active-ind-dot" style="background:${entry.color}"></span>
+              <span class="sb-active-ind-name">${escapeHtml(entry.label)}</span>
+              <span class="sb-active-ind-tag">${entry.tag}</span>
+            </div>
+            <div class="sb-active-ind-btns">
+              <button type="button" class="sb-ind-btn" data-sb-ind-action="toggle-vis" title="${entry.hidden ? 'გამოჩენა' : 'დამალვა'}">${entry.hidden ? eyeOffSvg : eyeOnSvg}</button>
+              ${entry.hasSettings ? '<button type="button" class="sb-ind-btn" data-sb-ind-action="settings" title="პარამეტრები">⚙</button>' : ''}
+              <button type="button" class="sb-ind-btn sb-ind-btn-del" data-sb-ind-action="remove" title="გამორთვა">✕</button>
+            </div>
+          </div>
+        `;
+      }).join('');
     }
 
-    // Synchronize Indicator Checkboxes with the active pane
+    // Active indicators list click delegation
+    const sbActiveList = document.getElementById('sb-active-indicators-list');
+    if (sbActiveList) {
+      sbActiveList.addEventListener('click', (e) => {
+        const activePane = state.panes[state.activeSlotIndex];
+        if (!activePane) return;
+        const row = e.target.closest('.sb-active-ind-item');
+        if (!row) return;
+
+        const btn = e.target.closest('[data-sb-ind-action]');
+        const action = btn ? btn.dataset.sbIndAction : null;
+        const special = row.dataset.special;
+        const indId = row.dataset.indId;
+
+        if (special) {
+          if (action === 'toggle-vis' || (!action && row.classList.contains('is-hidden'))) {
+            if (special === 'vpvr') activePane.options.hideVpvr = !activePane.options.hideVpvr;
+            else if (special === 'obWalls') activePane.options.hideOrderbookWalls = !activePane.options.hideOrderbookWalls;
+            else if (special === 'volume') activePane.options.hideVolume = !activePane.options.hideVolume;
+          } else if (action === 'remove') {
+            if (special === 'vpvr') {
+              activePane.options.showVpvr = false;
+              activePane.options.hideVpvr = false;
+            } else if (special === 'obWalls') {
+              activePane.options.showOrderbookWalls = false;
+              activePane.options.hideOrderbookWalls = false;
+              document.getElementById('btn-ob-chart-walls')?.classList.remove('active');
+            } else if (special === 'volume') {
+              activePane.options.showVolume = false;
+              activePane.options.hideVolume = false;
+            }
+          }
+          activePane.render();
+          _applyActivePaneToIndicatorModal();
+          saveWorkspacePanesState();
+          return;
+        }
+
+        const ind = (activePane.indicators || []).find(i => String(i.id || i.name || i.type) === indId);
+        if (!ind) return;
+
+        if (action === 'toggle-vis') {
+          ind.hidden = !ind.hidden;
+          activePane.render();
+          renderActiveIndicatorsSidebarList();
+          saveWorkspacePanesState();
+        } else if (action === 'settings') {
+          openIndicatorSettingsDialog(ind, activePane);
+        } else if (action === 'remove') {
+          activePane.indicators = activePane.indicators.filter(i => String(i.id || i.name || i.type) !== indId);
+          activePane.render();
+          _applyActivePaneToIndicatorModal();
+          saveWorkspacePanesState();
+        } else {
+          if (ind.hidden) {
+            ind.hidden = false;
+            activePane.render();
+            renderActiveIndicatorsSidebarList();
+            saveWorkspacePanesState();
+          } else {
+            openIndicatorSettingsDialog(ind, activePane);
+          }
+        }
+      });
+    }
+
+    // Group actions on Active Indicators Header
+    const btnIndToggleAllVis = document.getElementById('btn-ind-toggle-all-vis');
+    if (btnIndToggleAllVis) {
+      btnIndToggleAllVis.addEventListener('click', () => {
+        const activePane = state.panes[state.activeSlotIndex];
+        if (!activePane) return;
+        const activeInds = (activePane.indicators || []).filter(ind => ind && ind.enabled !== false);
+        const anyVisible = activeInds.some(ind => !ind.hidden) ||
+          (activePane.options.showVpvr && !activePane.options.hideVpvr) ||
+          (activePane.options.showOrderbookWalls && !activePane.options.hideOrderbookWalls) ||
+          (activePane.options.showVolume && !activePane.options.hideVolume);
+
+        activeInds.forEach(ind => { ind.hidden = anyVisible; });
+        if (activePane.options.showVpvr) activePane.options.hideVpvr = anyVisible;
+        if (activePane.options.showOrderbookWalls) activePane.options.hideOrderbookWalls = anyVisible;
+        if (activePane.options.showVolume) activePane.options.hideVolume = anyVisible;
+
+        activePane.render();
+        renderActiveIndicatorsSidebarList();
+        saveWorkspacePanesState();
+      });
+    }
+
+    const btnIndClearAll = document.getElementById('btn-ind-clear-all');
+    if (btnIndClearAll) {
+      btnIndClearAll.addEventListener('click', () => {
+        const activePane = state.panes[state.activeSlotIndex];
+        if (!activePane) return;
+        const hasAny = (activePane.indicators || []).some(i => i && i.enabled !== false) ||
+          activePane.options.showVpvr || activePane.options.showOrderbookWalls || activePane.options.showVolume;
+        if (!hasAny) return;
+        activePane.indicators = [];
+        activePane.options.showVpvr = false;
+        activePane.options.hideVpvr = false;
+        activePane.options.showOrderbookWalls = false;
+        activePane.options.hideOrderbookWalls = false;
+        activePane.options.showVolume = false;
+        activePane.options.hideVolume = false;
+        document.getElementById('btn-ob-chart-walls')?.classList.remove('active');
+        activePane.render();
+        _applyActivePaneToIndicatorModal();
+        saveWorkspacePanesState();
+        showToast('ყველა ინდიკატორი გამოირთო', 'info', 1800);
+      });
+    }
+
+    const btnSbActiveCollapse = document.getElementById('btn-sb-active-collapse');
+    const sbActiveBox = document.getElementById('sb-active-indicators-box');
+    if (btnSbActiveCollapse && sbActiveBox) {
+      btnSbActiveCollapse.addEventListener('click', () => {
+        const isCollapsed = sbActiveBox.classList.toggle('collapsed');
+        btnSbActiveCollapse.textContent = isCollapsed ? '▸' : '▾';
+      });
+    }
+
+    // Sidebar Global Sessions (Workspaces) Quick Controls
+    const sbWsSelect = document.getElementById('sb-workspace-select');
+    if (sbWsSelect) {
+      sbWsSelect.addEventListener('change', async () => {
+        const targetId = sbWsSelect.value;
+        const ws = (state.workspacesList || []).find(w => String(w.id) === String(targetId));
+        if (ws && ws.id !== state.activeWorkspaceId) {
+          try {
+            await apiFetch('/api/workspaces/activate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: ws.id })
+            });
+            await applyWorkspace(ws);
+            renderWorkspacesMenu();
+            showToast(`სესია გადაირთო: ${ws.name}`, 'info', 2000);
+          } catch (err) {
+            console.error('Sidebar workspace switch error:', err);
+          }
+        }
+      });
+    }
+
+    const btnSbWsSave = document.getElementById('btn-sb-ws-save');
+    if (btnSbWsSave) {
+      btnSbWsSave.addEventListener('click', () => {
+        saveWorkspacePanesState();
+        showToast(`სესია "${state.activeWorkspaceName}" შენახულია!`, 'success', 1800);
+      });
+    }
+
+    const btnSbWsNew = document.getElementById('btn-sb-ws-new');
+    if (btnSbWsNew) {
+      btnSbWsNew.addEventListener('click', async () => {
+        const name = prompt('შეიყვანეთ ახალი სესიის სახელი:');
+        if (!name || !name.trim()) return;
+        const panesData = state.panes.map((p, idx) => ({
+          paneIndex: idx,
+          symbol: p.options.symbol,
+          interval: p.options.interval,
+          chartType: p.options.chartType,
+          scaleMode: p.options.scaleMode,
+          showVolume: p.options.showVolume,
+          showVpvr: p.options.showVpvr,
+          showOrderbookWalls: p.options.showOrderbookWalls,
+          showTradeLines: p.options.showTradeLines,
+          indicators: p.indicators
+        }));
+        try {
+          const resp = await apiFetch('/api/workspaces', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: name.trim(),
+              layout: state.layout,
+              syncCrosshair: state.syncCrosshair,
+              syncSymbol: state.syncSymbol,
+              syncTimeframe: state.syncTimeframe,
+              panes: panesData,
+              isActive: true
+            })
+          });
+          const saved = await resp.json();
+          showToast(`ახალი სესია "${saved.name}" შეიქმნა!`, 'success', 2200);
+          await loadWorkspaces();
+        } catch (err) {
+          console.error('Create workspace from sidebar error:', err);
+          showToast('სესიის შექმნა ვერ მოხერხდა', 'error');
+        }
+      });
+    }
+
+    // Indicator Presets (Built-in + Custom Saved Sets)
+    const BUILTIN_INDICATOR_PRESETS = [
+      {
+        id: 'builtin_cipher',
+        name: '🔮 Cipher',
+        builtin: true,
+        mappingIds: ['ind-mc-a', 'ind-mc-sr', 'ind-mc-dbsi', 'ind-mc-b', 'ind-volume']
+      },
+      {
+        id: 'builtin_smc',
+        name: '🏛️ SMC',
+        builtin: true,
+        mappingIds: ['ind-smc-pro', 'ind-liquidity-map', 'ind-anchored-vwap', 'ind-volume']
+      },
+      {
+        id: 'builtin_scalp',
+        name: '⚡ Scalp',
+        builtin: true,
+        mappingIds: ['ind-ema-cross', 'ind-vwap', 'ind-rsi', 'ind-vol-squeeze', 'ind-volume']
+      },
+      {
+        id: 'builtin_macro',
+        name: '🏆 Macro',
+        builtin: true,
+        mappingIds: ['ind-gaussian', 'ind-macd', 'ind-stoch-rsi', 'ind-halving-profit', 'ind-volume']
+      }
+    ];
+
+    function loadCustomIndicatorPresets() {
+      return safeGetJSON('ocs.indicator_presets', []);
+    }
+
+    function saveCustomIndicatorPresets(list) {
+      safeSetItem('ocs.indicator_presets', JSON.stringify(list));
+    }
+
+    function applyIndicatorPreset(preset) {
+      const activePane = state.panes[state.activeSlotIndex];
+      if (!activePane || !preset) return;
+
+      activePane.indicators = [];
+      activePane.options.showVpvr = false;
+      activePane.options.hideVpvr = false;
+      activePane.options.showOrderbookWalls = false;
+      activePane.options.hideOrderbookWalls = false;
+      activePane.options.showVolume = false;
+      activePane.options.hideVolume = false;
+
+      if (Array.isArray(preset.mappingIds)) {
+        preset.mappingIds.forEach((mid, idx) => {
+          const mapping = indMappings.find(m => m.id === mid);
+          if (!mapping) return;
+          if (mapping.special === 'vpvr') activePane.options.showVpvr = true;
+          else if (mapping.special === 'obWalls') activePane.options.showOrderbookWalls = true;
+          else if (mapping.special === 'volume') activePane.options.showVolume = true;
+          else {
+            const defHigherTF = getNextHigherTF(activePane.options.interval);
+            activePane.indicators.push({
+              id: `${mapping.type.toLowerCase()}_${Date.now()}_${idx}`,
+              mappingId: mapping.id,
+              type: mapping.type,
+              overlay: mapping.overlay,
+              enabled: true,
+              params: Object.assign({
+                higherTF: (mapping.type === 'MTF_EMA' || mapping.type === 'MTF_RSI') ? defHigherTF : undefined
+              }, mapping.params || {})
+            });
+            fetchExtrasForIndicator(activePane, mapping.type);
+          }
+        });
+      } else {
+        activePane.options.showVpvr = !!preset.showVpvr;
+        activePane.options.showOrderbookWalls = !!preset.showOrderbookWalls;
+        activePane.options.showVolume = preset.showVolume !== undefined ? !!preset.showVolume : true;
+        activePane.indicators = JSON.parse(JSON.stringify(preset.indicators || []));
+        activePane.indicators.forEach(ind => {
+          if (ind && ind.enabled !== false) {
+            fetchExtrasForIndicator(activePane, ind.type);
+          }
+        });
+      }
+
+      document.getElementById('btn-ob-chart-walls')?.classList.toggle('active', !!activePane.options.showOrderbookWalls);
+      activePane.invalidateIndicatorCache();
+      activePane.render();
+      _applyActivePaneToIndicatorModal();
+      saveWorkspacePanesState();
+      showToast(`ინდიკატორების სეტი ჩაირთო: ${preset.name}`, 'success', 2000);
+    }
+
+    function renderIndicatorPresetsBar() {
+      const container = document.getElementById('sb-ind-presets-list');
+      if (!container) return;
+      const customPresets = loadCustomIndicatorPresets();
+      const allPresets = [...BUILTIN_INDICATOR_PRESETS, ...customPresets];
+
+      container.innerHTML = '';
+      allPresets.forEach(preset => {
+        const chip = document.createElement('div');
+        chip.className = 'sb-preset-chip' + (preset.builtin ? '' : ' is-custom');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sb-preset-btn';
+        btn.textContent = preset.name;
+        btn.title = `სეტის გააქტიურება: ${preset.name}`;
+        btn.addEventListener('click', () => applyIndicatorPreset(preset));
+        chip.appendChild(btn);
+
+        if (!preset.builtin) {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'sb-preset-del';
+          delBtn.textContent = '×';
+          delBtn.title = 'სეტის წაშლა';
+          delBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const next = loadCustomIndicatorPresets().filter(p => p.id !== preset.id);
+            saveCustomIndicatorPresets(next);
+            renderIndicatorPresetsBar();
+            showToast(`სეტი "${preset.name}" წაიშალა`, 'info', 1600);
+          });
+          chip.appendChild(delBtn);
+        }
+        container.appendChild(chip);
+      });
+    }
+
+    const btnSaveIndPreset = document.getElementById('btn-sb-preset-save');
+    if (btnSaveIndPreset) {
+      btnSaveIndPreset.addEventListener('click', () => {
+        const activePane = state.panes[state.activeSlotIndex];
+        if (!activePane) return;
+        const name = prompt('შეიყვანეთ ინდიკატორების სეტის სახელი:');
+        if (!name || !name.trim()) return;
+        const list = loadCustomIndicatorPresets();
+        list.push({
+          id: `custom_${Date.now()}`,
+          name: name.trim(),
+          builtin: false,
+          showVolume: !!activePane.options.showVolume,
+          showVpvr: !!activePane.options.showVpvr,
+          showOrderbookWalls: !!activePane.options.showOrderbookWalls,
+          indicators: JSON.parse(JSON.stringify((activePane.indicators || []).filter(i => i && i.enabled !== false)))
+        });
+        saveCustomIndicatorPresets(list);
+        renderIndicatorPresetsBar();
+        showToast(`სეტი "${name.trim()}" შეინახა!`, 'success', 2000);
+      });
+    }
+
+    // Update active count badge and active list
+    function updateIndicatorsActiveCount() {
+      renderActiveIndicatorsSidebarList();
+    }
+
+    // Synchronize Indicator Checkboxes & Active List with the active pane
     function _applyActivePaneToIndicatorModal() {
       const activePane = state.panes[state.activeSlotIndex];
       if (!activePane) return;
@@ -5917,15 +6509,15 @@
           el.checked = !!(found && found.enabled);
         }
       });
-      updateIndicatorsActiveCount();
+      renderActiveIndicatorsSidebarList();
     }
 
     // Indicator Search and Filter Chips Controls
     const indSearchInput = document.getElementById('input-search-indicators');
     const indClearSearchBtn = document.getElementById('btn-clear-ind-search');
-    const indFilterChips = document.querySelectorAll('#dialog-indicators .chip-filter');
-    const indCards = document.querySelectorAll('#dialog-indicators .ind-card');
-    const indCols = document.querySelectorAll('#dialog-indicators .indicator-group-col');
+    const indFilterChips = document.querySelectorAll('#sb-panel-indicators .chip-filter');
+    const indCards = document.querySelectorAll('#sb-panel-indicators .ind-card');
+    const indCols = document.querySelectorAll('#sb-panel-indicators .indicator-group-col');
     const indEmptyState = document.getElementById('indicators-empty-state');
 
     let currentIndFilter = 'all';
@@ -5988,23 +6580,19 @@
 
     syncIndicatorModalFn = () => {
       _applyActivePaneToIndicatorModal();
-      updateIndicatorsActiveCount();
-      if (indSearchInput) {
-        indSearchInput.value = '';
-        applyIndicatorFilter();
-      }
     };
 
     const btnOpenInd = document.getElementById('btn-open-indicators');
     if (btnOpenInd) {
       btnOpenInd.addEventListener('click', () => {
-        openIndicatorsModal();
+        openIndicatorsModal({ focusSearch: true });
       });
     }
 
-    // Initial sync of indicator checkboxes & active count
+    // Initial sync of indicator checkboxes, active list & presets
     _applyActivePaneToIndicatorModal();
-    updateIndicatorsActiveCount();
+    renderIndicatorPresetsBar();
+    syncSidebarWorkspaceSelect();
 
     // Feature 3: Export Indicator values as CSV
     const btnExportIndCsv = document.getElementById('btn-export-indicators-csv');
@@ -10342,8 +10930,12 @@
           }
 
           if (nav === 'indicators') {
+            const wasOpenOnInd = sidebar?.classList.contains('mobile-open') &&
+              document.getElementById('sb-panel-indicators')?.classList.contains('active');
             closeAllMobileSheets();
-            openIndicatorsModal();
+            if (!wasOpenOnInd) {
+              openIndicatorsModal({ toggle: false });
+            }
             return;
           }
 
@@ -10351,9 +10943,11 @@
           btn.classList.add('active');
 
           if (nav === 'markets') {
-            const willOpen = !sidebar?.classList.contains('mobile-open');
+            const isIndActive = document.getElementById('sb-panel-indicators')?.classList.contains('active');
+            const willOpen = !sidebar?.classList.contains('mobile-open') || isIndActive;
             closeAllMobileSheets();
             if (willOpen && sidebar) {
+              activateSidebarTab('watchlist');
               btn.classList.add('active');
               sidebar.classList.add('mobile-open');
               if (backdrop) backdrop.classList.add('active');
@@ -10400,6 +10994,7 @@
         closeAllMobileSheets();
       } else if (hash === 'markets' || hash === 'watchlist') {
         closeAllMobileSheets();
+        activateSidebarTab('watchlist');
         if (sidebar) {
           sidebar.classList.add('mobile-open');
           if (backdrop) backdrop.classList.add('active');

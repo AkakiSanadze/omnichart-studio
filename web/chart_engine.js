@@ -1265,17 +1265,17 @@ class ChartPane {
     this._renderLiquidityMapBackdrop(activeCandles, visRange, priceRange, mainAreaH);
 
     // 3. VPVR (Volume Profile Visible Range) Overlay
-    if (this.options.showVpvr) {
+    if (this.options.showVpvr && !this.options.hideVpvr) {
       this._renderVPVR(activeCandles, visRange, priceRange, mainAreaH);
     }
 
     // 4. Orderbook Liquidity Walls Overlay
-    if (this.options.showOrderbookWalls && this.orderbook) {
+    if (this.options.showOrderbookWalls && !this.options.hideOrderbookWalls && this.orderbook) {
       this._renderOrderbookWalls(priceRange, mainAreaH);
     }
 
     // 5. Volume bars in lower section of main chart
-    if (this.options.showVolume) {
+    if (this.options.showVolume && !this.options.hideVolume) {
       this._renderVolumeBars(activeCandles, visRange, mainAreaH);
     }
 
