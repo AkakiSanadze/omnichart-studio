@@ -592,7 +592,7 @@ def cmd_chart(args: argparse.Namespace):
             "FRACTAL_HARMONIC", "BOILING_POINT", "BTC_CONFLUENCE",
             "BTC_CONFLUENCE_PI", "GLOBAL_LIQUIDITY", "GLOBAL_M2", "UVOV",
             "MTF_RSI", "FUNDING_RATE", "OPEN_INTEREST", "LS_RATIO", "VOLUME",
-            "CVD_ABSORPTION", "VOL_SQUEEZE",
+            "CVD_ABSORPTION", "VOL_SQUEEZE", "MC_B",
         }
         workspaces = get_workspaces()
         if workspaces:
@@ -665,6 +665,30 @@ def cmd_chart(args: argparse.Namespace):
                                     "bbMult": 2.0,
                                     "kcMult": 1.5,
                                     "showOnMainChart": True,
+                                }
+                            elif ind_type == "MC_A":
+                                default_params = {
+                                    "showRibbon": True,
+                                    "showHud": True,
+                                }
+                            elif ind_type == "MC_B":
+                                default_params = {
+                                    "wtChannelLen": 9,
+                                    "wtAvgLen": 12,
+                                    "wtMaLen": 4,
+                                    "obLevel": 53,
+                                    "osLevel": -53,
+                                    "mfiLen": 60,
+                                    "showOnMainChart": True,
+                                }
+                            elif ind_type == "MC_SR":
+                                default_params = {
+                                    "pivotLen": 8,
+                                    "showHud": True,
+                                }
+                            elif ind_type == "MC_DBSI":
+                                default_params = {
+                                    "showHud": True,
                                 }
                             inds.append({
                                 "id": f"{ind_type.lower()}_cli",
@@ -987,7 +1011,7 @@ def main():
     p_c_style.add_argument("style_type", choices=["candles", "heikin", "renko", "linebreak", "line", "area"], help="Style")
 
     p_c_ind = sub_chart.add_parser("indicator", help="Toggle technical indicator on active pane")
-    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, MACD, SUPERTREND, APEX_CYCLE, LIQUIDITY_MAP, EMA21_DIV, SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE, SENTIMENT_EXTREME, BB, GAUSSIAN)")
+    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, MACD, SUPERTREND, APEX_CYCLE, LIQUIDITY_MAP, EMA21_DIV, SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE, MC_A, MC_B, MC_SR, MC_DBSI, SENTIMENT_EXTREME, BB, GAUSSIAN)")
     p_c_ind.add_argument("--on", action="store_true", default=True, help="Turn on")
     p_c_ind.add_argument("--off", action="store_true", help="Turn off")
     p_c_ind.add_argument("--pane", type=int, default=0, help="Pane slot index")

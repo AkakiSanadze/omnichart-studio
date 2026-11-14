@@ -1091,4 +1091,74 @@ console.log('Testing OmniChart Indicators Engine...');
   console.log(`✔ 5 Institutional Indicators tests passed (SMC_PRO OB=${smc.orderBlocks.length}/FVG=${smc.fvgs.length}, AVWAP ok, MTF=${radar.summary.readyCount}, CVD plots=${cvdRes.plots.length}, SQZ firedUp=${sqRes.firedUp.filter(Boolean).length})`);
 }
 
-console.log('\nAll Indicator, Math, Security & 15 Custom Indicators test suites passed successfully! 🎉');
+// 14. Test Market Cipher Indicator Suite (MC_A, MC_B, MC_SR, MC_DBSI)
+{
+  const mcCandles = [];
+  for (let i = 0; i < 240; i++) {
+    // 240 hourly candles spanning 10 UTC days with clear multi-cycle waves + upward drift
+    const wave = Math.sin(i / 6.5) * 140 + Math.cos(i / 14) * 60;
+    const base = 1000 + i * 1.4 + wave;
+    const open = base - Math.sin(i / 6.5) * 8;
+    const close = base + Math.sin((i + 1) / 6.5) * 8;
+    mcCandles.push({
+      time: 1700000000 + i * 3600,
+      open,
+      high: Math.max(open, close) + 18,
+      low: Math.min(open, close) - 18,
+      close,
+      volume: 1500 + (i % 7) * 250 + Math.abs(Math.sin(i / 4)) * 900
+    });
+  }
+
+  // a) MC_A
+  const mcA = IndicatorsEngine.calculateMarketCipherA(mcCandles);
+  assert.strictEqual(mcA.success, true, 'MC_A should succeed');
+  assert.strictEqual(mcA.overlay, true, 'MC_A should be an overlay');
+  assert.strictEqual(mcA.emaPeriods.length, 8, 'MC_A should have 8 ribbon EMAs');
+  assert.strictEqual(Object.keys(mcA.emas).length, 8, 'MC_A should return 8 EMA series');
+  assert.strictEqual(mcA.ribbonBull.length, 240, 'MC_A ribbonBull should match candle count');
+  assert(typeof mcA.emas[5][239] === 'number' && typeof mcA.emas[34][239] === 'number', 'MC_A EMAs should be numeric at end');
+
+  // b) MC_B
+  const mcB = IndicatorsEngine.calculateMarketCipherB(mcCandles);
+  assert.strictEqual(mcB.success, true, 'MC_B should succeed');
+  assert.strictEqual(mcB.overlay, false, 'MC_B should be a sub-pane indicator');
+  assert(mcB.plots.length >= 3, 'MC_B should expose plots for WT1, WT2, VWAP');
+  assert(typeof mcB.wt1[239] === 'number' && typeof mcB.wt2[239] === 'number', 'MC_B WT1/WT2 should be numeric');
+  assert(Math.abs(mcB.wtVwap[239] - (mcB.wt1[239] - mcB.wt2[239])) < 1e-6, 'MC_B wtVwap must equal wt1 - wt2');
+  const dotCount = mcB.greenDot.filter(Boolean).length + mcB.redDot.filter(Boolean).length;
+  assert(dotCount > 0, 'MC_B should produce at least one Green or Red dot across multi-cycle wave');
+
+  // c) MC_SR
+  const mcSR = IndicatorsEngine.calculateMarketCipherSR(mcCandles, { pivotLen: 8 });
+  assert.strictEqual(mcSR.success, true, 'MC_SR should succeed');
+  assert.strictEqual(mcSR.overlay, true, 'MC_SR should be an overlay');
+  assert(typeof mcSR.sessionVwap[239] === 'number', 'MC_SR sessionVwap should be numeric');
+  assert(mcSR.supportLine.some(v => typeof v === 'number'), 'MC_SR should detect pivot support levels');
+  assert(mcSR.resistanceLine.some(v => typeof v === 'number'), 'MC_SR should detect pivot resistance levels');
+
+  // d) MC_DBSI on strong steady uptrend for bullish dominance check
+  const bullCandles = [];
+  for (let i = 0; i < 230; i++) {
+    const p = 500 + i * 2.5;
+    bullCandles.push({
+      time: 1700000000 + i * 3600,
+      open: p - 1.2,
+      high: p + 3.0,
+      low: p - 2.0,
+      close: p + 1.5,
+      volume: 2000 + i * 10
+    });
+  }
+  const mcDBSI = IndicatorsEngine.calculateMarketCipherDBSI(bullCandles);
+  assert.strictEqual(mcDBSI.success, true, 'MC_DBSI should succeed');
+  const bLast = mcDBSI.bullScore[229];
+  const sLast = mcDBSI.bearScore[229];
+  assert(bLast >= -5 && bLast <= 34, `MC_DBSI bullScore (${bLast}) must stay in [-5, 34]`);
+  assert(sLast >= -5 && sLast <= 34, `MC_DBSI bearScore (${sLast}) must stay in [-5, 34]`);
+  assert(bLast > sLast && mcDBSI.dominantSide[229] === 'BULL', 'MC_DBSI should score steady uptrend as BULL dominant');
+
+  console.log(`✔ Market Cipher Suite tests passed (MC_A dots=${mcA.greenDot.filter(Boolean).length}, MC_B dots=${dotCount}, MC_SR S/R ok, MC_DBSI Bull=${bLast}/Bear=${sLast})`);
+}
+
+console.log('\nAll Indicator, Math, Security & 19 Custom Indicators test suites passed successfully! 🎉');

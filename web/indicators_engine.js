@@ -5566,6 +5566,488 @@ const IndicatorsEngine = (function () {
     };
   }
 
+  // =========================================================================
+  // MARKET CIPHER SUITE: MC_A, MC_B, MC_SR, MC_DBSI
+  // =========================================================================
+  function _calcCipherMfiWave(candles, mfiLen = 60, mfiMult = 150, posY = 2.5) {
+    const raw = candles.map(c => {
+      const hi = Number(c.high), lo = Number(c.low), op = Number(c.open), cl = Number(c.close);
+      const rng = Math.max(1e-12, hi - lo);
+      return ((cl - op) / rng) * mfiMult;
+    });
+    const sm = sma(raw, mfiLen);
+    return sm.map(v => (v !== null && !isNaN(v)) ? (v - posY) : null);
+  }
+
+  function _calcWaveTrendCore(candles, chLen = 9, avgLen = 12, maLen = 4) {
+    const hlc3 = getHLC3(candles);
+    const esa = ema(hlc3, chLen);
+    const absDiff = hlc3.map((v, i) => (esa[i] !== null ? Math.abs(v - esa[i]) : null));
+    const de = ema(absDiff, chLen);
+    const ci = hlc3.map((v, i) => {
+      if (esa[i] === null || de[i] === null || de[i] <= 1e-12) return 0;
+      return (v - esa[i]) / (0.015 * de[i]);
+    });
+    const wt1 = ema(ci, avgLen);
+    const wt2 = sma(wt1, maLen);
+    return { wt1, wt2 };
+  }
+
+  function calculateMarketCipherA(candles, params = {}) {
+    if (!Array.isArray(candles) || candles.length < 40) {
+      return { success: false, overlay: true, error: 'Not enough candles for Market Cipher A' };
+    }
+    const showRibbon = params.showRibbon !== false;
+    const showHud = params.showHud !== false;
+    const closes = getCloses(candles);
+    const n = candles.length;
+    const emaPeriods = [5, 11, 15, 18, 21, 25, 29, 34];
+    const emas = {};
+    for (const p of emaPeriods) emas[p] = ema(closes, p);
+
+    const { wt1, wt2 } = _calcWaveTrendCore(candles, 9, 12, 3);
+    const rsi14 = rsi(closes, 14);
+    const mfiWave = _calcCipherMfiWave(candles, 60, 150, 2.5);
+
+    const ribbonBull = new Array(n).fill(true);
+    const greenDot = new Array(n).fill(false);
+    const blueTriangle = new Array(n).fill(false);
+    const redDiamond = new Array(n).fill(false);
+    const yellowX = new Array(n).fill(false);
+    const bloodDiamond = new Array(n).fill(false);
+
+    for (let i = 1; i < n; i++) {
+      const e5 = emas[5][i], e11 = emas[11][i], e21 = emas[21][i], e34 = emas[34][i];
+      const pe5 = emas[5][i - 1], pe11 = emas[11][i - 1];
+      if (e5 !== null && e34 !== null) {
+        ribbonBull[i] = e5 >= e34;
+      }
+
+      const w1 = wt1[i], w2 = wt2[i], pw1 = wt1[i - 1], pw2 = wt2[i - 1];
+      const wtUp = w1 !== null && w2 !== null && pw1 !== null && pw2 !== null && pw1 <= pw2 && w1 > w2;
+      const wtDn = w1 !== null && w2 !== null && pw1 !== null && pw2 !== null && pw1 >= pw2 && w1 < w2;
+      const mf = mfiWave[i] ?? 0;
+      const prevMf = mfiWave[i - 1] ?? mf;
+      const rVal = rsi14[i] ?? 50;
+
+      // Yellow X: Overextended euphoria / whale manipulation warning (upper wick exhaustion or MFI divergence)
+      const c = candles[i];
+      const rng = Math.max(1e-12, c.high - c.low);
+      const upWickRatio = (c.high - Math.max(c.open, c.close)) / rng;
+      const isYellowX = (rVal >= 66 && (w2 ?? 0) >= 42 && (mf < prevMf || upWickRatio >= 0.38)) ||
+                        (rVal >= 74 && (w1 ?? 0) >= 53);
+      yellowX[i] = isYellowX;
+
+      // Red Diamond: Bearish cross in elevated zone; Blood Diamond if paired with Yellow X / negative MFI
+      if (wtDn && (w2 ?? 0) >= 20) {
+        if (isYellowX || yellowX[i - 1] || rVal >= 64 || mf < 0) {
+          bloodDiamond[i] = true;
+        } else {
+          redDiamond[i] = true;
+        }
+      } else if (isYellowX && e5 !== null && pe5 !== null && e5 < pe5 && (w2 ?? 0) >= 35) {
+        bloodDiamond[i] = true;
+      }
+
+      // Blue Triangle: Oversold bearish momentum slowing & turning upward
+      if (wtUp && (w2 ?? 0) <= -20 && e5 !== null && pe5 !== null && c.close >= c.open) {
+        blueTriangle[i] = true;
+      }
+
+      // Green Dot: Bullish continuation or EMA ribbon cross-up with supportive Money Flow
+      const ema5CrossUp11 = e5 !== null && e11 !== null && pe5 !== null && pe11 !== null && pe5 <= pe11 && e5 > e11;
+      if ((ema5CrossUp11 && (mf > -2 || (w2 ?? 0) < 25)) || (wtUp && (w2 ?? 0) <= 5 && e21 !== null && e34 !== null && e21 >= e34 && mf > 0)) {
+        if (!blueTriangle[i]) greenDot[i] = true;
+      }
+    }
+
+    const last = n - 1;
+    let lastSignal = 'ნეიტრალური';
+    for (let i = last; i >= Math.max(0, last - 25); i--) {
+      if (bloodDiamond[i]) { lastSignal = '🩸♦️ Blood Diamond'; break; }
+      if (yellowX[i]) { lastSignal = '⚠️ Yellow X (Whale Danger)'; break; }
+      if (redDiamond[i]) { lastSignal = '♦️ Red Diamond'; break; }
+      if (blueTriangle[i]) { lastSignal = '🔷 Blue Triangle'; break; }
+      if (greenDot[i]) { lastSignal = '🟢 Green Dot'; break; }
+    }
+    const curBull = ribbonBull[last];
+    const biasKa = curBull ? '🟢 Bullish EMA ლენტი' : '🔴 Bearish EMA ლენტი';
+
+    return {
+      success: true,
+      overlay: true,
+      params: { showRibbon, showHud },
+      emaPeriods,
+      emas,
+      ribbonBull,
+      greenDot,
+      blueTriangle,
+      redDiamond,
+      yellowX,
+      bloodDiamond,
+      wt1,
+      wt2,
+      mfiWave,
+      summary: {
+        curRibbonBull: curBull,
+        lastSignalText: lastSignal,
+        biasKa,
+        totalBloodDiamonds: bloodDiamond.filter(Boolean).length,
+        totalYellowX: yellowX.filter(Boolean).length,
+        totalGreenDots: greenDot.filter(Boolean).length
+      }
+    };
+  }
+
+  function calculateMarketCipherB(candles, params = {}) {
+    if (!Array.isArray(candles) || candles.length < 35) {
+      return { success: false, overlay: false, error: 'Not enough candles for Market Cipher B' };
+    }
+    const wtChannelLen = Math.max(3, Number(params.wtChannelLen || 9));
+    const wtAvgLen = Math.max(3, Number(params.wtAvgLen || 12));
+    const wtMaLen = Math.max(2, Number(params.wtMaLen || 4));
+    const obLevel = Number(params.obLevel || 53);
+    const osLevel = Number(params.osLevel || -53);
+    const mfiLen = Math.max(10, Number(params.mfiLen || 60));
+    const showOnMainChart = params.showOnMainChart !== false;
+
+    const n = candles.length;
+    const closes = getCloses(candles);
+    const { wt1, wt2 } = _calcWaveTrendCore(candles, wtChannelLen, wtAvgLen, wtMaLen);
+    const wtVwap = wt1.map((v, i) => (v !== null && wt2[i] !== null) ? (v - wt2[i]) : null);
+    const mfiWave = _calcCipherMfiWave(candles, mfiLen, 150, 2.5);
+    const srsi = stochRsi(closes, 14, 14, 3, 3);
+    // Center StochRSI around 0 (-50..+50) * 1.2 so it shares WaveTrend coordinate space smoothly
+    const stochKCentered = srsi.k.map(v => (v !== null && !isNaN(v)) ? (v - 50) * 1.2 : null);
+    const stochDCentered = srsi.d.map(v => (v !== null && !isNaN(v)) ? (v - 50) * 1.2 : null);
+
+    const greenDot = new Array(n).fill(false);
+    const redDot = new Array(n).fill(false);
+    const goldDot = new Array(n).fill(false);
+    const divergences = [];
+
+    // Track confirmed WT2 pivots for causal Bullish/Bearish divergences
+    const swing = 4;
+    let lastWtLow = null;
+    let lastWtHigh = null;
+    let recentAnchorBar = -100;
+    let recentAnchorVal = 0;
+
+    for (let i = 1; i < n; i++) {
+      const w1 = wt1[i], w2 = wt2[i], pw1 = wt1[i - 1], pw2 = wt2[i - 1];
+      if (w2 !== null && w2 <= -60) {
+        recentAnchorBar = i;
+        recentAnchorVal = w2;
+      }
+
+      if (w1 !== null && w2 !== null && pw1 !== null && pw2 !== null) {
+        const crossUp = pw1 <= pw2 && w1 > w2;
+        const crossDn = pw1 >= pw2 && w1 < w2;
+        const mf = mfiWave[i] ?? 0;
+
+        if (crossUp && w2 <= osLevel) {
+          greenDot[i] = true;
+          // Gold Dot: Anchor wave + Trigger cross OR green dot with Money Flow confluence
+          if ((i - recentAnchorBar <= 18 && w2 > recentAnchorVal && w2 <= -15) || mf > 0) {
+            goldDot[i] = true;
+          }
+        } else if (crossUp && (i - recentAnchorBar <= 18) && w2 > recentAnchorVal && w2 <= -15 && mf > -4) {
+          // Trigger Wave Gold Buy above anchor
+          goldDot[i] = true;
+        }
+
+        if (crossDn && w2 >= obLevel) {
+          redDot[i] = true;
+        }
+      }
+
+      // Causal WT2 Divergence confirmation at p = i - swing
+      const p = i - swing;
+      if (p >= swing + 10 && wt2[p] !== null) {
+        let isL = true, isH = true;
+        for (let k = p - swing; k <= p + swing; k++) {
+          if (k === p || wt2[k] === null) { isL = false; isH = false; break; }
+          if (wt2[k] < wt2[p]) isL = false;
+          if (wt2[k] > wt2[p]) isH = false;
+        }
+        if (isL && wt2[p] <= -20) {
+          if (lastWtLow && (p - lastWtLow.bar) >= 5 && (p - lastWtLow.bar) <= 55) {
+            if (candles[p].low < lastWtLow.priceLow && wt2[p] > lastWtLow.wtVal) {
+              divergences.push({ side: 'BULL', barA: lastWtLow.bar, valA: lastWtLow.wtVal, barB: p, valB: wt2[p], confirmBar: i });
+              if (greenDot[i] || wt1[i] > wt2[i]) goldDot[i] = true;
+            }
+          }
+          lastWtLow = { bar: p, wtVal: wt2[p], priceLow: candles[p].low };
+        }
+        if (isH && wt2[p] >= 20) {
+          if (lastWtHigh && (p - lastWtHigh.bar) >= 5 && (p - lastWtHigh.bar) <= 55) {
+            if (candles[p].high > lastWtHigh.priceHigh && wt2[p] < lastWtHigh.wtVal) {
+              divergences.push({ side: 'BEAR', barA: lastWtHigh.bar, valA: lastWtHigh.wtVal, barB: p, valB: wt2[p], confirmBar: i });
+            }
+          }
+          lastWtHigh = { bar: p, wtVal: wt2[p], priceHigh: candles[p].high };
+        }
+      }
+    }
+
+    const last = n - 1;
+    const curMfi = mfiWave[last] ?? 0;
+    const curWt1 = wt1[last] ?? 0;
+    const curWt2 = wt2[last] ?? 0;
+    const curVwap = wtVwap[last] ?? 0;
+    const statusTextKa = goldDot[last]
+      ? '🌟 GOLD BUY (Anchor+MFI კონფლუენსი!)'
+      : (greenDot[last] ? '🟢 Green Dot (შემობრუნება ქვემოდან)' : (redDot[last] ? '🔴 Red Dot (გადახურება!)' : (curMfi >= 0 ? '💚 Money Flow შემოდინება' : '❤️ Money Flow გადინება')));
+
+    return {
+      success: true,
+      overlay: false,
+      params: { wtChannelLen, wtAvgLen, wtMaLen, obLevel, osLevel, mfiLen, showOnMainChart },
+      wt1,
+      wt2,
+      wtVwap,
+      mfiWave,
+      stochK: srsi.k,
+      stochD: srsi.d,
+      stochKCentered,
+      stochDCentered,
+      greenDot,
+      redDot,
+      goldDot,
+      divergences: divergences.slice(-10),
+      plots: [
+        { name: 'WT1', series: wt1, color: '#7dd3fc', width: 1.8 },
+        { name: 'WT2', series: wt2, color: '#2563eb', width: 1.5 },
+        { name: 'VWAP', series: wtVwap, color: '#facc15', width: 1.3 }
+      ],
+      hlines: [
+        { value: 60, color: 'rgba(239, 68, 68, 0.55)', label: '+60', dashed: true },
+        { value: obLevel, color: 'rgba(239, 68, 68, 0.35)', label: `+${obLevel}`, dashed: true },
+        { value: 0, color: 'rgba(148, 163, 184, 0.45)', label: '0', dashed: true },
+        { value: osLevel, color: 'rgba(16, 185, 129, 0.35)', label: `${osLevel}`, dashed: true },
+        { value: -60, color: 'rgba(16, 185, 129, 0.55)', label: '-60', dashed: true }
+      ],
+      shapes: [
+        { conditions: goldDot, shape: 'diamond', location: 'bottom', color: '#facc15', text: 'GOLD BUY' },
+        { conditions: greenDot, shape: 'circle', location: 'bottom', color: '#10b981', text: 'GREEN DOT' },
+        { conditions: redDot, shape: 'circle', location: 'top', color: '#ef4444', text: 'RED DOT' }
+      ],
+      summary: {
+        curWt1,
+        curWt2,
+        curVwap,
+        curMfi,
+        totalGreenDots: greenDot.filter(Boolean).length,
+        totalRedDots: redDot.filter(Boolean).length,
+        totalGoldDots: goldDot.filter(Boolean).length,
+        statusTextKa
+      }
+    };
+  }
+
+  function calculateMarketCipherSR(candles, params = {}) {
+    if (!Array.isArray(candles) || candles.length < 25) {
+      return { success: false, overlay: true, error: 'Not enough candles for Market Cipher SR' };
+    }
+    const pivotLen = Math.max(3, Math.min(20, Number(params.pivotLen || 8)));
+    const showHud = params.showHud !== false;
+    const n = candles.length;
+
+    // 1. Session VWAP (resets on daily UTC boundary)
+    const sessionVwap = new Array(n).fill(null);
+    let cumPv = 0;
+    let cumV = 0;
+    let curDay = null;
+    for (let i = 0; i < n; i++) {
+      const c = candles[i];
+      const t = Number(c.time || 0);
+      const dayBucket = t > 0 ? Math.floor(t / 86400) : 0;
+      if (curDay === null || dayBucket !== curDay) {
+        curDay = dayBucket;
+        cumPv = 0;
+        cumV = 0;
+      }
+      const typ = (Number(c.high) + Number(c.low) + Number(c.close)) / 3;
+      const vol = Math.max(0, Number(c.volume) || 1);
+      cumPv += typ * vol;
+      cumV += vol;
+      sessionVwap[i] = cumV > 0 ? (cumPv / cumV) : typ;
+    }
+
+    // 2. Causal stepped Support & Resistance lines (updates at i = p + pivotLen)
+    const supportLine = new Array(n).fill(null);
+    const resistanceLine = new Array(n).fill(null);
+    let curSup = null;
+    let curRes = null;
+    const supportLevels = [];
+    const resistanceLevels = [];
+
+    for (let i = 0; i < n; i++) {
+      const p = i - pivotLen;
+      if (p >= pivotLen) {
+        let isL = true, isH = true;
+        for (let k = p - pivotLen; k <= p + pivotLen; k++) {
+          if (k === p) continue;
+          if (candles[k].low < candles[p].low) isL = false;
+          if (candles[k].high > candles[p].high) isH = false;
+        }
+        if (isL) {
+          curSup = candles[p].low;
+          supportLevels.push({ bar: p, price: curSup });
+        }
+        if (isH) {
+          curRes = candles[p].high;
+          resistanceLevels.push({ bar: p, price: curRes });
+        }
+      }
+      supportLine[i] = curSup;
+      resistanceLine[i] = curRes;
+    }
+
+    const lastClose = candles[n - 1].close;
+    const curVwap = sessionVwap[n - 1];
+    const aboveVwap = curVwap !== null && lastClose >= curVwap;
+    const statusTextKa = aboveVwap
+      ? '🟢 Session VWAP-ის ზემოთ (Bullish დღე)'
+      : '🔴 Session VWAP-ის ქვემოთ (Bearish დღე)';
+
+    return {
+      success: true,
+      overlay: true,
+      params: { pivotLen, showHud },
+      sessionVwap,
+      supportLine,
+      resistanceLine,
+      supportLevels: supportLevels.slice(-4),
+      resistanceLevels: resistanceLevels.slice(-4),
+      summary: {
+        curVwap,
+        curSupport: curSup,
+        curResistance: curRes,
+        aboveVwap,
+        statusTextKa
+      }
+    };
+  }
+
+  function calculateMarketCipherDBSI(candles, params = {}) {
+    if (!Array.isArray(candles) || candles.length < 60) {
+      return { success: false, overlay: true, error: 'Not enough candles for Market Cipher DBSI' };
+    }
+    const showHud = params.showHud !== false;
+    const n = candles.length;
+    const closes = getCloses(candles);
+    const highs = getHighs(candles);
+    const lows = getLows(candles);
+    const vols = getVolumes(candles);
+
+    const ema5 = ema(closes, 5), ema9 = ema(closes, 9), ema13 = ema(closes, 13);
+    const ema21 = ema(closes, 21), ema34 = ema(closes, 34), ema50 = ema(closes, 50);
+    const ema100 = ema(closes, 100), ema200 = ema(closes, 200);
+    const sma10 = sma(closes, 10), sma20 = sma(closes, 20), sma50 = sma(closes, 50);
+    const rsi7 = rsi(closes, 7), rsi14 = rsi(closes, 14), rsi21 = rsi(closes, 21);
+    const macdFast = macd(closes, 6, 13, 5);
+    const macdStd = macd(closes, 12, 26, 9);
+    const stoch14 = stochastic(candles, 14, 3, 3);
+    const srsi = stochRsi(closes, 14, 14, 3, 3);
+    const cci14 = cci(candles, 14), cci20 = cci(candles, 20);
+    const wr14 = williamsR(candles, 14);
+    const adx14 = adx(candles, 14);
+    const mfi14 = mfi(candles, 14);
+    const cmf20 = cmf(candles, 20);
+    const ao = awesomeOscillator(candles);
+    const roc5 = roc(closes, 5), roc12 = roc(closes, 12);
+    const obvLine = obv(candles), obvEma = ema(obvLine, 20);
+    const { wt1, wt2 } = _calcWaveTrendCore(candles, 9, 12, 4);
+    const mfiWave = _calcCipherMfiWave(candles, 60, 150, 2.5);
+    const volSma = sma(vols, 20);
+
+    const bullScore = new Array(n).fill(0);
+    const bearScore = new Array(n).fill(0);
+    const dominantSide = new Array(n).fill('NEUTRAL');
+
+    for (let i = 1; i < n; i++) {
+      let b = 0, s = 0;
+      const cl = closes[i], pcl = closes[i - 1];
+      const op = candles[i].open;
+
+      // 34 core momentum/trend indicators (+2 macro penalty gives official -5..34 range!)
+      const checks = [
+        [cl > op, cl < op],
+        [cl > pcl, cl < pcl],
+        [ema5[i] !== null && cl > ema5[i], ema5[i] !== null && cl < ema5[i]],
+        [ema9[i] !== null && cl > ema9[i], ema9[i] !== null && cl < ema9[i]],
+        [ema13[i] !== null && cl > ema13[i], ema13[i] !== null && cl < ema13[i]],
+        [ema21[i] !== null && cl > ema21[i], ema21[i] !== null && cl < ema21[i]],
+        [ema34[i] !== null && cl > ema34[i], ema34[i] !== null && cl < ema34[i]],
+        [ema50[i] !== null && cl > ema50[i], ema50[i] !== null && cl < ema50[i]],
+        [ema5[i] !== null && ema21[i] !== null && ema5[i] > ema21[i], ema5[i] !== null && ema21[i] !== null && ema5[i] < ema21[i]],
+        [ema9[i] !== null && ema34[i] !== null && ema9[i] > ema34[i], ema9[i] !== null && ema34[i] !== null && ema9[i] < ema34[i]],
+        [ema21[i] !== null && ema50[i] !== null && ema21[i] > ema50[i], ema21[i] !== null && ema50[i] !== null && ema21[i] < ema50[i]],
+        [sma10[i] !== null && cl > sma10[i], sma10[i] !== null && cl < sma10[i]],
+        [sma20[i] !== null && cl > sma20[i], sma20[i] !== null && cl < sma20[i]],
+        [sma50[i] !== null && cl > sma50[i], sma50[i] !== null && cl < sma50[i]],
+        [ema100[i] !== null && cl > ema100[i], ema100[i] !== null && cl < ema100[i]],
+        [ema200[i] !== null && cl > ema200[i], ema200[i] !== null && cl < ema200[i]],
+        [(rsi7[i] ?? 50) > 52, (rsi7[i] ?? 50) < 48],
+        [(rsi14[i] ?? 50) > 52, (rsi14[i] ?? 50) < 48],
+        [(rsi21[i] ?? 50) > 51, (rsi21[i] ?? 50) < 49],
+        [rsi14[i] !== null && rsi14[i - 1] !== null && rsi14[i] > rsi14[i - 1], rsi14[i] !== null && rsi14[i - 1] !== null && rsi14[i] < rsi14[i - 1]],
+        [(macdStd.hist[i] ?? 0) > 0, (macdStd.hist[i] ?? 0) < 0],
+        [(macdStd.macd[i] ?? 0) > (macdStd.signal[i] ?? 0), (macdStd.macd[i] ?? 0) < (macdStd.signal[i] ?? 0)],
+        [(macdFast.hist[i] ?? 0) > 0, (macdFast.hist[i] ?? 0) < 0],
+        [(stoch14.k[i] ?? 50) > (stoch14.d[i] ?? 50), (stoch14.k[i] ?? 50) < (stoch14.d[i] ?? 50)],
+        [(srsi.k[i] ?? 50) > (srsi.d[i] ?? 50), (srsi.k[i] ?? 50) < (srsi.d[i] ?? 50)],
+        [(cci14[i] ?? 0) > 0, (cci14[i] ?? 0) < 0],
+        [(cci20[i] ?? 0) > 0, (cci20[i] ?? 0) < 0],
+        [(wr14[i] ?? -50) > -45, (wr14[i] ?? -50) < -55],
+        [adx14.plusDI[i] !== null && adx14.minusDI[i] !== null && adx14.plusDI[i] > adx14.minusDI[i], adx14.plusDI[i] !== null && adx14.minusDI[i] !== null && adx14.minusDI[i] > adx14.plusDI[i]],
+        [(mfi14[i] ?? 50) > 52, (mfi14[i] ?? 50) < 48],
+        [(cmf20[i] ?? 0) > 0, (cmf20[i] ?? 0) < 0],
+        [(ao[i] ?? 0) > 0, (ao[i] ?? 0) < 0],
+        [(roc5[i] ?? 0) > 0 && (roc12[i] ?? 0) > 0, (roc5[i] ?? 0) < 0 && (roc12[i] ?? 0) < 0],
+        [(wt1[i] ?? 0) > (wt2[i] ?? 0) && (mfiWave[i] ?? -1) > 0, (wt1[i] ?? 0) < (wt2[i] ?? 0) && (mfiWave[i] ?? 1) < 0]
+      ];
+      for (const [isBull, isBear] of checks) {
+        if (isBull) b += 1;
+        if (isBear) s += 1;
+      }
+
+      // Bonus / negative baseline shift (-5..34 scale matching official DBSI)
+      const obvBull = obvLine[i] > (obvEma[i] ?? obvLine[i]) && vols[i] >= (volSma[i] || 0) * 0.85;
+      const obvBear = obvLine[i] < (obvEma[i] ?? obvLine[i]) && vols[i] >= (volSma[i] || 0) * 0.85;
+      if (obvBear && b < 10) b -= 3;
+      if (obvBull && s < 10) s -= 3;
+      if (highs[i] > highs[i - 1] && cl < lows[i - 1]) b -= 2;
+      if (lows[i] < lows[i - 1] && cl > highs[i - 1]) s -= 2;
+
+      bullScore[i] = Math.max(-5, Math.min(34, b));
+      bearScore[i] = Math.max(-5, Math.min(34, s));
+      dominantSide[i] = bullScore[i] > bearScore[i] ? 'BULL' : (bearScore[i] > bullScore[i] ? 'BEAR' : 'NEUTRAL');
+    }
+
+    const last = n - 1;
+    const curBull = bullScore[last];
+    const curBear = bearScore[last];
+    const dom = dominantSide[last];
+    const statusTextKa = `DBSI: Bull ${curBull} vs Bear ${curBear} (${dom === 'BULL' ? '🟡 Bull დომინანტი' : (dom === 'BEAR' ? '🟡 Bear დომინანტი' : '⚪ თანაბარი')})`;
+
+    return {
+      success: true,
+      overlay: true,
+      params: { showHud },
+      bullScore,
+      bearScore,
+      dominantSide,
+      summary: {
+        curBull,
+        curBear,
+        dominant: dom,
+        statusTextKa
+      }
+    };
+  }
+
   return {
     sma,
     ema,
@@ -5618,6 +6100,11 @@ const IndicatorsEngine = (function () {
     calculateMtfConfluenceRadar,
     calculateCvdAbsorption,
     calculateVolatilitySqueeze,
+    // Market Cipher Suite (A, B, SR, DBSI)
+    calculateMarketCipherA,
+    calculateMarketCipherB,
+    calculateMarketCipherSR,
+    calculateMarketCipherDBSI,
     // Crypto Derivatives Financial Metrics
     calculateFundingRate,
     calculateOpenInterest,

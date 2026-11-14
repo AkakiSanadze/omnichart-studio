@@ -4060,7 +4060,7 @@
               'WILLIAMS_R', 'ADX', 'MFI', 'AO', 'CMF', 'FUNDING_RATE', 'OPEN_INTEREST',
               'LS_RATIO', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT',
               'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2',
-              'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE'
+              'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B'
             ].includes(targetType);
             const isOverlay = p.overlay !== undefined ? !!p.overlay : !isSubpaneType;
             let ind = (targetPane.indicators || []).find(i => i.type.toUpperCase() === targetType);
@@ -5767,8 +5767,11 @@
       { id: 'ind-smc-pro', type: 'SMC_PRO', overlay: true, params: { swingLength: 5, maxOb: 5, maxFvg: 6, showFvg: true, showOb: true, showStructure: true, showHud: true } },
       { id: 'ind-anchored-vwap', type: 'ANCHORED_VWAP', overlay: true, params: { lookback: 120, anchorMode: 'both', showBands: true, showHud: true } },
       { id: 'ind-mtf-radar', type: 'MTF_RADAR', overlay: true, params: { timeframes: ['15m', '1h', '4h', '1D', '1W'] } },
+      { id: 'ind-mc-a', type: 'MC_A', overlay: true, params: { showRibbon: true, showHud: true } },
+      { id: 'ind-mc-sr', type: 'MC_SR', overlay: true, params: { pivotLen: 8, showHud: true } },
+      { id: 'ind-mc-dbsi', type: 'MC_DBSI', overlay: true, params: { showHud: true } },
 
-      // Sub-pane Oscillators (15)
+      // Sub-pane Oscillators (16)
       { id: 'ind-rsi', type: 'RSI', overlay: false, params: { length: 14, color: '#f7931a', overbought: 70, oversold: 30 } },
       { id: 'ind-stoch', type: 'STOCH', overlay: false, params: { period: 14, smoothK: 3, smoothD: 3 } },
       { id: 'ind-stoch-rsi', type: 'STOCH_RSI', overlay: false, params: { rsiPeriod: 14, stochPeriod: 14, kSmooth: 3, dSmooth: 3 } },
@@ -5783,6 +5786,7 @@
       { id: 'ind-obv', type: 'OBV', overlay: false },
       { id: 'ind-cvd-absorption', type: 'CVD_ABSORPTION', overlay: false, params: { emaLength: 20, showOnMainChart: true } },
       { id: 'ind-vol-squeeze', type: 'VOL_SQUEEZE', overlay: false, params: { length: 20, bbMult: 2.0, kcMult: 1.5, showOnMainChart: true } },
+      { id: 'ind-mc-b', type: 'MC_B', overlay: false, params: { wtChannelLen: 9, wtAvgLen: 12, wtMaLen: 4, obLevel: 53, osLevel: -53, mfiLen: 60, showOnMainChart: true } },
       { id: 'ind-volume', special: 'volume' },
 
       // Crypto Derivatives Metrics (3)
@@ -7589,6 +7593,58 @@
           <label for="ind-set-sqz-main" style="margin:0;cursor:pointer;">🚀 SQZ UP / 💥 SQZ DN ნიშნების ჩვენება მთავარ ჩარტზე</label>
         </div>
       `;
+    } else if (type === 'MC_A') {
+      fieldsHtml += `
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-mca-ribbon" ${p.showRibbon !== false ? 'checked' : ''}>
+          <label for="ind-set-mca-ribbon" style="margin:0;cursor:pointer;">8-EMA Trend Ribbon-ის ჩვენება (5..34)</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-mca-hud" ${p.showHud !== false ? 'checked' : ''}>
+          <label for="ind-set-mca-hud" style="margin:0;cursor:pointer;">🔮 Cipher A HUD პანელის ჩვენება</label>
+        </div>
+      `;
+    } else if (type === 'MC_B') {
+      fieldsHtml += `
+        <div class="field">
+          <label>WaveTrend Channel Length (Default: 9)</label>
+          <input type="number" id="ind-set-mcb-ch" class="form-input" min="3" max="30" value="${p.wtChannelLen || 9}">
+        </div>
+        <div class="field">
+          <label>WaveTrend Average Length (Default: 12)</label>
+          <input type="number" id="ind-set-mcb-avg" class="form-input" min="3" max="40" value="${p.wtAvgLen || 12}">
+        </div>
+        <div class="field">
+          <label>WaveTrend Signal Length (Default: 3)</label>
+          <input type="number" id="ind-set-mcb-ma" class="form-input" min="2" max="15" value="${p.wtMaLen || 3}">
+        </div>
+        <div class="field">
+          <label>Money Flow პერიოდი (Default: 60)</label>
+          <input type="number" id="ind-set-mcb-mfi" class="form-input" min="14" max="150" value="${p.mfiLen || 60}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-mcb-main" ${p.showOnMainChart !== false ? 'checked' : ''}>
+          <label for="ind-set-mcb-main" style="margin:0;cursor:pointer;">🌟/🟢/🔴 მარკერების ჩვენება მთავარ ჩარტზე</label>
+        </div>
+      `;
+    } else if (type === 'MC_SR') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Pivot S/R Lookback (Default: 10)</label>
+          <input type="number" id="ind-set-mcsr-pivot" class="form-input" min="3" max="40" value="${p.pivotLen || 10}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-mcsr-hud" ${p.showHud !== false ? 'checked' : ''}>
+          <label for="ind-set-mcsr-hud" style="margin:0;cursor:pointer;">📏 Session VWAP & S/R HUD ჩვენება</label>
+        </div>
+      `;
+    } else if (type === 'MC_DBSI') {
+      fieldsHtml += `
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-mcdbsi-hud" ${p.showHud !== false ? 'checked' : ''}>
+          <label for="ind-set-mcdbsi-hud" style="margin:0;cursor:pointer;">⚡ DBSI Bull/Bear ქულის HUD ჩვენება</label>
+        </div>
+      `;
     } else if (type === 'ICHIMOKU') {
       fieldsHtml += `
         <div class="field">
@@ -7965,6 +8021,30 @@
         if (!isNaN(bb)) p.bbMult = Math.max(0.5, Math.min(4.0, bb));
         if (!isNaN(kc)) p.kcMult = Math.max(0.5, Math.min(4.0, kc));
         if (mainCh !== undefined) p.showOnMainChart = mainCh;
+      } else if (type === 'MC_A') {
+        const rib = dialog.querySelector('#ind-set-mca-ribbon')?.checked;
+        const hud = dialog.querySelector('#ind-set-mca-hud')?.checked;
+        if (rib !== undefined) p.showRibbon = rib;
+        if (hud !== undefined) p.showHud = hud;
+      } else if (type === 'MC_B') {
+        const ch = parseInt(dialog.querySelector('#ind-set-mcb-ch')?.value, 10);
+        const avg = parseInt(dialog.querySelector('#ind-set-mcb-avg')?.value, 10);
+        const ma = parseInt(dialog.querySelector('#ind-set-mcb-ma')?.value, 10);
+        const mfi = parseInt(dialog.querySelector('#ind-set-mcb-mfi')?.value, 10);
+        const mainCh = dialog.querySelector('#ind-set-mcb-main')?.checked;
+        if (!isNaN(ch)) p.wtChannelLen = Math.max(3, Math.min(30, ch));
+        if (!isNaN(avg)) p.wtAvgLen = Math.max(3, Math.min(40, avg));
+        if (!isNaN(ma)) p.wtMaLen = Math.max(2, Math.min(15, ma));
+        if (!isNaN(mfi)) p.mfiLen = Math.max(14, Math.min(150, mfi));
+        if (mainCh !== undefined) p.showOnMainChart = mainCh;
+      } else if (type === 'MC_SR') {
+        const piv = parseInt(dialog.querySelector('#ind-set-mcsr-pivot')?.value, 10);
+        const hud = dialog.querySelector('#ind-set-mcsr-hud')?.checked;
+        if (!isNaN(piv)) p.pivotLen = Math.max(3, Math.min(40, piv));
+        if (hud !== undefined) p.showHud = hud;
+      } else if (type === 'MC_DBSI') {
+        const hud = dialog.querySelector('#ind-set-mcdbsi-hud')?.checked;
+        if (hud !== undefined) p.showHud = hud;
       } else if (type === 'ICHIMOKU') {
         const c = parseInt(dialog.querySelector('#ind-set-ichi-conv')?.value);
         const b = parseInt(dialog.querySelector('#ind-set-ichi-base')?.value);
