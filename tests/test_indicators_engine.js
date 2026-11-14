@@ -883,4 +883,76 @@ console.log('Testing OmniChart Indicators Engine...');
   console.log(`✔ Liquidity & Liquidation Map tests passed (Quality=${res.summary.dataQuality}, Magnets=${res.magnets.length}, VoidBelow=${res.voidBelow.toPrice.toFixed(0)} / -${res.voidBelow.gapPct.toFixed(1)}%)`);
 }
 
+// --- Test EMA 21 Stretch & Bearish Divergence (Sell / Top Exhaustion) ---
+{
+  const t0 = 1700000000;
+  const divCandles = [];
+  // Build 75 candles:
+  // 0..38: gentle climb from 100 to 112 (low baseline stretch)
+  // 39..45: sharp spike to Peak A = 134 (+high EMA21 stretch) then upper-wick rejection
+  // 46..54: sideways/mild pullback ~126..129 allowing EMA 21 to catch up
+  // 55..61: slow grind higher to Peak B = 138 (Higher High in price, LOWER % stretch from EMA 21)
+  // 62..74: rollover confirmation bars
+  const closesPath = [];
+  for (let i = 0; i < 75; i++) {
+    if (i <= 38) closesPath.push(100 + i * 0.30);
+    else if (i <= 44) closesPath.push(111.4 + (i - 38) * 3.2); // reaches 130.6
+    else if (i === 45) closesPath.push(129.0); // rejection bar right after spike
+    else if (i <= 54) closesPath.push(128.0 + (i - 46) * 0.2); // EMA21 catches up to ~125
+    else if (i <= 60) closesPath.push(129.6 + (i - 54) * 1.25); // grinds up to 137.1
+    else closesPath.push(135.0 - (i - 60) * 0.8); // rolls over
+  }
+  for (let i = 0; i < closesPath.length; i++) {
+    const c = closesPath[i];
+    const prevC = i > 0 ? closesPath[i - 1] : c - 0.2;
+    const o = prevC;
+    let h = Math.max(o, c) + 0.45;
+    let l = Math.min(o, c) - 0.35;
+    if (i === 44) h = 134.5; // Peak A crisp spike high
+    if (i === 45) h = 132.5; // Upper wick rejection
+    if (i === 60) h = 138.2; // Peak B Higher High (138.2 > 134.5)
+    divCandles.push({ time: t0 + i * 3600, open: o, high: h, low: l, close: c, volume: 1000 });
+  }
+
+  const esd = IndicatorsEngine.calculateEmaStretchDivergence(divCandles, {
+    emaLength: 21,
+    lookback: 60,
+    extremePercentile: 85,
+    minDivDropPct: 12,
+    showTp1: true,
+    showBuySignals: false
+  });
+
+  assert.strictEqual(esd.success, true, 'EMA21_DIV calculation should succeed');
+  assert(esd.summary.totalTp1 >= 1, `Should detect at least one TP1 climax warning on Peak A spike, got ${esd.summary.totalTp1}`);
+  const bearDivs = esd.divergences.filter(d => d.side === 'BEAR');
+  assert(bearDivs.length >= 1, 'Should detect Bearish EMA21 Stretch Divergence when price makes Higher High with lower stretch');
+  const d = bearDivs[bearDivs.length - 1];
+  assert(d.priceB >= d.priceA * 0.998, `Peak B price (${d.priceB}) should be Higher High vs Peak A (${d.priceA})`);
+  assert(d.stretchB < d.stretchA, `Peak B EMA21 stretch (${d.stretchB}%) must be lower than Peak A (${d.stretchA}%)`);
+  assert.strictEqual(esd.buyDivSignals.filter(Boolean).length, 0, 'Should emit zero BUY DIV signals when showBuySignals=false');
+
+  // Verify symmetrical BUY mode works when explicitly enabled on inverted candles
+  const invCandles = divCandles.map(k => ({
+    time: k.time,
+    open: 300 - k.open,
+    high: 300 - k.low,
+    low: 300 - k.high,
+    close: 300 - k.close,
+    volume: k.volume
+  }));
+  const esdBuy = IndicatorsEngine.calculateEmaStretchDivergence(invCandles, {
+    emaLength: 21,
+    lookback: 60,
+    extremePercentile: 85,
+    minDivDropPct: 12,
+    showTp1: true,
+    showBuySignals: true
+  });
+  const bullDivs = esdBuy.divergences.filter(x => x.side === 'BULL');
+  assert(bullDivs.length >= 1, 'Should detect symmetrical Bullish EMA21 Divergence when showBuySignals=true');
+
+  console.log(`✔ EMA 21 Stretch & Divergence tests passed (TP1=${esd.summary.totalTp1}, SELL_DIV=${bearDivs.length} [+${d.stretchA}% -> +${d.stretchB}%], BUY_DIV=${bullDivs.length})`);
+}
+
 console.log('\nAll Indicator, Math, Security & 10 Custom Indicators test suites passed successfully! 🎉');

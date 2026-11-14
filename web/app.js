@@ -5708,6 +5708,7 @@
       { id: 'ind-vpvr', special: 'vpvr' },
       { id: 'ind-ob-walls', special: 'obWalls' },
       { id: 'ind-liquidity-map', type: 'LIQUIDITY_MAP', overlay: true, params: { displayMode: 'smart', maxLevels: 4, leverageTier: 'all', showVoids: true, showHud: true, lookbackBars: 180 } },
+      { id: 'ind-ema21-div', type: 'EMA21_DIV', overlay: true, params: { emaLength: 21, lookback: 180, extremePercentile: 90, minDivDropPct: 12, showTp1: true, showBuySignals: false, showGlow: true, showHud: true } },
 
       // Sub-pane Oscillators (13)
       { id: 'ind-rsi', type: 'RSI', overlay: false, params: { length: 14, color: '#f7931a', overbought: 70, oversold: 30 } },
@@ -7394,6 +7395,41 @@
           <label for="ind-set-liq-hud" style="margin:0;cursor:pointer;">კუთხის საინფორმაციო დაფა (HUD)</label>
         </div>
       `;
+    } else if (type === 'EMA21_DIV') {
+      fieldsHtml += `
+        <div class="field">
+          <label>EMA პერიოდი (Default: 21)</label>
+          <input type="number" id="ind-set-ema21-len" class="form-input" min="5" max="200" value="${p.emaLength || 21}">
+        </div>
+        <div class="field">
+          <label>გადაჭიმვის ზღვარი პერცენტილში (60–99%)</label>
+          <input type="number" id="ind-set-ema21-pct" class="form-input" min="60" max="99" value="${p.extremePercentile || 90}">
+        </div>
+        <div class="field">
+          <label>დივერგენციის მინ. კლება (%) (Default: 12%)</label>
+          <input type="number" id="ind-set-ema21-drop" class="form-input" min="5" max="60" value="${p.minDivDropPct || 12}">
+        </div>
+        <div class="field">
+          <label>ისტორიული ფანჯარა (TF კალიბრაცია, Bars)</label>
+          <input type="number" id="ind-set-ema21-lb" class="form-input" min="40" max="400" value="${p.lookback || 180}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-ema21-tp1" ${p.showTp1 !== false ? 'checked' : ''}>
+          <label for="ind-set-ema21-tp1" style="margin:0;cursor:pointer;">⚠️ ადრეული TP1 / Climax გაფრთხილებები</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-ema21-buy" ${p.showBuySignals === true ? 'checked' : ''}>
+          <label for="ind-set-ema21-buy" style="margin:0;cursor:pointer;">🟢 BUY (ფსკერის დივერგენციის) სიგნალების ჩვენება</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-ema21-glow" ${p.showGlow !== false ? 'checked' : ''}>
+          <label for="ind-set-ema21-glow" style="margin:0;cursor:pointer;">გადახურების მსუბუქი ნათება (Stretch Glow)</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-ema21-hud" ${p.showHud !== false ? 'checked' : ''}>
+          <label for="ind-set-ema21-hud" style="margin:0;cursor:pointer;">კუთხის საინფორმაციო დაფა (HUD)</label>
+        </div>
+      `;
     } else if (type === 'ICHIMOKU') {
       fieldsHtml += `
         <div class="field">
@@ -7711,6 +7747,23 @@
         if (tierVal) p.leverageTier = tierVal;
         if (!isNaN(lookbackVal)) p.lookbackBars = Math.max(30, Math.min(500, lookbackVal));
         if (voidsVal !== undefined) p.showVoids = voidsVal;
+        if (hudVal !== undefined) p.showHud = hudVal;
+      } else if (type === 'EMA21_DIV') {
+        const lenVal = parseInt(dialog.querySelector('#ind-set-ema21-len')?.value, 10);
+        const pctVal = parseFloat(dialog.querySelector('#ind-set-ema21-pct')?.value);
+        const dropVal = parseFloat(dialog.querySelector('#ind-set-ema21-drop')?.value);
+        const lbVal = parseInt(dialog.querySelector('#ind-set-ema21-lb')?.value, 10);
+        const tp1Val = dialog.querySelector('#ind-set-ema21-tp1')?.checked;
+        const buyVal = dialog.querySelector('#ind-set-ema21-buy')?.checked;
+        const glowVal = dialog.querySelector('#ind-set-ema21-glow')?.checked;
+        const hudVal = dialog.querySelector('#ind-set-ema21-hud')?.checked;
+        if (!isNaN(lenVal)) p.emaLength = Math.max(5, Math.min(200, lenVal));
+        if (!isNaN(pctVal)) p.extremePercentile = Math.max(60, Math.min(99, pctVal));
+        if (!isNaN(dropVal)) p.minDivDropPct = Math.max(5, Math.min(60, dropVal));
+        if (!isNaN(lbVal)) p.lookback = Math.max(40, Math.min(400, lbVal));
+        if (tp1Val !== undefined) p.showTp1 = tp1Val;
+        if (buyVal !== undefined) p.showBuySignals = buyVal;
+        if (glowVal !== undefined) p.showGlow = glowVal;
         if (hudVal !== undefined) p.showHud = hudVal;
       } else if (type === 'ICHIMOKU') {
         const c = parseInt(dialog.querySelector('#ind-set-ichi-conv')?.value);

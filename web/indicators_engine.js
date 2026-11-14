@@ -4379,6 +4379,421 @@ const IndicatorsEngine = (function () {
     };
   }
 
+  // =========================================================================
+  // EMA 21 STRETCH & BEARISH DIVERGENCE INDICATOR (Sell / Top Exhaustion Finder)
+  // =========================================================================
+  // Measures how stretched price is from EMA 21 (normalized in % and ATR across
+  // any timeframe). Triggers Tier-1 TP1 Climax warnings on extreme stretch +
+  // rejection wicks, and Tier-2 SELL DIV when price makes a Higher High while
+  // EMA 21 stretch makes a Lower High (momentum exhaustion).
+  function calculateEmaStretchDivergence(candles, params = {}) {
+    if (!Array.isArray(candles) || candles.length < 30) {
+      return { success: false, error: 'Insufficient candles (need at least 30)' };
+    }
+
+    const n = candles.length;
+    const emaLength = Math.max(5, Math.min(200, parseInt(params.emaLength ?? 21, 10) || 21));
+    const lookback = Math.max(40, Math.min(400, parseInt(params.lookback ?? 180, 10) || 180));
+    const extremePercentile = Math.max(60, Math.min(99, Number(params.extremePercentile ?? 90) || 90));
+    const minDivDropPct = Math.max(5, Math.min(60, Number(params.minDivDropPct ?? 12) || 12));
+    const showTp1 = params.showTp1 !== false;
+    const showBuySignals = params.showBuySignals === true;
+    const showGlow = params.showGlow !== false;
+    const showHud = params.showHud !== false;
+
+    const opens = candles.map(c => Number(c.open));
+    const highs = candles.map(c => Number(c.high));
+    const lows = candles.map(c => Number(c.low));
+    const closes = getCloses(candles);
+
+    const emaArr = ema(closes, emaLength);
+    const atrArr = atr(candles, 14);
+    const rsiArr = rsi(candles, 14);
+
+    const highStretchPct = new Array(n).fill(null);
+    const closeStretchPct = new Array(n).fill(null);
+    const lowStretchPct = new Array(n).fill(null);
+    const highStretchAtr = new Array(n).fill(null);
+    const lowStretchAtr = new Array(n).fill(null);
+    const upperCutoffPct = new Array(n).fill(null);
+    const lowerCutoffPct = new Array(n).fill(null);
+    const upperExtremeBand = new Array(n).fill(null);
+    const lowerExtremeBand = new Array(n).fill(null);
+    const tension = new Array(n).fill(0); // +0..+100 upward stretch, -0..-100 downward stretch
+
+    const percentileVal = (arr, pct) => {
+      if (!arr || arr.length === 0) return 0;
+      const sorted = arr.slice().sort((a, b) => a - b);
+      const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((pct / 100) * (sorted.length - 1))));
+      return sorted[idx];
+    };
+
+    for (let i = 0; i < n; i++) {
+      const e = emaArr[i];
+      if (e === null || !Number.isFinite(e) || e <= 0) continue;
+      const a = (atrArr[i] !== null && atrArr[i] > 0) ? atrArr[i] : Math.max(e * 0.004, 1e-8);
+      const atrPctFloor = (a / e) * 100 * 1.65;
+
+      const hPct = ((highs[i] - e) / e) * 100;
+      const cPct = ((closes[i] - e) / e) * 100;
+      const lPct = ((e - lows[i]) / e) * 100;
+
+      highStretchPct[i] = hPct;
+      closeStretchPct[i] = cPct;
+      lowStretchPct[i] = lPct;
+      highStretchAtr[i] = (highs[i] - e) / a;
+      lowStretchAtr[i] = (e - lows[i]) / a;
+
+      const wStart = Math.max(0, i - lookback + 1);
+      const posUp = [];
+      const posDn = [];
+      for (let j = wStart; j <= i; j++) {
+        if (highStretchPct[j] !== null && highStretchPct[j] > 0) posUp.push(highStretchPct[j]);
+        if (lowStretchPct[j] !== null && lowStretchPct[j] > 0) posDn.push(lowStretchPct[j]);
+      }
+
+      const upCut = Math.max(atrPctFloor, posUp.length >= 12 ? percentileVal(posUp, extremePercentile) : atrPctFloor * 1.35);
+      const dnCut = Math.max(atrPctFloor, posDn.length >= 12 ? percentileVal(posDn, extremePercentile) : atrPctFloor * 1.35);
+
+      upperCutoffPct[i] = upCut;
+      lowerCutoffPct[i] = dnCut;
+      upperExtremeBand[i] = e * (1 + upCut / 100);
+      lowerExtremeBand[i] = e * (1 - dnCut / 100);
+
+      if (cPct >= 0 || hPct > Math.max(0, lPct)) {
+        const refStretch = Math.max(0, cPct * 0.55 + Math.max(0, hPct) * 0.45);
+        tension[i] = Math.min(100, Math.round((refStretch / Math.max(upCut, 0.05)) * 90));
+      } else {
+        const cDnPct = ((e - closes[i]) / e) * 100;
+        const refStretch = Math.max(0, cDnPct * 0.55 + Math.max(0, lPct) * 0.45);
+        tension[i] = -Math.min(100, Math.round((refStretch / Math.max(dnCut, 0.05)) * 90));
+      }
+    }
+
+    const tp1Signals = new Array(n).fill(null);
+    const sellDivSignals = new Array(n).fill(null);
+    const dip1Signals = new Array(n).fill(null);
+    const buyDivSignals = new Array(n).fill(null);
+    const divergences = [];
+
+    const bearPeaks = [];
+    const bullTroughs = [];
+    let lastTp1Bar = -999;
+    let lastSellDivBar = -999;
+    let lastDip1Bar = -999;
+    let lastBuyDivBar = -999;
+
+    const startIdx = Math.max(emaLength + 5, 10);
+    for (let i = startIdx; i < n; i++) {
+      if (emaArr[i] === null || upperCutoffPct[i] === null) continue;
+
+      const range = Math.max(0, highs[i] - lows[i]);
+      const upperWick = highs[i] - Math.max(opens[i], closes[i]);
+      const lowerWick = Math.min(opens[i], closes[i]) - lows[i];
+      const isBearCandle = closes[i] < opens[i];
+      const isBullCandle = closes[i] > opens[i];
+
+      // 1) Tier-1 TP1 / Climax Exhaustion Warning (Upper stretch peak + rejection)
+      if (showTp1 && i - lastTp1Bar >= 6) {
+        const prevHStretch = highStretchPct[i - 1] ?? 0;
+        const curHStretch = highStretchPct[i] ?? 0;
+        const peakStretch = Math.max(curHStretch, prevHStretch);
+        const peakAtr = Math.max(highStretchAtr[i] ?? 0, highStretchAtr[i - 1] ?? 0);
+        const hitExtreme = peakStretch >= upperCutoffPct[i] && peakAtr >= 1.65;
+        const hasRejection = (range > 0 && upperWick >= range * 0.30) || (isBearCandle && curHStretch > 0);
+        if (hitExtreme && hasRejection) {
+          const markIdx = (prevHStretch > curHStretch && highs[i - 1] > highs[i]) ? (i - 1) : i;
+          tp1Signals[i] = {
+            bar: i,
+            peakBar: markIdx,
+            price: highs[markIdx],
+            stretchPct: Math.round((highStretchPct[markIdx] ?? peakStretch) * 100) / 100,
+            stretchAtr: Math.round((highStretchAtr[markIdx] ?? peakAtr) * 100) / 100
+          };
+          lastTp1Bar = i;
+        }
+      }
+
+      // 2) Causal Pivot High confirmation at p = i - 2 (2 right bars + 4 left bars)
+      const p = i - 2;
+      if (p >= startIdx - 2 && highStretchPct[p] !== null) {
+        let isPivotHigh = highs[p] > highs[p + 1] && highs[p] > highs[p + 2];
+        if (isPivotHigh) {
+          for (let k = p - 4; k < p; k++) {
+            if (k >= 0 && highs[k] > highs[p]) {
+              isPivotHigh = false;
+              break;
+            }
+          }
+        }
+        if (isPivotHigh && highStretchPct[p] > 0) {
+          const peakB = {
+            bar: p,
+            price: highs[p],
+            stretchPct: highStretchPct[p],
+            stretchAtr: highStretchAtr[p] ?? 0,
+            cutoffPct: upperCutoffPct[p] ?? 1
+          };
+
+          // Search backward for Peak A in [4..55] bars earlier with genuine Bearish EMA21 Stretch Divergence
+          let matchedA = null;
+          for (let k = bearPeaks.length - 1; k >= 0; k--) {
+            const candA = bearPeaks[k];
+            const dist = peakB.bar - candA.bar;
+            if (dist < 4) continue;
+            if (dist > 55) break;
+
+            // Peak A must have reached elevated stretch relative to EMA 21
+            if (candA.stretchPct < candA.cutoffPct * 0.78 || candA.stretchAtr < 1.35) continue;
+
+            // Price must make Higher High or near-equal Double Top (>= 99.8% of Peak A)
+            if (peakB.price < candA.price * 0.998) continue;
+
+            // EMA21 stretch must drop materially from Peak A -> Peak B
+            const dropRatio = (candA.stretchPct - peakB.stretchPct) / Math.max(candA.stretchPct, 0.01);
+            if (dropRatio < minDivDropPct / 100) continue;
+
+            // Ensure no higher price peak invalidated Peak B between Peak A and Peak B
+            let higherBetween = false;
+            for (let m = candA.bar + 1; m < peakB.bar; m++) {
+              if (highs[m] > peakB.price * 1.001) {
+                higherBetween = true;
+                break;
+              }
+            }
+            if (higherBetween) continue;
+
+            if (!matchedA || candA.stretchPct > matchedA.stretchPct) {
+              matchedA = candA;
+            }
+          }
+
+          if (matchedA && i - lastSellDivBar >= 6 && peakB.stretchPct > 0.25) {
+            const dropPct = Math.round(((matchedA.stretchPct - peakB.stretchPct) / Math.max(matchedA.stretchPct, 0.01)) * 1000) / 10;
+            const divObj = {
+              side: 'BEAR',
+              barA: matchedA.bar,
+              priceA: matchedA.price,
+              stretchA: Math.round(matchedA.stretchPct * 10) / 10,
+              barB: peakB.bar,
+              priceB: peakB.price,
+              stretchB: Math.round(peakB.stretchPct * 10) / 10,
+              confirmBar: i,
+              dropPct
+            };
+            divergences.push(divObj);
+            sellDivSignals[i] = divObj;
+            lastSellDivBar = i;
+          }
+
+          bearPeaks.push(peakB);
+          if (bearPeaks.length > 24) bearPeaks.shift();
+        }
+      }
+
+      // 3) Optional Symmetrical Bottom / BUY Signals (Mirror Logic when enabled)
+      if (showBuySignals) {
+        if (showTp1 && i - lastDip1Bar >= 6) {
+          const prevLStretch = lowStretchPct[i - 1] ?? 0;
+          const curLStretch = lowStretchPct[i] ?? 0;
+          const peakLStretch = Math.max(curLStretch, prevLStretch);
+          const peakLAtr = Math.max(lowStretchAtr[i] ?? 0, lowStretchAtr[i - 1] ?? 0);
+          const hitExtremeDn = peakLStretch >= lowerCutoffPct[i] && peakLAtr >= 1.65;
+          const hasBullRej = (range > 0 && lowerWick >= range * 0.30) || (isBullCandle && curLStretch > 0);
+          if (hitExtremeDn && hasBullRej) {
+            const markIdx = (prevLStretch > curLStretch && lows[i - 1] < lows[i]) ? (i - 1) : i;
+            dip1Signals[i] = {
+              bar: i,
+              peakBar: markIdx,
+              price: lows[markIdx],
+              stretchPct: Math.round((lowStretchPct[markIdx] ?? peakLStretch) * 100) / 100,
+              stretchAtr: Math.round((lowStretchAtr[markIdx] ?? peakLAtr) * 100) / 100
+            };
+            lastDip1Bar = i;
+          }
+        }
+
+        if (p >= startIdx - 2 && lowStretchPct[p] !== null) {
+          let isPivotLow = lows[p] < lows[p + 1] && lows[p] < lows[p + 2];
+          if (isPivotLow) {
+            for (let k = p - 4; k < p; k++) {
+              if (k >= 0 && lows[k] < lows[p]) {
+                isPivotLow = false;
+                break;
+              }
+            }
+          }
+          if (isPivotLow && lowStretchPct[p] > 0) {
+            const troughB = {
+              bar: p,
+              price: lows[p],
+              stretchPct: lowStretchPct[p],
+              stretchAtr: lowStretchAtr[p] ?? 0,
+              cutoffPct: lowerCutoffPct[p] ?? 1
+            };
+
+            let matchedA = null;
+            for (let k = bullTroughs.length - 1; k >= 0; k--) {
+              const candA = bullTroughs[k];
+              const dist = troughB.bar - candA.bar;
+              if (dist < 4) continue;
+              if (dist > 55) break;
+              if (candA.stretchPct < candA.cutoffPct * 0.78 || candA.stretchAtr < 1.35) continue;
+              if (troughB.price > candA.price * 1.002) continue;
+              const dropRatio = (candA.stretchPct - troughB.stretchPct) / Math.max(candA.stretchPct, 0.01);
+              if (dropRatio < minDivDropPct / 100) continue;
+
+              let lowerBetween = false;
+              for (let m = candA.bar + 1; m < troughB.bar; m++) {
+                if (lows[m] < troughB.price * 0.999) {
+                  lowerBetween = true;
+                  break;
+                }
+              }
+              if (lowerBetween) continue;
+              if (!matchedA || candA.stretchPct > matchedA.stretchPct) matchedA = candA;
+            }
+
+            if (matchedA && i - lastBuyDivBar >= 6 && troughB.stretchPct > 0.25) {
+              const dropPct = Math.round(((matchedA.stretchPct - troughB.stretchPct) / Math.max(matchedA.stretchPct, 0.01)) * 1000) / 10;
+              const divObj = {
+                side: 'BULL',
+                barA: matchedA.bar,
+                priceA: matchedA.price,
+                stretchA: Math.round(matchedA.stretchPct * 10) / 10,
+                barB: troughB.bar,
+                priceB: troughB.price,
+                stretchB: Math.round(troughB.stretchPct * 10) / 10,
+                confirmBar: i,
+                dropPct
+              };
+              divergences.push(divObj);
+              buyDivSignals[i] = divObj;
+              lastBuyDivBar = i;
+            }
+
+            bullTroughs.push(troughB);
+            if (bullTroughs.length > 24) bullTroughs.shift();
+          }
+        }
+      }
+    }
+
+    // Live developing divergence & current status summary for HUD
+    const last = n - 1;
+    const curClose = closes[last];
+    const curEma = emaArr[last];
+    const curStretchPct = closeStretchPct[last] ?? 0;
+    const curHighStretchPct = highStretchPct[last] ?? 0;
+    const curHighAtr = highStretchAtr[last] ?? 0;
+    const curTension = tension[last] ?? 0;
+    const curUpperCut = upperCutoffPct[last] ?? 0;
+    const curRsi = rsiArr[last] !== null ? Math.round(rsiArr[last] * 10) / 10 : null;
+
+    let developingBearDiv = null;
+    for (let k = bearPeaks.length - 1; k >= 0; k--) {
+      const candA = bearPeaks[k];
+      const dist = last - candA.bar;
+      if (dist < 3) continue;
+      if (dist > 45) break;
+      if (candA.stretchPct >= candA.cutoffPct * 0.78 &&
+          highs[last] >= candA.price * 0.998 &&
+          curHighStretchPct > 0 &&
+          curHighStretchPct <= candA.stretchPct * (1 - minDivDropPct / 100)) {
+        developingBearDiv = {
+          barA: candA.bar,
+          priceA: candA.price,
+          stretchA: Math.round(candA.stretchPct * 10) / 10,
+          stretchNow: Math.round(curHighStretchPct * 10) / 10
+        };
+        break;
+      }
+    }
+
+    // Count signals across lookback / visible history
+    let totalSellDivs = 0;
+    let totalTp1 = 0;
+    let lastSellDiv = null;
+    for (let i = 0; i < n; i++) {
+      if (sellDivSignals[i]) { totalSellDivs++; lastSellDiv = sellDivSignals[i]; }
+      if (tp1Signals[i]) totalTp1++;
+    }
+
+    const recentSellActive = lastSellDiv && (last - lastSellDiv.confirmBar <= 5);
+    let statusCode = 'NORMAL';
+    let statusTextKa = '🟢 ნორმალური დაშორება';
+    if (recentSellActive) {
+      statusCode = 'SELL_DIV';
+      statusTextKa = `🔴 SELL დივერგენცია (${lastSellDiv.stretchA}%➔${lastSellDiv.stretchB}%)`;
+    } else if (developingBearDiv) {
+      statusCode = 'DEVELOPING_DIV';
+      statusTextKa = `🟠 დივერგენცია მზადდება (${developingBearDiv.stretchA}%➔${developingBearDiv.stretchNow}%)`;
+    } else if (curTension >= 85) {
+      statusCode = 'EXTREME_STRETCH';
+      statusTextKa = '⚠️ გადახურებული ზონა (TP1)';
+    } else if (curTension >= 60) {
+      statusCode = 'ELEVATED';
+      statusTextKa = '🟡 მომატებული დაჭიმულობა';
+    } else if (curTension <= -85) {
+      statusCode = 'OVERSOLD_STRETCH';
+      statusTextKa = '💎 ქვედა ექსტრემალური გაჭიმვა';
+    }
+
+    const shapes = [];
+    for (let i = 0; i < n; i++) {
+      if (tp1Signals[i]) {
+        shapes.push({ index: i, text: `TP1 +${tp1Signals[i].stretchPct.toFixed(1)}%`, location: 'abovebar', color: '#f59e0b', shape: 'triangledown' });
+      }
+      if (sellDivSignals[i]) {
+        shapes.push({ index: i, text: `SELL DIV (${sellDivSignals[i].stretchA}%->${sellDivSignals[i].stretchB}%)`, location: 'abovebar', color: '#ef4444', shape: 'triangledown' });
+      }
+      if (showBuySignals && dip1Signals[i]) {
+        shapes.push({ index: i, text: `DIP1 -${dip1Signals[i].stretchPct.toFixed(1)}%`, location: 'belowbar', color: '#38bdf8', shape: 'triangleup' });
+      }
+      if (showBuySignals && buyDivSignals[i]) {
+        shapes.push({ index: i, text: `BUY DIV (-${buyDivSignals[i].stretchA}%->-${buyDivSignals[i].stretchB}%)`, location: 'belowbar', color: '#10b981', shape: 'triangleup' });
+      }
+    }
+
+    return {
+      success: true,
+      overlay: true,
+      params: { emaLength, lookback, extremePercentile, minDivDropPct, showTp1, showBuySignals, showGlow, showHud },
+      ema: emaArr,
+      upperExtremeBand,
+      lowerExtremeBand,
+      highStretchPct,
+      closeStretchPct,
+      lowStretchPct,
+      highStretchAtr,
+      upperCutoffPct,
+      lowerCutoffPct,
+      tension,
+      tp1Signals,
+      sellDivSignals,
+      dip1Signals,
+      buyDivSignals,
+      divergences,
+      shapes,
+      summary: {
+        curClose,
+        curEma: curEma !== null ? Math.round(curEma * 1000000) / 1000000 : null,
+        curStretchPct: Math.round(curStretchPct * 100) / 100,
+        curHighStretchPct: Math.round(curHighStretchPct * 100) / 100,
+        curHighAtr: Math.round(curHighAtr * 100) / 100,
+        curCutoffPct: Math.round(curUpperCut * 100) / 100,
+        curTension,
+        curRsi,
+        totalSellDivs,
+        totalTp1,
+        developingBearDiv,
+        lastSellDiv,
+        statusCode,
+        statusTextKa
+      }
+    };
+  }
+
   return {
     sma,
     ema,
@@ -4424,6 +4839,7 @@ const IndicatorsEngine = (function () {
     calculateSentimentExtreme,
     calculateApexCycle,
     evaluateApexAlertSignal,
+    calculateEmaStretchDivergence,
     // Crypto Derivatives Financial Metrics
     calculateFundingRate,
     calculateOpenInterest,

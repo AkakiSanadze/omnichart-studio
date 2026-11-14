@@ -620,6 +620,17 @@ def cmd_chart(args: argparse.Namespace):
                                     "showHud": True,
                                     "lookbackBars": 180,
                                 }
+                            elif ind_type == "EMA21_DIV":
+                                default_params = {
+                                    "emaLength": 21,
+                                    "lookback": 180,
+                                    "extremePercentile": 90,
+                                    "minDivDropPct": 12,
+                                    "showTp1": True,
+                                    "showBuySignals": False,
+                                    "showGlow": True,
+                                    "showHud": True,
+                                }
                             inds.append({
                                 "id": f"{ind_type.lower()}_cli",
                                 "type": ind_type,
@@ -941,7 +952,7 @@ def main():
     p_c_style.add_argument("style_type", choices=["candles", "heikin", "renko", "linebreak", "line", "area"], help="Style")
 
     p_c_ind = sub_chart.add_parser("indicator", help="Toggle technical indicator on active pane")
-    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, MACD, SUPERTREND, APEX_CYCLE, LIQUIDITY_MAP, SENTIMENT_EXTREME, BB, GAUSSIAN)")
+    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, MACD, SUPERTREND, APEX_CYCLE, LIQUIDITY_MAP, EMA21_DIV, SENTIMENT_EXTREME, BB, GAUSSIAN)")
     p_c_ind.add_argument("--on", action="store_true", default=True, help="Turn on")
     p_c_ind.add_argument("--off", action="store_true", help="Turn off")
     p_c_ind.add_argument("--pane", type=int, default=0, help="Pane slot index")

@@ -2259,6 +2259,15 @@ class ChartPane {
         if (liq && liq.success) {
           this._drawLiquidityMapOverlay(liq, candles, visRange, priceRange, areaH);
         }
+      } else if (ind.type === 'EMA21_DIV') {
+        let esd = cache.overlays.get(indKey);
+        if (!esd) {
+          esd = IndicatorsEngine.calculateEmaStretchDivergence(candles, params);
+          cache.overlays.set(indKey, esd);
+        }
+        if (esd && esd.success) {
+          this._drawEmaStretchDivOverlay(esd, candles, visRange, priceRange, areaH);
+        }
       }
     }
   }
@@ -3193,6 +3202,363 @@ class ChartPane {
       } else {
         ctx.fillStyle = hudMuted;
         ctx.fillText('✅ უახლოეს ზონებში ლიკვიდობა თანაბარია', hudX + 10, hudY + 87);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  _drawEmaStretchDivOverlay(esd, candles, visRange, priceRange, areaH) {
+    if (!esd || !esd.success || !candles || candles.length === 0) return;
+    const ctx = this.ctx;
+    const params = esd.params || {};
+    const emaArr = esd.ema;
+    const tension = esd.tension;
+    const isLight = document.body.getAttribute('data-theme') === 'light';
+    const chartW = this.getChartArea().w;
+
+    ctx.save();
+
+    // 1. Subtle "Overheating Glow" Fill ONLY when tension exceeds extreme threshold
+    if (params.showGlow !== false && emaArr && tension) {
+      const halfBar = Math.max(1, this.barSpacing * 0.5);
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const eVal = emaArr[i];
+        const t = tension[i] || 0;
+        if (eVal === null || eVal === undefined) continue;
+        if (t >= 80) {
+          const x = this.barIndexToX(i);
+          const yTop = this.priceToY(candles[i].high, priceRange, areaH);
+          const yBot = this.priceToY(eVal, priceRange, areaH);
+          const top = Math.min(yTop, yBot);
+          const h = Math.abs(yBot - yTop);
+          const intensity = Math.min(1, (t - 75) / 25);
+          ctx.fillStyle = `rgba(239, 68, 68, ${(0.06 + intensity * 0.12).toFixed(3)})`;
+          ctx.fillRect(x - halfBar, top, this.barSpacing, Math.max(1, h));
+        } else if (params.showBuySignals && t <= -80) {
+          const x = this.barIndexToX(i);
+          const yTop = this.priceToY(eVal, priceRange, areaH);
+          const yBot = this.priceToY(candles[i].low, priceRange, areaH);
+          const top = Math.min(yTop, yBot);
+          const h = Math.abs(yBot - yTop);
+          const intensity = Math.min(1, (Math.abs(t) - 75) / 25);
+          ctx.fillStyle = `rgba(16, 185, 129, ${(0.06 + intensity * 0.12).toFixed(3)})`;
+          ctx.fillRect(x - halfBar, top, this.barSpacing, Math.max(1, h));
+        }
+      }
+
+      // Faint extreme band arc only across hot stretches so chart stays uncluttered
+      if (esd.upperExtremeBand) {
+        ctx.strokeStyle = isLight ? 'rgba(220, 38, 38, 0.35)' : 'rgba(248, 113, 113, 0.35)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        let started = false;
+        for (let i = visRange.start; i <= visRange.end; i++) {
+          const bandVal = esd.upperExtremeBand[i];
+          if (bandVal === null || (tension[i] || 0) < 70) {
+            started = false;
+            continue;
+          }
+          const x = this.barIndexToX(i);
+          const y = this.priceToY(bandVal, priceRange, areaH);
+          if (!started) { ctx.moveTo(x, y); started = true; }
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    // 2. Dynamic-Color EMA 21 Line (Cool Blue -> Amber -> Hot Red)
+    if (emaArr) {
+      ctx.lineWidth = 2.1;
+      for (let i = visRange.start + 1; i <= visRange.end; i++) {
+        const v1 = emaArr[i - 1];
+        const v2 = emaArr[i];
+        if (v1 === null || v2 === null || isNaN(v1) || isNaN(v2)) continue;
+        const t = tension ? (tension[i] || 0) : 0;
+        let col = '#38bdf8';
+        if (t >= 85) col = '#ef4444';
+        else if (t >= 60) col = '#f59e0b';
+        else if (params.showBuySignals && t <= -85) col = '#10b981';
+        else if (params.showBuySignals && t <= -60) col = '#06b6d4';
+
+        ctx.strokeStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(this.barIndexToX(i - 1), this.priceToY(v1, priceRange, areaH));
+        ctx.lineTo(this.barIndexToX(i), this.priceToY(v2, priceRange, areaH));
+        ctx.stroke();
+      }
+    }
+
+    // Helper for crisp rounded pill labels
+    const drawBadge = (cx, cy, text, bg, border, fg, dir = 0) => {
+      ctx.font = 'bold 9.5px JetBrains Mono, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const w = ctx.measureText(text).width + 12;
+      const h = 17;
+      const bx = Math.max(4, Math.min(chartW - w - 4, cx - w / 2));
+      const by = cy - h / 2;
+
+      if (dir !== 0) {
+        ctx.fillStyle = border;
+        ctx.beginPath();
+        if (dir < 0) {
+          // Point down at candle top
+          const tipY = cy + h / 2 + 5;
+          ctx.moveTo(cx, tipY);
+          ctx.lineTo(cx - 4, tipY - 6);
+          ctx.lineTo(cx + 4, tipY - 6);
+        } else {
+          const tipY = cy - h / 2 - 5;
+          ctx.moveTo(cx, tipY);
+          ctx.lineTo(cx - 4, tipY + 6);
+          ctx.lineTo(cx + 4, tipY + 6);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.fillStyle = bg;
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1.15;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') ctx.roundRect(bx, by, w, h, 4);
+      else ctx.rect(bx, by, w, h);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = fg;
+      ctx.fillText(text, bx + w / 2, cy);
+    };
+
+    // 3. Divergence Connector Lines with % Stretch Drop (+8.2% ➔ +5.1%)
+    if (Array.isArray(esd.divergences)) {
+      for (const d of esd.divergences) {
+        if (d.side === 'BULL' && !params.showBuySignals) continue;
+        if (d.barB < visRange.start - 5 || d.barA > visRange.end + 5) continue;
+
+        const isBear = d.side === 'BEAR';
+        const x1 = this.barIndexToX(d.barA);
+        const y1 = this.priceToY(d.priceA, priceRange, areaH);
+        const x2 = this.barIndexToX(d.barB);
+        const y2 = this.priceToY(d.priceB, priceRange, areaH);
+        const lineCol = isBear ? '#ef4444' : '#10b981';
+
+        ctx.save();
+        ctx.strokeStyle = lineCol;
+        ctx.lineWidth = 1.9;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Anchor dots at Peak A & Peak B
+        ctx.fillStyle = lineCol;
+        ctx.beginPath();
+        ctx.arc(x1, y1, 3.2, 0, Math.PI * 2);
+        ctx.arc(x2, y2, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Compact midpoint label showing exact EMA 21 stretch drop
+        if (Math.abs(x2 - x1) >= 26) {
+          const midX = (x1 + x2) / 2;
+          const midY = (y1 + y2) / 2 + (isBear ? -12 : 12);
+          const lbl = isBear
+            ? `📉 +${d.stretchA}% ➔ +${d.stretchB}%`
+            : `📈 -${d.stretchA}% ➔ -${d.stretchB}%`;
+          drawBadge(
+            midX,
+            Math.max(12, Math.min(areaH - 12, midY)),
+            lbl,
+            isLight ? 'rgba(255,255,255,0.92)' : (isBear ? 'rgba(69,10,10,0.92)' : 'rgba(6,78,59,0.92)'),
+            lineCol,
+            isLight ? (isBear ? '#991b1b' : '#065f46') : (isBear ? '#fca5a5' : '#6ee7b7'),
+            0
+          );
+        }
+        ctx.restore();
+      }
+    }
+
+    // 4. Signal Badges (Tier 1 TP1 Climax + Tier 2 SELL DIV, avoiding label collision)
+    const occupiedTopBars = new Set();
+    if (params.showTp1 !== false && Array.isArray(esd.tp1Signals)) {
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const sig = esd.tp1Signals[i];
+        if (!sig) continue;
+        const barIdx = sig.peakBar ?? i;
+        occupiedTopBars.add(barIdx);
+        const x = this.barIndexToX(barIdx);
+        const yHigh = this.priceToY(candles[barIdx]?.high ?? sig.price, priceRange, areaH);
+        const yBadge = Math.max(12, yHigh - 22);
+        drawBadge(
+          x,
+          yBadge,
+          `⚠️ TP1 +${sig.stretchPct.toFixed(1)}%`,
+          isLight ? '#fffbeb' : '#451a03',
+          '#f59e0b',
+          isLight ? '#92400e' : '#fcd34d',
+          -1
+        );
+      }
+    }
+
+    if (Array.isArray(esd.sellDivSignals)) {
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const sig = esd.sellDivSignals[i];
+        if (!sig) continue;
+        const barIdx = sig.barB;
+        if (barIdx < visRange.start - 2 || barIdx > visRange.end + 2) continue;
+        const x = this.barIndexToX(barIdx);
+        const yHigh = this.priceToY(sig.priceB, priceRange, areaH);
+        // Stack higher if a TP1 badge already sits within 2 bars
+        const nearTp1 = occupiedTopBars.has(barIdx) || occupiedTopBars.has(barIdx - 1) || occupiedTopBars.has(barIdx + 1);
+        const yBadge = Math.max(14, yHigh - (nearTp1 ? 42 : 24));
+        drawBadge(
+          x,
+          yBadge,
+          `🔴 SELL DIV`,
+          isLight ? '#fef2f2' : '#450a0a',
+          '#ef4444',
+          isLight ? '#991b1b' : '#fecaca',
+          nearTp1 ? 0 : -1
+        );
+      }
+    }
+
+    if (params.showBuySignals) {
+      const occupiedBotBars = new Set();
+      if (params.showTp1 !== false && Array.isArray(esd.dip1Signals)) {
+        for (let i = visRange.start; i <= visRange.end; i++) {
+          const sig = esd.dip1Signals[i];
+          if (!sig) continue;
+          const barIdx = sig.peakBar ?? i;
+          occupiedBotBars.add(barIdx);
+          const x = this.barIndexToX(barIdx);
+          const yLow = this.priceToY(candles[barIdx]?.low ?? sig.price, priceRange, areaH);
+          const yBadge = Math.min(areaH - 12, yLow + 22);
+          drawBadge(
+            x,
+            yBadge,
+            `💎 DIP1 -${sig.stretchPct.toFixed(1)}%`,
+            isLight ? '#ecfeff' : '#083344',
+            '#06b6d4',
+            isLight ? '#155e75' : '#67e8f9',
+            1
+          );
+        }
+      }
+      if (Array.isArray(esd.buyDivSignals)) {
+        for (let i = visRange.start; i <= visRange.end; i++) {
+          const sig = esd.buyDivSignals[i];
+          if (!sig) continue;
+          const barIdx = sig.barB;
+          if (barIdx < visRange.start - 2 || barIdx > visRange.end + 2) continue;
+          const x = this.barIndexToX(barIdx);
+          const yLow = this.priceToY(sig.priceB, priceRange, areaH);
+          const nearDip = occupiedBotBars.has(barIdx) || occupiedBotBars.has(barIdx - 1) || occupiedBotBars.has(barIdx + 1);
+          const yBadge = Math.min(areaH - 14, yLow + (nearDip ? 42 : 24));
+          drawBadge(
+            x,
+            yBadge,
+            `🟢 BUY DIV`,
+            isLight ? '#ecfdf5' : '#064e3b',
+            '#10b981',
+            isLight ? '#065f46' : '#6ee7b7',
+            nearDip ? 0 : 1
+          );
+        }
+      }
+    }
+
+    // 5. Compact Georgian HUD (Top-Right, stacked neatly below Apex / Liquidity HUDs if active)
+    const st = esd.summary;
+    if (st && params.showHud !== false && chartW >= 320 && areaH >= 150) {
+      const hasApexHud = (this.indicators || []).some(
+        i => i && i.enabled && !i.hidden && i.type === 'APEX_CYCLE' && i.params?.showStatsHud !== false
+      );
+      const hasLiqHud = (this.indicators || []).some(
+        i => i && i.enabled && !i.hidden && i.type === 'LIQUIDITY_MAP' && i.params?.showHud !== false
+      );
+      const liqOffset = hasLiqHud ? 110 : 0;
+      const apexOffset = hasApexHud ? 104 : 0;
+      const hudW = 282;
+      const hudH = 92;
+      const maxProfW = hasLiqHud ? Math.min(68, Math.max(46, Math.round(chartW * 0.08))) : 0;
+      const hudX = Math.max(10, chartW - hudW - maxProfW - 14);
+      const hudY = Math.min(areaH - hudH - 10, 12 + apexOffset + liqOffset);
+
+      if (hudY >= 8) {
+        const isDanger = st.statusCode === 'SELL_DIV' || st.statusCode === 'DEVELOPING_DIV';
+        const isWarn = st.statusCode === 'EXTREME_STRETCH';
+        const borderCol = isDanger
+          ? 'rgba(239, 68, 68, 0.55)'
+          : (isWarn ? 'rgba(245, 158, 11, 0.55)' : (isLight ? 'rgba(56, 189, 248, 0.45)' : 'rgba(56, 189, 248, 0.35)'));
+
+        ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(11, 15, 25, 0.89)';
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') ctx.roundRect(hudX, hudY, hudW, hudH, 6);
+        else ctx.rect(hudX, hudY, hudW, hudH);
+        ctx.fill();
+        ctx.stroke();
+
+        const titleCol = isLight ? '#0f172a' : '#f1f5f9';
+        const mutedCol = isLight ? '#475569' : '#94a3b8';
+        const absTension = Math.min(100, Math.abs(st.curTension || 0));
+
+        // Title + Tension %
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.font = 'bold 10px JetBrains Mono, monospace';
+        ctx.fillStyle = titleCol;
+        ctx.fillText(`🎯 EMA ${params.emaLength || 21} დაჭიმვა`, hudX + 10, hudY + 14);
+
+        ctx.textAlign = 'right';
+        ctx.font = 'bold 9.5px JetBrains Mono, monospace';
+        ctx.fillStyle = st.curTension >= 85 ? '#ef4444' : (st.curTension >= 60 ? '#f59e0b' : '#38bdf8');
+        ctx.fillText(`დაჭიმვა: ${absTension}%`, hudX + hudW - 10, hudY + 14);
+
+        // Row 1: Current distance from EMA 21
+        ctx.textAlign = 'left';
+        ctx.font = '9.5px JetBrains Mono, monospace';
+        ctx.fillStyle = mutedCol;
+        ctx.fillText('📏 დაშორება EMA21:', hudX + 10, hudY + 34);
+        ctx.textAlign = 'right';
+        const distSign = st.curStretchPct >= 0 ? '+' : '';
+        ctx.fillStyle = st.curStretchPct >= 0 ? (isLight ? '#0369a1' : '#7dd3fc') : (isLight ? '#b91c1c' : '#fca5a5');
+        ctx.fillText(`${distSign}${st.curStretchPct.toFixed(2)}% (${st.curHighAtr.toFixed(1)}x ATR)`, hudX + hudW - 10, hudY + 34);
+
+        // Row 2: Adaptive cutoff & Tension Bar
+        ctx.textAlign = 'left';
+        ctx.fillStyle = mutedCol;
+        ctx.fillText('🚧 TF პიკის ზღვარი:', hudX + 10, hudY + 52);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = titleCol;
+        ctx.fillText(`+${st.curCutoffPct.toFixed(2)}% (RSI ${st.curRsi ?? '-'})`, hudX + hudW - 10, hudY + 52);
+
+        // Mini Tension Bar
+        const barX = hudX + 10;
+        const barY = hudY + 64;
+        const barW = hudW - 20;
+        const barH = 4;
+        ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.10)' : 'rgba(255, 255, 255, 0.10)';
+        ctx.fillRect(barX, barY, barW, barH);
+        const fillW = Math.round((absTension / 100) * barW);
+        ctx.fillStyle = st.curTension >= 85 ? '#ef4444' : (st.curTension >= 60 ? '#f59e0b' : (st.curTension <= -85 ? '#10b981' : '#38bdf8'));
+        ctx.fillRect(barX, barY, fillW, barH);
+
+        // Row 3: Georgian Status Text
+        ctx.textAlign = 'left';
+        ctx.font = 'bold 9.5px JetBrains Mono, monospace';
+        ctx.fillStyle = isDanger ? '#ef4444' : (isWarn ? '#f59e0b' : (isLight ? '#047857' : '#6ee7b7'));
+        ctx.fillText(st.statusTextKa, hudX + 10, hudY + 80);
       }
     }
 
@@ -5468,7 +5834,7 @@ class ChartPane {
         const isHidden = !!ind.hidden;
         const isSubpane = ind.overlay === false;
         const params = ind.params || {};
-        const color = ind.color || params.color || (ind.type === 'EMA_CROSS' ? '#38bdf8' : (ind.type === 'LIQUIDITY_MAP' ? '#facc15' : '#3b82f6'));
+        const color = ind.color || params.color || (ind.type === 'EMA_CROSS' ? '#38bdf8' : (ind.type === 'LIQUIDITY_MAP' ? '#facc15' : (ind.type === 'EMA21_DIV' ? '#ef4444' : '#3b82f6')));
         let label = '';
         let valText = '';
 
@@ -5483,6 +5849,8 @@ class ChartPane {
         } else if (ind.type === 'LIQUIDITY_MAP') {
           const modeLbl = (params.displayMode || 'smart') === 'heatmap' ? 'Heatmap' : 'Smart Zones';
           label = `🧲 Liquidity Map (${modeLbl})`;
+        } else if (ind.type === 'EMA21_DIV') {
+          label = `🎯 EMA ${params.emaLength || 21} Stretch & Div`;
         } else if (ind.type === 'APEX_CYCLE') {
           const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}`;
           const apexSeries = cache.overlays.get(indKey);
@@ -5519,8 +5887,19 @@ class ChartPane {
           if (!series && ind.type === 'LIQUIDITY_MAP') {
             series = this._ensureLiquidityMap(ind, candles);
           }
+          if (!series && ind.type === 'EMA21_DIV') {
+            series = IndicatorsEngine.calculateEmaStretchDivergence(candles, params);
+            cache.overlays.set(indKey, series);
+          }
           let v = null;
-          if (ind.type === 'LIQUIDITY_MAP' && series && series.success && series.summary) {
+          if (ind.type === 'EMA21_DIV' && series && series.success) {
+            const eV = series.ema ? series.ema[hoverIdx] : null;
+            const cPct = series.closeStretchPct ? series.closeStretchPct[hoverIdx] : null;
+            const tV = series.tension ? series.tension[hoverIdx] : 0;
+            const eStr = eV !== null ? this.formatPrice(eV) : '-';
+            const pStr = cPct !== null ? `${cPct >= 0 ? '+' : ''}${cPct.toFixed(2)}%` : '';
+            valText = `: EMA ${eStr}${pStr ? ` (${pStr} • დაჭიმვა ${Math.abs(tV)}%)` : ''}`;
+          } else if (ind.type === 'LIQUIDITY_MAP' && series && series.success && series.summary) {
             const sm = series.summary;
             const upStr = sm.nearestAbove ? `⬆️ ${this.formatPrice(sm.nearestAbove.price)}` : '';
             const dnStr = sm.nearestBelow ? `⬇️ ${this.formatPrice(sm.nearestBelow.price)}` : '';
