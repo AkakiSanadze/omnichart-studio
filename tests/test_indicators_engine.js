@@ -797,4 +797,90 @@ console.log('Testing OmniChart Indicators Engine...');
   console.log(`✔ APEX_CYCLE built-in indicator + Multi-TF (incl. 3D/5D/2W/3M) PnL + Alert signal tests passed (Daily PnL=+${apexIndDaily.stats.cumulativePct}%, trades=${apexIndDaily.stats.totalTrades})`);
 }
 
+// --- Test Liquidity & Liquidation Map (Coinglass Hybrid) ---
+{
+  const tStart = 1700000000;
+  // Scenario: price ranges around 75000, drops sharply down to 68000 (sweeping longs down to 68k),
+  // leaving a void below 68000 until a deep orderbook whale wall at 63500.
+  const liqCandles = [];
+  const oiPoints = [];
+  const lsPoints = [];
+  for (let i = 0; i < 60; i++) {
+    let base = 75000;
+    if (i >= 45 && i < 55) {
+      base = 75000 - (i - 44) * 700; // drops down toward 68000
+    } else if (i >= 55) {
+      base = 68200 + (i - 55) * 120; // slight bounce to ~68680
+    } else {
+      base = 75000 + Math.sin(i * 0.4) * 600;
+    }
+    const o = base - 100;
+    const c = base + (i >= 45 && i < 55 ? -250 : 120);
+    const h = Math.max(o, c) + 200;
+    const l = Math.min(o, c) - 200;
+    const t = tStart + i * 3600;
+    liqCandles.push({ time: t, open: o, high: h, low: l, close: c, volume: 1200 + (i % 5) * 200 });
+    oiPoints.push({ time: t, oi: 50000 + i * 100, oiValue: 3800000000 + i * 15000000 });
+    lsPoints.push({ time: t, longPct: 0.62, shortPct: 0.38, ratio: 1.63 });
+  }
+
+  const futuresMock = {
+    symbol: 'BTCUSDT',
+    source: 'BINANCE_FUTURES',
+    openInterest: oiPoints,
+    longShortRatio: lsPoints,
+    funding: [{ time: tStart, rate: 0.00025 }]
+  };
+
+  const obMock = {
+    source: 'BINANCE',
+    bestBid: 68650,
+    bestAsk: 68700,
+    bids: [[68650, 2.0], [63500, 950.0]], // huge whale bid wall far below at 63500
+    asks: [[68700, 2.0], [74200, 600.0]], // ask wall above at 74200
+    futuresWalls: {
+      source: 'BINANCE_FUTURES',
+      bidWalls: [{ price: 63500, qty: 800, usd: 50800000 }],
+      askWalls: [{ price: 74200, qty: 500, usd: 37100000 }]
+    }
+  };
+
+  const res = IndicatorsEngine.calculateLiquidityHeatmap(
+    liqCandles,
+    { displayMode: 'heatmap', maxLevels: 4, leverageTier: 'all', showVoids: true, showHud: true },
+    futuresMock,
+    obMock
+  );
+
+  assert.strictEqual(res.success, true, 'Liquidity Map should succeed');
+  assert.strictEqual(res.summary.dataQuality, 'LIVE_HYBRID', 'Should detect LIVE_HYBRID data quality');
+  assert(res.bins.length === 80, 'Should generate 80 price bins');
+  assert(res.matrix.length === liqCandles.length, 'Heatmap matrix should align with candle count');
+  assert(res.magnetsAbove.length > 0, 'Should detect magnets above current price');
+  assert(res.magnetsBelow.length > 0, 'Should detect magnets below current price');
+
+  // Verify swept zone (~69500-74000? Wait: above 68680 only short liquidations survive, and below 68680 swept levels down to 68000 are cleared)
+  const sweptLowBins = res.bins.filter(b => b.mid > 67800 && b.mid < 68600);
+  const maxSweptLiq = Math.max(0, ...sweptLowBins.map(b => b.longLiqUsd));
+  assert(maxSweptLiq === 0 || maxSweptLiq < res.maxBinUsd * 0.25, 'Swept long liquidation bins near 68k should be cleared');
+
+  // Verify Liquidity Void below current price down toward 63500 whale support
+  assert(res.voidBelow !== null, 'Should detect a Liquidity Void below current price above the 63500 wall');
+  assert(res.voidBelow.toPrice < res.curPrice && res.voidBelow.toPrice >= 62800, `Void target price should point near 63500, got ${res.voidBelow.toPrice}`);
+
+  // Verify high-leverage tier filter
+  const highLevRes = IndicatorsEngine.calculateLiquidityHeatmap(
+    liqCandles,
+    { leverageTier: 'high' },
+    futuresMock,
+    null
+  );
+  assert.strictEqual(highLevRes.success, true);
+  for (const m of highLevRes.magnets) {
+    assert(m.dominantLev === '50x' || m.dominantLev === '100x' || m.dominantLev === 'OB', `High tier magnet must be 50x/100x, got ${m.dominantLev}`);
+  }
+
+  console.log(`✔ Liquidity & Liquidation Map tests passed (Quality=${res.summary.dataQuality}, Magnets=${res.magnets.length}, VoidBelow=${res.voidBelow.toPrice.toFixed(0)} / -${res.voidBelow.gapPct.toFixed(1)}%)`);
+}
+
 console.log('\nAll Indicator, Math, Security & 10 Custom Indicators test suites passed successfully! 🎉');

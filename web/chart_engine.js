@@ -607,7 +607,8 @@ class ChartPane {
 
   setOrderbook(ob) {
     this.orderbook = ob;
-    if (this.options.showOrderbookWalls) {
+    const hasLiqMap = (this.indicators || []).some(i => i && i.enabled && !i.hidden && i.type === 'LIQUIDITY_MAP');
+    if (this.options.showOrderbookWalls || hasLiqMap) {
       this.render();
     }
   }
@@ -820,6 +821,14 @@ class ChartPane {
                 if (ts < min && ts >= min * 0.5) min = ts;
               }
             }
+          }
+        } else if (ind.type === 'LIQUIDITY_MAP') {
+          const liq = this._ensureLiquidityMap(ind, candles);
+          if (liq && liq.success && liq.summary) {
+            const na = liq.summary.nearestAbove;
+            const nb = liq.summary.nearestBelow;
+            if (na && na.price > max && na.price <= max * 1.15) max = na.price;
+            if (nb && nb.price < min && nb.price >= min * 0.85) min = nb.price;
           }
         }
       }
@@ -1251,6 +1260,9 @@ class ChartPane {
 
     // 2b. Subtle Watermark (Symbol & Timeframe)
     this._renderWatermark(chartArea, mainAreaH);
+
+    // 2c. Liquidity & Liquidation Map Backdrop (behind candles)
+    this._renderLiquidityMapBackdrop(activeCandles, visRange, priceRange, mainAreaH);
 
     // 3. VPVR (Volume Profile Visible Range) Overlay
     if (this.options.showVpvr) {
@@ -2242,6 +2254,11 @@ class ChartPane {
           cache.overlays.set(indKey, apex);
         }
         this._drawApexCycleOverlay(apex, candles, visRange, priceRange, areaH);
+      } else if (ind.type === 'LIQUIDITY_MAP') {
+        const liq = this._ensureLiquidityMap(ind, candles);
+        if (liq && liq.success) {
+          this._drawLiquidityMapOverlay(liq, candles, visRange, priceRange, areaH);
+        }
       }
     }
   }
@@ -2826,6 +2843,356 @@ class ChartPane {
         ctx.fillText(`Best: +${st.bestTradePct.toFixed(2)}%`, hudX + 10, hudY + 67);
         ctx.textAlign = 'right';
         ctx.fillText(`Worst: ${st.worstTradePct.toFixed(2)}%`, hudX + hudW - 10, hudY + 67);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  _ensureLiquidityMap(ind, candles) {
+    if (!ind || !candles || candles.length < 5 || typeof IndicatorsEngine === 'undefined' || typeof IndicatorsEngine.calculateLiquidityHeatmap !== 'function') {
+      return null;
+    }
+    const cache = this._ensureIndicatorCache(candles);
+    const params = ind.params || {};
+    const oiList = this._futuresMetrics?.openInterest;
+    const oiStamp = Array.isArray(oiList) && oiList.length > 0
+      ? `${this._futuresMetrics.source || ''}_${oiList.length}_${oiList[oiList.length - 1].time}`
+      : 'no_oi';
+    const obStamp = this.orderbook
+      ? `${this.orderbook.source || ''}_${this.orderbook.bestBid || 0}_${this.orderbook.bestAsk || 0}_${(this.orderbook.futuresWalls?.bidWalls?.length || 0)}`
+      : 'no_ob';
+    const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}_${oiStamp}_${obStamp}`;
+    let liq = cache.overlays.get(indKey);
+    if (!liq) {
+      liq = IndicatorsEngine.calculateLiquidityHeatmap(candles, params, this._futuresMetrics, this.orderbook);
+      cache.overlays.set(indKey, liq);
+    }
+    return liq;
+  }
+
+  _coinglassHeatColor(t, alpha = 0.85) {
+    const v = Math.max(0, Math.min(1, t));
+    let r = 18, g = 13, b = 43;
+    if (v < 0.25) {
+      const k = v / 0.25;
+      r = Math.round(18 + (59 - 18) * k);
+      g = Math.round(13 + (15 - 13) * k);
+      b = Math.round(43 + (112 - 43) * k);
+    } else if (v < 0.55) {
+      const k = (v - 0.25) / 0.30;
+      r = Math.round(59 + (13 - 59) * k);
+      g = Math.round(15 + (148 - 15) * k);
+      b = Math.round(112 + (136 - 112) * k);
+    } else if (v < 0.80) {
+      const k = (v - 0.55) / 0.25;
+      r = Math.round(13 + (34 - 13) * k);
+      g = Math.round(148 + (197 - 148) * k);
+      b = Math.round(136 + (94 - 136) * k);
+    } else {
+      const k = (v - 0.80) / 0.20;
+      r = Math.round(34 + (250 - 34) * k);
+      g = Math.round(197 + (224 - 197) * k);
+      b = Math.round(94 + (50 - 94) * k);
+    }
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  _formatUsdCompact(usd) {
+    const val = Number(usd || 0);
+    if (!isFinite(val) || val <= 0) return '$0';
+    if (val >= 1e9) return `$${(val / 1e9).toFixed(2)}B`;
+    if (val >= 1e6) return `$${(val / 1e6).toFixed(1)}M`;
+    if (val >= 1e3) return `$${(val / 1e3).toFixed(0)}K`;
+    return `$${val.toFixed(0)}`;
+  }
+
+  _renderLiquidityMapBackdrop(candles, visRange, priceRange, areaH) {
+    if (!candles || candles.length < 5 || !this.indicators) return;
+    const liqInd = this.indicators.find(i => i && i.enabled && i.overlay !== false && !i.hidden && i.type === 'LIQUIDITY_MAP');
+    if (!liqInd) return;
+
+    const liq = this._ensureLiquidityMap(liqInd, candles);
+    if (!liq || !liq.success) return;
+
+    const ctx = this.ctx;
+    const chartW = this.getChartArea().w;
+    const mode = liq.params?.displayMode || 'smart';
+
+    ctx.save();
+
+    if (mode === 'heatmap' && Array.isArray(liq.matrix) && liq.matrix.length > 0) {
+      const matMax = Math.max(1, liq.matrixMaxUsd || liq.maxBinUsd || 1);
+      const yGridTop = this.priceToY(liq.gridMax, priceRange, areaH);
+      const yGridBot = this.priceToY(liq.gridMin, priceRange, areaH);
+      const clampTop = Math.max(0, yGridTop);
+      const clampBot = Math.min(areaH, yGridBot);
+      if (clampBot > clampTop) {
+        ctx.fillStyle = 'rgba(14, 9, 34, 0.58)';
+        ctx.fillRect(0, clampTop, chartW, clampBot - clampTop);
+      }
+
+      const barW = Math.max(1, Math.ceil(this.barSpacing || 6));
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const mIdx = i - liq.startIdx;
+        if (mIdx < 0 || mIdx >= liq.matrix.length) continue;
+        const col = liq.matrix[mIdx];
+        const x = this.barIndexToX(i) - barW / 2;
+        const cellW = (i === candles.length - 1) ? Math.max(barW, chartW - x) : (barW + 0.5);
+
+        for (let b = 0; b < liq.bins.length; b++) {
+          const val = col[b];
+          if (val <= 0) continue;
+          const intensity = Math.min(1, Math.pow(val / matMax, 0.72));
+          if (intensity < 0.04) continue;
+          const bin = liq.bins[b];
+          const yTop = this.priceToY(bin.high, priceRange, areaH);
+          const yBot = this.priceToY(bin.low, priceRange, areaH);
+          if (yBot < 0 || yTop > areaH) continue;
+          const h = Math.max(1.5, yBot - yTop + 0.5);
+          ctx.fillStyle = this._coinglassHeatColor(intensity, 0.22 + intensity * 0.44);
+          ctx.fillRect(x, yTop, cellW, h);
+        }
+      }
+    } else {
+      // Clean Smart Zones Backdrop: gentle horizontal bands for top magnets + Liquidity Void regions
+      const zoneStartX = Math.floor(chartW * 0.35);
+      for (const m of (liq.magnets || [])) {
+        const yTop = this.priceToY(m.high, priceRange, areaH);
+        const yBot = this.priceToY(m.low, priceRange, areaH);
+        if (yBot < 0 || yTop > areaH) continue;
+        const bandH = Math.max(4, yBot - yTop);
+        const alpha = 0.05 + m.strength * 0.08;
+        ctx.fillStyle = m.side === 'ABOVE'
+          ? `rgba(250, 204, 21, ${alpha})`
+          : `rgba(16, 185, 129, ${alpha})`;
+        ctx.fillRect(zoneStartX, yTop, chartW - zoneStartX, bandH);
+      }
+
+      if (liq.params?.showVoids !== false) {
+        for (const vd of [liq.voidBelow, liq.voidAbove]) {
+          if (!vd) continue;
+          const y1 = this.priceToY(Math.max(vd.fromPrice, vd.toPrice), priceRange, areaH);
+          const y2 = this.priceToY(Math.min(vd.fromPrice, vd.toPrice), priceRange, areaH);
+          if (y2 < 0 || y1 > areaH) continue;
+          const topY = Math.max(0, y1);
+          const botY = Math.min(areaH, y2);
+          if (botY - topY < 6) continue;
+          ctx.fillStyle = 'rgba(139, 92, 246, 0.075)';
+          ctx.fillRect(zoneStartX, topY, chartW - zoneStartX, botY - topY);
+        }
+      }
+    }
+
+    ctx.restore();
+  }
+
+  _drawLiquidityMapOverlay(liq, candles, visRange, priceRange, areaH) {
+    if (!liq || !liq.success || !candles || candles.length === 0) return;
+
+    const ctx = this.ctx;
+    const chartW = this.getChartArea().w;
+    const isLight = (this.options.theme?.bgCanvas || '').toLowerCase() === '#ffffff';
+
+    ctx.save();
+
+    // 1. Right-Edge Coinglass Density Scale (compact 48px strip)
+    const maxProfW = Math.min(52, Math.floor(chartW * 0.14));
+    for (const bin of (liq.bins || [])) {
+      if (bin.totalUsd <= 0 || bin.intensity < 0.04) continue;
+      const yTop = this.priceToY(bin.high, priceRange, areaH);
+      const yBot = this.priceToY(bin.low, priceRange, areaH);
+      if (yBot < 0 || yTop > areaH) continue;
+      const h = Math.max(1.5, yBot - yTop);
+      const w = Math.max(3, Math.round(Math.pow(bin.intensity, 0.78) * maxProfW));
+      ctx.fillStyle = this._coinglassHeatColor(bin.intensity, 0.76);
+      ctx.fillRect(chartW - w - 2, yTop, w, h);
+    }
+
+    // 2. Key Magnet Zone Lines & Non-Overlapping Labels
+    const magnetsSorted = [...(liq.magnets || [])].sort((a, b) => b.usd - a.usd);
+    const placedLabelYs = [];
+    const minLabelGap = 19;
+    const lineStartX = Math.floor(chartW * 0.42);
+    const labelAnchorX = chartW - maxProfW - 8;
+
+    ctx.font = 'bold 9.5px JetBrains Mono, monospace';
+    ctx.textBaseline = 'middle';
+
+    for (const m of magnetsSorted) {
+      const y = this.priceToY(m.price, priceRange, areaH);
+      if (y < 8 || y > areaH - 8) continue;
+
+      const isAbove = m.side === 'ABOVE';
+      const lineCol = isAbove ? 'rgba(250, 204, 21, 0.65)' : 'rgba(52, 211, 153, 0.65)';
+      ctx.strokeStyle = lineCol;
+      ctx.lineWidth = m.strength > 0.7 ? 1.5 : 1.1;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(lineStartX, y);
+      ctx.lineTo(chartW - 4, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const collides = placedLabelYs.some(py => Math.abs(py - y) < minLabelGap);
+      if (!collides && chartW > 220) {
+        placedLabelYs.push(y);
+        const dirTag = isAbove ? 'Short' : 'Long';
+        const srcTag = m.obUsd > m.liqUsd ? 'OB' : `${m.dominantLev} ${dirTag}`;
+        const text = `🧲 ${this.formatPrice(m.price)} • ${this._formatUsdCompact(m.usd)} (${srcTag})`;
+        const txtW = ctx.measureText(text).width;
+        const pillW = txtW + 12;
+        const pillH = 16;
+        const pillX = Math.max(8, labelAnchorX - pillW);
+        const pillY = y - pillH / 2;
+
+        ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(13, 17, 28, 0.88)';
+        ctx.strokeStyle = isAbove ? '#f59e0b' : '#10b981';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') ctx.roundRect(pillX, pillY, pillW, pillH, 4);
+        else ctx.rect(pillX, pillY, pillW, pillH);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = isAbove ? (isLight ? '#b45309' : '#fde047') : (isLight ? '#047857' : '#6ee7b7');
+        ctx.fillText(text, pillX + 6, y);
+      }
+    }
+
+    // 3. Liquidity Void ("Empty Space") Labels
+    if (liq.params?.showVoids !== false && chartW > 260) {
+      for (const vd of [liq.voidBelow, liq.voidAbove]) {
+        if (!vd) continue;
+        const y1 = this.priceToY(Math.max(vd.fromPrice, vd.toPrice), priceRange, areaH);
+        const y2 = this.priceToY(Math.min(vd.fromPrice, vd.toPrice), priceRange, areaH);
+        const topY = Math.max(10, y1);
+        const botY = Math.min(areaH - 10, y2);
+        if (botY - topY < 22) continue;
+
+        const midY = (topY + botY) * 0.5;
+        const arrow = vd.direction === 'BELOW' ? '↓' : '↑';
+        const voidText = `🕳️ სიცარიელე ${arrow} ${this.formatPrice(vd.toPrice)}-მდე (-${vd.gapPct.toFixed(1)}%)`;
+        const txtW = ctx.measureText(voidText).width;
+        const pillW = txtW + 14;
+        const pillH = 18;
+        const pillX = Math.max(12, Math.floor(chartW * 0.56) - pillW / 2);
+
+        ctx.strokeStyle = 'rgba(167, 139, 250, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(pillX - 6, topY + 2);
+        ctx.lineTo(pillX - 6, botY - 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = isLight ? 'rgba(245, 243, 255, 0.94)' : 'rgba(30, 18, 62, 0.90)';
+        ctx.strokeStyle = 'rgba(167, 139, 250, 0.75)';
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') ctx.roundRect(pillX, midY - pillH / 2, pillW, pillH, 4);
+        else ctx.rect(pillX, midY - pillH / 2, pillW, pillH);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.textAlign = 'center';
+        ctx.fillStyle = isLight ? '#5b21b6' : '#ddd6fe';
+        ctx.fillText(voidText, pillX + pillW / 2, midY);
+      }
+    }
+
+    // 4. Compact Georgian Summary HUD
+    const st = liq.summary;
+    if (st && liq.params?.showHud !== false && chartW >= 340 && areaH >= 180) {
+      const hasApexHud = (this.indicators || []).some(
+        i => i && i.enabled && !i.hidden && i.type === 'APEX_CYCLE' && i.params?.showStatsHud !== false
+      );
+      const hudW = 286;
+      const hudH = 98;
+      const hudX = Math.max(10, chartW - hudW - maxProfW - 14);
+      const hudY = hasApexHud ? 116 : 12;
+
+      const hudBg = isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(11, 15, 25, 0.89)';
+      const hudBorder = isLight ? 'rgba(245, 158, 11, 0.48)' : 'rgba(250, 204, 21, 0.38)';
+      const hudTitle = isLight ? '#0f172a' : '#f1f5f9';
+      const hudMuted = isLight ? '#475569' : '#94a3b8';
+
+      ctx.fillStyle = hudBg;
+      ctx.strokeStyle = hudBorder;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') ctx.roundRect(hudX, hudY, hudW, hudH, 6);
+      else ctx.rect(hudX, hudY, hudW, hudH);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 10px JetBrains Mono, monospace';
+      ctx.fillStyle = hudTitle;
+      ctx.fillText('🧲 ლიკვიდობის რუკა', hudX + 10, hudY + 14);
+
+      const qLabel = st.dataQuality === 'LIVE_HYBRID'
+        ? 'Live Futures+OB'
+        : (st.dataQuality === 'FUTURES_LIVE' ? 'Live Futures' : (st.dataQuality === 'ORDERBOOK_LIVE' ? 'Live OB' : 'Estimated'));
+      ctx.textAlign = 'right';
+      ctx.font = '9px JetBrains Mono, monospace';
+      ctx.fillStyle = st.dataQuality === 'ESTIMATED' ? '#f59e0b' : '#10b981';
+      ctx.fillText(qLabel, hudX + hudW - 10, hudY + 14);
+
+      // Nearest Above
+      ctx.textAlign = 'left';
+      ctx.font = '9.5px JetBrains Mono, monospace';
+      ctx.fillStyle = hudMuted;
+      ctx.fillText('⬆️ ზედა მაგნიტი:', hudX + 10, hudY + 34);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = isLight ? '#b45309' : '#fde047';
+      const aboveTxt = st.nearestAbove
+        ? `${this.formatPrice(st.nearestAbove.price)} (${this._formatUsdCompact(st.nearestAbove.usd)} • +${st.nearestAbove.distPct.toFixed(1)}%)`
+        : 'არ ჩანს დიაპაზონში';
+      ctx.fillText(aboveTxt, hudX + hudW - 10, hudY + 34);
+
+      // Nearest Below
+      ctx.textAlign = 'left';
+      ctx.fillStyle = hudMuted;
+      ctx.fillText('⬇️ ქვედა მაგნიტი:', hudX + 10, hudY + 52);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = isLight ? '#047857' : '#6ee7b7';
+      const belowTxt = st.nearestBelow
+        ? `${this.formatPrice(st.nearestBelow.price)} (${this._formatUsdCompact(st.nearestBelow.usd)} • ${st.nearestBelow.distPct.toFixed(1)}%)`
+        : 'არ ჩანს დიაპაზონში';
+      ctx.fillText(belowTxt, hudX + hudW - 10, hudY + 52);
+
+      // Bias row
+      ctx.textAlign = 'left';
+      ctx.fillStyle = hudMuted;
+      ctx.fillText('⚖️ მიზიდულობა:', hudX + 10, hudY + 70);
+      ctx.textAlign = 'right';
+      let biasText = 'დაბალანსებული';
+      let biasCol = hudTitle;
+      if (st.magnetBias === 'UP') {
+        biasText = `⬆️ ზემოთ მეტია (${this._formatUsdCompact(st.totalAboveUsd)})`;
+        biasCol = isLight ? '#b45309' : '#fde047';
+      } else if (st.magnetBias === 'DOWN') {
+        biasText = `⬇️ ქვემოთ მეტია (${this._formatUsdCompact(st.totalBelowUsd)})`;
+        biasCol = isLight ? '#047857' : '#6ee7b7';
+      }
+      ctx.fillStyle = biasCol;
+      ctx.fillText(biasText, hudX + hudW - 10, hudY + 70);
+
+      // Void warning row
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 9px JetBrains Mono, monospace';
+      if (st.voidBelow) {
+        ctx.fillStyle = isLight ? '#7c3aed' : '#c4b5fd';
+        ctx.fillText(`⚠️ ქვემოთ სიცარიელეა ${this.formatPrice(st.voidBelow.toPrice)}-მდე!`, hudX + 10, hudY + 87);
+      } else if (st.voidAbove) {
+        ctx.fillStyle = isLight ? '#7c3aed' : '#c4b5fd';
+        ctx.fillText(`⚠️ ზემოთ სიცარიელეა ${this.formatPrice(st.voidAbove.toPrice)}-მდე!`, hudX + 10, hudY + 87);
+      } else {
+        ctx.fillStyle = hudMuted;
+        ctx.fillText('✅ უახლოეს ზონებში ლიკვიდობა თანაბარია', hudX + 10, hudY + 87);
       }
     }
 
@@ -5101,7 +5468,7 @@ class ChartPane {
         const isHidden = !!ind.hidden;
         const isSubpane = ind.overlay === false;
         const params = ind.params || {};
-        const color = ind.color || params.color || (ind.type === 'EMA_CROSS' ? '#38bdf8' : '#3b82f6');
+        const color = ind.color || params.color || (ind.type === 'EMA_CROSS' ? '#38bdf8' : (ind.type === 'LIQUIDITY_MAP' ? '#facc15' : '#3b82f6'));
         let label = '';
         let valText = '';
 
@@ -5113,6 +5480,9 @@ class ChartPane {
           label = `MTF EMA(${period}, ${higherTF})${isLdg ? ' (loading…)' : ''}`;
         } else if (ind.type === 'HALVING_PROFIT') {
           label = 'Bitcoin Halving Profit Cycle';
+        } else if (ind.type === 'LIQUIDITY_MAP') {
+          const modeLbl = (params.displayMode || 'smart') === 'heatmap' ? 'Heatmap' : 'Smart Zones';
+          label = `🧲 Liquidity Map (${modeLbl})`;
         } else if (ind.type === 'APEX_CYCLE') {
           const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}`;
           const apexSeries = cache.overlays.get(indKey);
@@ -5146,8 +5516,18 @@ class ChartPane {
             series = IndicatorsEngine.calculateApexCycle(candles, params);
             cache.overlays.set(indKey, series);
           }
+          if (!series && ind.type === 'LIQUIDITY_MAP') {
+            series = this._ensureLiquidityMap(ind, candles);
+          }
           let v = null;
-          if (ind.type === 'APEX_CYCLE' && series && series.success) {
+          if (ind.type === 'LIQUIDITY_MAP' && series && series.success && series.summary) {
+            const sm = series.summary;
+            const upStr = sm.nearestAbove ? `⬆️ ${this.formatPrice(sm.nearestAbove.price)}` : '';
+            const dnStr = sm.nearestBelow ? `⬇️ ${this.formatPrice(sm.nearestBelow.price)}` : '';
+            const voidStr = sm.voidBelow ? ' • 🕳️ Void↓' : (sm.voidAbove ? ' • 🕳️ Void↑' : '');
+            const joined = [upStr, dnStr].filter(Boolean).join(' / ');
+            valText = joined ? `: ${joined}${voidStr}` : '';
+          } else if (ind.type === 'APEX_CYCLE' && series && series.success) {
             const pos = series.position ? series.position[hoverIdx] : 0;
             const tr = series.trailStop ? series.trailStop[hoverIdx] : null;
             const euph = series.euphoriaActive && series.euphoriaActive[hoverIdx] ? ' 🔥' : '';

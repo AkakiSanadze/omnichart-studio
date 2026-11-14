@@ -3008,6 +3008,505 @@ const IndicatorsEngine = (function () {
     };
   }
 
+  /**
+   * Hybrid Coinglass-style Liquidity & Liquidation Map Engine.
+   * Combines:
+   * 1. Causal leveraged liquidation pools (10x/25x/50x/100x) derived from Binance Futures
+   *    Open Interest, Long/Short ratio, Funding Rate & Volume, with automatic sweep clearing
+   *    when price trades through a level.
+   * 2. Live Spot + Futures Orderbook depth & whale walls.
+   * 3. Liquidity Void ("Empty Space") detection below/above current price.
+   */
+  function calculateLiquidityHeatmap(candles, params = {}, futuresMetrics = null, orderbook = null) {
+    const emptyRes = {
+      success: false,
+      overlay: true,
+      bins: [],
+      magnets: [],
+      voidBelow: null,
+      voidAbove: null,
+      matrix: [],
+      startIdx: 0,
+      summary: null
+    };
+    if (!candles || candles.length < 5) return emptyRes;
+
+    const n = candles.length;
+    const displayMode = (params.displayMode || 'smart').toLowerCase() === 'heatmap' ? 'heatmap' : 'smart';
+    const maxLevels = Math.max(1, Math.min(10, parseInt(params.maxLevels, 10) || 4));
+    const leverageTier = (params.leverageTier || 'all').toLowerCase();
+    const showVoids = params.showVoids !== undefined ? Boolean(params.showVoids) : true;
+    const showHud = params.showHud !== undefined ? Boolean(params.showHud) : true;
+    const lookbackBars = Math.max(20, Math.min(500, parseInt(params.lookbackBars, 10) || 180));
+    const numBins = Math.max(40, Math.min(120, parseInt(params.bins, 10) || 80));
+
+    const startIdx = Math.max(0, n - lookbackBars);
+    const curPrice = candles[n - 1].close;
+    if (!isFinite(curPrice) || curPrice <= 0) return emptyRes;
+
+    // 1. Determine price grid bounds (wide enough for 10x/25x/50x/100x pools + nearby walls)
+    let rawMin = Infinity;
+    let rawMax = -Infinity;
+    let volSum = 0;
+    let quoteVolSum = 0;
+    for (let i = startIdx; i < n; i++) {
+      const c = candles[i];
+      if (!c) continue;
+      if (c.low < rawMin) rawMin = c.low;
+      if (c.high > rawMax) rawMax = c.high;
+      volSum += Math.max(0, c.volume || 0);
+      quoteVolSum += Math.max(0, (c.volume || 0) * (c.close || 0));
+    }
+    if (!isFinite(rawMin) || !isFinite(rawMax) || rawMax <= rawMin) {
+      rawMin = curPrice * 0.9;
+      rawMax = curPrice * 1.1;
+    }
+
+    const span = rawMax - rawMin;
+    const padLow = Math.max(span * 0.14, curPrice * 0.08);
+    const padHigh = Math.max(span * 0.14, curPrice * 0.08);
+    const gridMin = Math.max(curPrice * 0.0001, rawMin - padLow);
+    const gridMax = rawMax + padHigh;
+    const binSize = (gridMax - gridMin) / numBins;
+    if (binSize <= 0) return emptyRes;
+
+    const avgVol = volSum / Math.max(1, n - startIdx);
+    const avgQuoteVol = quoteVolSum / Math.max(1, n - startIdx);
+
+    const priceToBin = (p) => {
+      if (p < gridMin || p > gridMax) return -1;
+      const idx = Math.floor((p - gridMin) / binSize);
+      return idx >= numBins ? numBins - 1 : (idx < 0 ? 0 : idx);
+    };
+
+    // 2. Select leverage tiers & realistic distribution weights
+    const ALL_TIERS = [
+      { lev: 100, dist: 0.0092, weight: 0.22 },
+      { lev: 50,  dist: 0.0185, weight: 0.34 },
+      { lev: 25,  dist: 0.0375, weight: 0.28 },
+      { lev: 10,  dist: 0.0940, weight: 0.16 }
+    ];
+    let activeTiers = ALL_TIERS;
+    if (leverageTier === 'high') {
+      activeTiers = ALL_TIERS.filter(t => t.lev >= 50);
+    } else if (leverageTier === 'medium') {
+      activeTiers = ALL_TIERS.filter(t => t.lev <= 25);
+    }
+    const weightSum = activeTiers.reduce((a, t) => a + t.weight, 0) || 1;
+    const tiers = activeTiers.map(t => ({ ...t, weight: t.weight / weightSum }));
+
+    // 3. Align Binance Futures Open Interest, Long/Short Ratio & Funding Rate
+    const hasRealFutures = Boolean(
+      futuresMetrics &&
+      futuresMetrics.source === 'BINANCE_FUTURES' &&
+      Array.isArray(futuresMetrics.openInterest) &&
+      futuresMetrics.openInterest.length > 0
+    );
+    const oiList = Array.isArray(futuresMetrics?.openInterest) ? futuresMetrics.openInterest : [];
+    const lsList = Array.isArray(futuresMetrics?.longShortRatio) ? futuresMetrics.longShortRatio : [];
+    const frList = Array.isArray(futuresMetrics?.funding) ? futuresMetrics.funding : [];
+
+    // Estimate USD scale factor so volume-estimated older bars match real OI magnitude
+    const latestRealOi = oiList.length > 0 ? Number(oiList[oiList.length - 1].oiValue || 0) : 0;
+    const volToOiScale = (latestRealOi > 0 && avgQuoteVol > 0)
+      ? Math.min(2.0, Math.max(0.02, (latestRealOi * 0.0045) / avgQuoteVol))
+      : 0.14;
+
+    const longLiqUsd = new Float64Array(numBins);
+    const shortLiqUsd = new Float64Array(numBins);
+    const levAccum = Array.from({ length: numBins }, () => ({ 10: 0, 25: 0, 50: 0, 100: 0 }));
+    const matrix = [];
+
+    let oiPtr = 0;
+    let lsPtr = 0;
+    let frPtr = 0;
+    let prevOiVal = null;
+
+    const minOiTime = oiList.length > 0 ? oiList[0].time : Infinity;
+
+    for (let i = startIdx; i < n; i++) {
+      const c = candles[i];
+      if (!c) {
+        matrix.push(new Float64Array(numBins));
+        continue;
+      }
+      const cTime = c.time || 0;
+
+      while (oiPtr + 1 < oiList.length && oiList[oiPtr + 1].time <= cTime) oiPtr++;
+      while (lsPtr + 1 < lsList.length && lsList[lsPtr + 1].time <= cTime) lsPtr++;
+      while (frPtr + 1 < frList.length && frList[frPtr + 1].time <= cTime) frPtr++;
+
+      // A. Causal Sweep: clear existing liquidation pools touched by bar i's [low, high]
+      for (let b = 0; b < numBins; b++) {
+        const bLow = gridMin + b * binSize;
+        const bHigh = bLow + binSize;
+        const bMid = (bLow + bHigh) * 0.5;
+
+        if (longLiqUsd[b] > 0) {
+          if (c.low <= bLow) {
+            longLiqUsd[b] = 0;
+            levAccum[b][10] *= 0.1;
+            levAccum[b][25] *= 0.1;
+            levAccum[b][50] *= 0.1;
+            levAccum[b][100] *= 0.1;
+          } else if (c.low <= bMid) {
+            longLiqUsd[b] *= 0.25;
+          } else if (i - startIdx > 80) {
+            longLiqUsd[b] *= 0.995;
+          }
+        }
+
+        if (shortLiqUsd[b] > 0) {
+          if (c.high >= bHigh) {
+            shortLiqUsd[b] = 0;
+            levAccum[b][10] *= 0.1;
+            levAccum[b][25] *= 0.1;
+            levAccum[b][50] *= 0.1;
+            levAccum[b][100] *= 0.1;
+          } else if (c.high >= bMid) {
+            shortLiqUsd[b] *= 0.25;
+          } else if (i - startIdx > 80) {
+            shortLiqUsd[b] *= 0.995;
+          }
+        }
+      }
+
+      // B. Compute new leveraged positions opened at bar i
+      const quoteVol = Math.max(0, (c.volume || 0) * c.close);
+      const relVol = avgVol > 0 ? Math.min(2.6, Math.max(0.35, (c.volume || 0) / avgVol)) : 1.0;
+
+      // Local swing high/low bars attract concentrated stop/leverage activity
+      const prevC = i > 0 ? candles[i - 1] : null;
+      const nextC = i + 1 < n ? candles[i + 1] : null;
+      const isSwingPivot = Boolean(
+        prevC && nextC &&
+        ((c.high >= prevC.high && c.high >= nextC.high) || (c.low <= prevC.low && c.low <= nextC.low))
+      );
+      const pivotBoost = isSwingPivot ? 1.45 : 1.0;
+
+      let barBudgetUsd = quoteVol * volToOiScale * pivotBoost;
+      if (hasRealFutures && cTime >= minOiTime && oiList[oiPtr]) {
+        const curOiVal = Number(oiList[oiPtr].oiValue || 0);
+        if (curOiVal > 0) {
+          const oiDelta = prevOiVal !== null ? Math.max(0, curOiVal - prevOiVal) : 0;
+          barBudgetUsd = (curOiVal * 0.0042 * relVol + oiDelta * 0.5) * pivotBoost;
+          prevOiVal = curOiVal;
+        }
+      }
+
+      // Directional Long vs Short share
+      let longShare = 0.5;
+      if (lsList.length > 0 && lsList[lsPtr] && cTime >= lsList[0].time) {
+        const lp = Number(lsList[lsPtr].longPct);
+        if (isFinite(lp) && lp > 0.05 && lp < 0.95) longShare = lp;
+      }
+      if (c.close >= c.open) longShare += 0.05;
+      else longShare -= 0.05;
+
+      if (frList.length > 0 && frList[frPtr]) {
+        const fr = Number(frList[frPtr].rate || 0);
+        if (fr > 0.00015) longShare += 0.04;
+        else if (fr < -0.00015) longShare -= 0.04;
+      }
+      longShare = Math.min(0.74, Math.max(0.26, longShare));
+      const shortShare = 1.0 - longShare;
+
+      const longEntry = (c.low + c.close) * 0.5;
+      const shortEntry = (c.high + c.close) * 0.5;
+
+      for (const t of tiers) {
+        const pLong = longEntry * (1 - t.dist);
+        if (pLong < c.low) {
+          const bL = priceToBin(pLong);
+          if (bL >= 0) {
+            const addUsd = barBudgetUsd * longShare * t.weight;
+            longLiqUsd[bL] += addUsd;
+            levAccum[bL][t.lev] += addUsd;
+          }
+        }
+
+        const pShort = shortEntry * (1 + t.dist);
+        if (pShort > c.high) {
+          const bS = priceToBin(pShort);
+          if (bS >= 0) {
+            const addUsd = barBudgetUsd * shortShare * t.weight;
+            shortLiqUsd[bS] += addUsd;
+            levAccum[bS][t.lev] += addUsd;
+          }
+        }
+      }
+
+      const col = new Float64Array(numBins);
+      for (let b = 0; b < numBins; b++) {
+        col[b] = longLiqUsd[b] + shortLiqUsd[b];
+      }
+      matrix.push(col);
+    }
+
+    // 4. Merge Live Orderbook Depth (Spot + Futures Walls) into active bins
+    const obUsd = new Float64Array(numBins);
+    const hasLiveOb = Boolean(
+      orderbook &&
+      orderbook.source &&
+      orderbook.source !== 'SYNTHETIC' &&
+      ((Array.isArray(orderbook.bids) && orderbook.bids.length > 0) ||
+       (Array.isArray(orderbook.asks) && orderbook.asks.length > 0))
+    );
+
+    if (orderbook) {
+      const addOrderLevels = (levels, weight = 1.0) => {
+        if (!Array.isArray(levels)) return;
+        for (const lv of levels) {
+          const p = Array.isArray(lv) ? Number(lv[0]) : Number(lv.price);
+          const q = Array.isArray(lv) ? Number(lv[1]) : Number(lv.qty);
+          const usd = (lv && !Array.isArray(lv) && lv.usd !== undefined)
+            ? Number(lv.usd)
+            : (p * q);
+          if (!isFinite(p) || !isFinite(usd) || usd <= 0) continue;
+          const b = priceToBin(p);
+          if (b >= 0) {
+            obUsd[b] += usd * weight;
+          }
+        }
+      };
+
+      addOrderLevels(orderbook.bids, 1.0);
+      addOrderLevels(orderbook.asks, 1.0);
+      if (orderbook.futuresWalls) {
+        addOrderLevels(orderbook.futuresWalls.bidWalls, 1.0);
+        addOrderLevels(orderbook.futuresWalls.askWalls, 1.0);
+      }
+    }
+
+    // 5. Build final bin profiles
+    const bins = [];
+    let maxBinUsd = 0;
+    let matrixMaxUsd = 0;
+
+    for (let b = 0; b < numBins; b++) {
+      const low = gridMin + b * binSize;
+      const high = low + binSize;
+      const mid = (low + high) * 0.5;
+      // Only keep active pools on the appropriate side of current price
+      const longActive = mid < curPrice ? longLiqUsd[b] : 0;
+      const shortActive = mid > curPrice ? shortLiqUsd[b] : 0;
+      const liqUsd = longActive + shortActive;
+      const totalUsd = liqUsd + obUsd[b];
+
+      if (totalUsd > maxBinUsd) maxBinUsd = totalUsd;
+
+      let dominantLev = 'OB';
+      if (liqUsd >= obUsd[b] * 0.5) {
+        let bestLev = 50;
+        let bestVal = -1;
+        for (const levKey of [100, 50, 25, 10]) {
+          if (levAccum[b][levKey] > bestVal) {
+            bestVal = levAccum[b][levKey];
+            bestLev = levKey;
+          }
+        }
+        dominantLev = bestVal > 0 ? `${bestLev}x` : 'OB';
+      }
+
+      bins.push({
+        index: b,
+        low,
+        high,
+        mid,
+        longLiqUsd: longActive,
+        shortLiqUsd: shortActive,
+        liqUsd,
+        obUsd: obUsd[b],
+        totalUsd,
+        dominantLev,
+        intensity: 0
+      });
+    }
+
+    if (maxBinUsd > 0) {
+      for (const bin of bins) {
+        bin.intensity = bin.totalUsd / maxBinUsd;
+      }
+    }
+
+    if (matrix.length > 0) {
+      const lastCol = matrix[matrix.length - 1];
+      for (let b = 0; b < numBins; b++) {
+        lastCol[b] += obUsd[b];
+      }
+      for (let cIdx = 0; cIdx < matrix.length; cIdx++) {
+        const col = matrix[cIdx];
+        for (let b = 0; b < numBins; b++) {
+          if (col[b] > matrixMaxUsd) matrixMaxUsd = col[b];
+        }
+      }
+    }
+
+    // 6. Cluster Top Magnet Zones Above & Below current price
+    const extractMagnets = (side) => {
+      const isAbove = side === 'ABOVE';
+      const candidates = [];
+      for (let b = 0; b < numBins; b++) {
+        const bin = bins[b];
+        if (isAbove ? bin.mid <= curPrice : bin.mid >= curPrice) continue;
+        if (bin.totalUsd <= 0) continue;
+
+        const prevUsd = b > 0 ? bins[b - 1].totalUsd : 0;
+        const nextUsd = b + 1 < numBins ? bins[b + 1].totalUsd : 0;
+        const smoothed = prevUsd * 0.22 + bin.totalUsd * 0.56 + nextUsd * 0.22;
+        if (smoothed < maxBinUsd * 0.14) continue;
+
+        candidates.push({ b, smoothed, bin });
+      }
+
+      candidates.sort((a, b) => b.smoothed - a.smoothed);
+
+      const picked = [];
+      for (const cand of candidates) {
+        if (picked.length >= maxLevels) break;
+        const tooClose = picked.some(p => Math.abs(p.binIndex - cand.b) < 3);
+        if (tooClose) continue;
+
+        // Aggregate 3-bin cluster USD around the peak
+        const b0 = Math.max(0, cand.b - 1);
+        const b1 = Math.min(numBins - 1, cand.b + 1);
+        let clusterUsd = 0;
+        let clusterLiq = 0;
+        let clusterOb = 0;
+        for (let k = b0; k <= b1; k++) {
+          if (isAbove ? bins[k].mid > curPrice : bins[k].mid < curPrice) {
+            clusterUsd += bins[k].totalUsd;
+            clusterLiq += bins[k].liqUsd;
+            clusterOb += bins[k].obUsd;
+          }
+        }
+        const distPct = ((cand.bin.mid - curPrice) / curPrice) * 100;
+        picked.push({
+          binIndex: cand.b,
+          price: cand.bin.mid,
+          low: bins[b0].low,
+          high: bins[b1].high,
+          usd: clusterUsd,
+          liqUsd: clusterLiq,
+          obUsd: clusterOb,
+          side,
+          dominantLev: cand.bin.dominantLev,
+          distPct,
+          strength: maxBinUsd > 0 ? Math.min(1, cand.bin.totalUsd / maxBinUsd) : 0
+        });
+      }
+      return picked;
+    };
+
+    const magnetsAbove = extractMagnets('ABOVE');
+    const magnetsBelow = extractMagnets('BELOW');
+    const magnets = [...magnetsAbove, ...magnetsBelow];
+
+    // 7. Detect Liquidity Voids ("Empty Space") immediately above/below current price
+    const curBin = priceToBin(curPrice);
+    const strongThreshold = Math.max(maxBinUsd * 0.24, 1);
+
+    const detectVoid = (direction) => {
+      if (curBin < 0 || maxBinUsd <= 0) return null;
+      const step = direction === 'BELOW' ? -1 : 1;
+      let targetBin = -1;
+      for (let b = curBin + step; b >= 0 && b < numBins; b += step) {
+        if (bins[b].totalUsd >= strongThreshold) {
+          targetBin = b;
+          break;
+        }
+      }
+      if (targetBin < 0) return null;
+
+      const gapBins = Math.abs(targetBin - curBin) - 1;
+      if (gapBins < 3) return null;
+
+      let sumRatio = 0;
+      const startB = Math.min(curBin, targetBin) + 1;
+      const endB = Math.max(curBin, targetBin) - 1;
+      for (let b = startB; b <= endB; b++) {
+        sumRatio += bins[b].intensity;
+      }
+      const avgRatio = sumRatio / gapBins;
+      const targetPrice = direction === 'BELOW' ? bins[targetBin].high : bins[targetBin].low;
+      const gapPct = Math.abs((targetPrice - curPrice) / curPrice) * 100;
+
+      if (gapPct < 1.0 || avgRatio >= 0.18) return null;
+
+      return {
+        direction,
+        fromPrice: curPrice,
+        toPrice: targetPrice,
+        gapPct,
+        avgDensityRatio: avgRatio,
+        severity: avgRatio < 0.08 ? 'HIGH' : 'MODERATE',
+        nextMagnetUsd: bins[targetBin].totalUsd
+      };
+    };
+
+    const voidBelow = showVoids ? detectVoid('BELOW') : null;
+    const voidAbove = showVoids ? detectVoid('ABOVE') : null;
+
+    // 8. Build Summary for HUD & Legend
+    let totalAboveUsd = 0;
+    let totalBelowUsd = 0;
+    for (const bin of bins) {
+      if (bin.mid > curPrice) totalAboveUsd += bin.totalUsd;
+      else if (bin.mid < curPrice) totalBelowUsd += bin.totalUsd;
+    }
+
+    const nearestAbove = magnetsAbove.length > 0
+      ? magnetsAbove.reduce((best, m) => (m.price < best.price ? m : best), magnetsAbove[0])
+      : null;
+    const nearestBelow = magnetsBelow.length > 0
+      ? magnetsBelow.reduce((best, m) => (m.price > best.price ? m : best), magnetsBelow[0])
+      : null;
+    const strongestAbove = magnetsAbove[0] || null;
+    const strongestBelow = magnetsBelow[0] || null;
+
+    let magnetBias = 'BALANCED';
+    if (totalAboveUsd > totalBelowUsd * 1.15) magnetBias = 'UP';
+    else if (totalBelowUsd > totalAboveUsd * 1.15) magnetBias = 'DOWN';
+
+    let dataQuality = 'ESTIMATED';
+    if (hasRealFutures && hasLiveOb) dataQuality = 'LIVE_HYBRID';
+    else if (hasRealFutures) dataQuality = 'FUTURES_LIVE';
+    else if (hasLiveOb) dataQuality = 'ORDERBOOK_LIVE';
+
+    return {
+      success: true,
+      overlay: true,
+      params: { displayMode, maxLevels, leverageTier, showVoids, showHud, lookbackBars, numBins },
+      curPrice,
+      gridMin,
+      gridMax,
+      binSize,
+      maxBinUsd,
+      matrixMaxUsd: Math.max(matrixMaxUsd, maxBinUsd),
+      startIdx,
+      bins,
+      matrix,
+      magnets,
+      magnetsAbove,
+      magnetsBelow,
+      voidBelow,
+      voidAbove,
+      summary: {
+        curPrice,
+        nearestAbove,
+        nearestBelow,
+        strongestAbove,
+        strongestBelow,
+        totalAboveUsd,
+        totalBelowUsd,
+        magnetBias,
+        voidBelow,
+        voidAbove,
+        dataQuality
+      }
+    };
+  }
+
   // --- 11. Multi-Timeframe (MTF) Indicators Engine ---
 
   function getTfSeconds(tf) {
@@ -3929,6 +4428,7 @@ const IndicatorsEngine = (function () {
     calculateFundingRate,
     calculateOpenInterest,
     calculateLongShortRatio,
+    calculateLiquidityHeatmap,
     // Multi-Timeframe (MTF) Indicators
     calculateMtfEma,
     calculateMtfRsi,

@@ -605,6 +605,74 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: in
 
 # --- 2. Orderbook Depth & Liquidity Walls ---
 
+def _fetch_spot_orderbook(sym: str, limit: int = 500):
+    try:
+        lim = 500 if limit >= 100 else 100
+        url = f"https://api.binance.com/api/v3/depth?symbol={urllib.parse.quote(sym)}&limit={lim}"
+        raw = _http_get_json(url, timeout=5.0)
+        bids = [[float(p), float(q)] for p, q in (raw.get("bids") or [])]
+        asks = [[float(p), float(q)] for p, q in (raw.get("asks") or [])]
+        if bids and asks:
+            return _analyze_orderbook(sym, bids, asks, source="BINANCE")
+    except Exception:
+        pass
+
+    try:
+        url = f"https://api.bybit.com/v5/market/orderbook?category=spot&symbol={urllib.parse.quote(sym)}&limit=200"
+        res = _http_get_json(url, timeout=5.0)
+        result_obj = res.get("result") or {}
+        raw_bids = result_obj.get("b") or []
+        raw_asks = result_obj.get("a") or []
+        bids = [[float(p), float(q)] for p, q in raw_bids]
+        asks = [[float(p), float(q)] for p, q in raw_asks]
+        if bids and asks:
+            return _analyze_orderbook(sym, bids, asks, source="BYBIT")
+    except Exception:
+        pass
+    return None
+
+
+def _fetch_futures_depth_walls(sym: str):
+    """Fetch deep Binance USD-M Futures (or Bybit linear) orderbook walls for liquidity mapping."""
+    bids, asks, src = [], [], None
+    try:
+        url = f"https://fapi.binance.com/fapi/v1/depth?symbol={urllib.parse.quote(sym)}&limit=1000"
+        raw = _http_get_json(url, timeout=5.0)
+        bids = [[float(p), float(q)] for p, q in (raw.get("bids") or [])]
+        asks = [[float(p), float(q)] for p, q in (raw.get("asks") or [])]
+        if bids and asks:
+            src = "BINANCE_FUTURES"
+    except Exception:
+        bids, asks = [], []
+
+    if not bids or not asks:
+        try:
+            url = f"https://api.bybit.com/v5/market/orderbook?category=linear&symbol={urllib.parse.quote(sym)}&limit=200"
+            res = _http_get_json(url, timeout=5.0)
+            result_obj = res.get("result") or {}
+            bids = [[float(p), float(q)] for p, q in (result_obj.get("b") or [])]
+            asks = [[float(p), float(q)] for p, q in (result_obj.get("a") or [])]
+            if bids and asks:
+                src = "BYBIT_FUTURES"
+        except Exception:
+            bids, asks = [], []
+
+    if not bids or not asks:
+        return None
+
+    top_bids = sorted(bids, key=lambda x: x[0] * x[1], reverse=True)[:24]
+    top_asks = sorted(asks, key=lambda x: x[0] * x[1], reverse=True)[:24]
+    return {
+        "source": src,
+        "totalBidUsd": round(sum(b[0] * b[1] for b in bids), 2),
+        "totalAskUsd": round(sum(a[0] * a[1] for a in asks), 2),
+        "bidWalls": [{"price": p, "qty": q, "usd": round(p * q, 2)} for p, q in top_bids],
+        "askWalls": [{"price": p, "qty": q, "usd": round(p * q, 2)} for p, q in top_asks],
+        "rawBids": bids,
+        "rawAsks": asks,
+    }
+
+
 def get_orderbook_walls(symbol: str = "BTCUSDT", limit: int = 500) -> dict:
     sym = symbol.upper().strip()
     cache_key = f"ob:{sym}:{limit}"
@@ -613,31 +681,42 @@ def get_orderbook_walls(symbol: str = "BTCUSDT", limit: int = 500) -> dict:
         return cached
 
     if is_crypto_symbol(sym):
-        # 1. Primary: Binance Spot Depth (500 levels for deep aggregation)
-        try:
-            lim = 500 if limit >= 100 else 100
-            url = f"https://api.binance.com/api/v3/depth?symbol={urllib.parse.quote(sym)}&limit={lim}"
-            raw = _http_get_json(url, timeout=5.0)
-            bids = [[float(p), float(q)] for p, q in (raw.get("bids") or [])]
-            asks = [[float(p), float(q)] for p, q in (raw.get("asks") or [])]
-            if bids and asks:
-                return _cache_set(cache_key, _analyze_orderbook(sym, bids, asks, source="BINANCE"))
-        except Exception:
-            pass
+        spot_ob = None
+        fut_ob = None
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            f_spot = executor.submit(_fetch_spot_orderbook, sym, limit)
+            f_fut = executor.submit(_fetch_futures_depth_walls, sym) if limit >= 100 else None
+            try:
+                spot_ob = f_spot.result()
+            except Exception:
+                spot_ob = None
+            if f_fut is not None:
+                try:
+                    fut_ob = f_fut.result()
+                except Exception:
+                    fut_ob = None
 
-        # 2. Fallback: Bybit Spot Orderbook (up to 200 levels)
-        try:
-            url = f"https://api.bybit.com/v5/market/orderbook?category=spot&symbol={urllib.parse.quote(sym)}&limit=200"
-            res = _http_get_json(url, timeout=5.0)
-            result_obj = res.get("result") or {}
-            raw_bids = result_obj.get("b") or []
-            raw_asks = result_obj.get("a") or []
-            bids = [[float(p), float(q)] for p, q in raw_bids]
-            asks = [[float(p), float(q)] for p, q in raw_asks]
-            if bids and asks:
-                return _cache_set(cache_key, _analyze_orderbook(sym, bids, asks, source="BYBIT"))
-        except Exception:
-            pass
+        if spot_ob:
+            if fut_ob:
+                spot_ob["futuresWalls"] = {
+                    "source": fut_ob["source"],
+                    "totalBidUsd": fut_ob["totalBidUsd"],
+                    "totalAskUsd": fut_ob["totalAskUsd"],
+                    "bidWalls": fut_ob["bidWalls"],
+                    "askWalls": fut_ob["askWalls"],
+                }
+            return _cache_set(cache_key, spot_ob)
+
+        if fut_ob and fut_ob.get("rawBids") and fut_ob.get("rawAsks"):
+            ob_res = _analyze_orderbook(sym, fut_ob["rawBids"], fut_ob["rawAsks"], source=fut_ob["source"])
+            ob_res["futuresWalls"] = {
+                "source": fut_ob["source"],
+                "totalBidUsd": fut_ob["totalBidUsd"],
+                "totalAskUsd": fut_ob["totalAskUsd"],
+                "bidWalls": fut_ob["bidWalls"],
+                "askWalls": fut_ob["askWalls"],
+            }
+            return _cache_set(cache_key, ob_res)
 
     # 3. Synthetic depth around latest candle price if non-crypto or offline
     kdata = get_klines(sym, "15m", 20)
@@ -1040,17 +1119,20 @@ def get_futures_metrics(symbol: str = "BTCUSDT", metric: str = "all", interval: 
 
     limit = max(10, min(500, int(limit)))
     period_map = {
-        "1m": "5m", "3m": "5m", "5m": "5m", "15m": "15m", "30m": "30m",
-        "1h": "1h", "2h": "2h", "4h": "4h", "6h": "6h", "12h": "12h",
-        "1d": "1d", "3d": "1d", "1w": "1d", "1M": "1d"
+        "1m": "5m", "3m": "5m", "5m": "5m", "15m": "15m", "30m": "30m", "45m": "15m",
+        "1h": "1h", "2h": "2h", "3h": "1h", "4h": "4h", "6h": "6h", "12h": "12h",
+        "1d": "1d", "1D": "1d", "3d": "1d", "3D": "1d", "5d": "1d", "5D": "1d",
+        "1w": "1d", "1W": "1d", "2w": "1d", "2W": "1d",
+        "1M": "1d", "3M": "1d", "6M": "1d", "1y": "1d", "1Y": "1d"
     }
-    period = period_map.get(interval, "1h")
+    period = period_map.get(interval, period_map.get(interval.lower(), "1h"))
 
     # Map interval to approximate seconds for synthetic generation
     sec_map = {
-        "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
-        "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600, "12h": 43200,
-        "1d": 86400, "1w": 604800
+        "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "45m": 2700,
+        "1h": 3600, "2h": 7200, "3h": 10800, "4h": 14400, "6h": 21600, "12h": 43200,
+        "1d": 86400, "1D": 86400, "3d": 259200, "3D": 259200, "5d": 432000, "5D": 432000,
+        "1w": 604800, "1W": 604800, "2w": 1209600, "2W": 1209600, "1M": 2592000
     }
     step_sec = sec_map.get(interval, 3600)
 

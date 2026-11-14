@@ -610,12 +610,22 @@ def cmd_chart(args: argparse.Namespace):
                         if existing is not None:
                             existing["enabled"] = enable
                         elif enable:
+                            default_params = {}
+                            if ind_type == "LIQUIDITY_MAP":
+                                default_params = {
+                                    "displayMode": "smart",
+                                    "maxLevels": 4,
+                                    "leverageTier": "all",
+                                    "showVoids": True,
+                                    "showHud": True,
+                                    "lookbackBars": 180,
+                                }
                             inds.append({
                                 "id": f"{ind_type.lower()}_cli",
                                 "type": ind_type,
                                 "overlay": ind_type not in subpane_types,
                                 "enabled": True,
-                                "params": {}
+                                "params": default_params
                             })
             save_workspace(active_ws)
         sent = send_browser_command("TOGGLE_INDICATOR", {"type": ind_type, "enable": enable, "pane": pane_idx})
@@ -931,7 +941,7 @@ def main():
     p_c_style.add_argument("style_type", choices=["candles", "heikin", "renko", "linebreak", "line", "area"], help="Style")
 
     p_c_ind = sub_chart.add_parser("indicator", help="Toggle technical indicator on active pane")
-    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, MACD, SUPERTREND, APEX_CYCLE, SENTIMENT_EXTREME, BB, GAUSSIAN)")
+    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, MACD, SUPERTREND, APEX_CYCLE, LIQUIDITY_MAP, SENTIMENT_EXTREME, BB, GAUSSIAN)")
     p_c_ind.add_argument("--on", action="store_true", default=True, help="Turn on")
     p_c_ind.add_argument("--off", action="store_true", help="Turn off")
     p_c_ind.add_argument("--pane", type=int, default=0, help="Pane slot index")

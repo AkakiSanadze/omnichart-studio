@@ -1858,7 +1858,31 @@
         const sym = (u.searchParams.get('symbol') || 'BTCUSDT').toUpperCase().trim();
         const limit = parseInt(u.searchParams.get('limit') || '500');
 
+        const fetchFuturesWalls = async () => {
+          try {
+            const fResp = await _nativeFetch(`https://fapi.binance.com/fapi/v1/depth?symbol=${encodeURIComponent(sym)}&limit=1000`);
+            if (fResp.ok) {
+              const fRaw = await fResp.json();
+              const fBids = (fRaw.bids || []).map(b => [parseFloat(b[0]), parseFloat(b[1])]);
+              const fAsks = (fRaw.asks || []).map(a => [parseFloat(a[0]), parseFloat(a[1])]);
+              if (fBids.length && fAsks.length) {
+                const topB = [...fBids].sort((a, b) => (b[0] * b[1]) - (a[0] * a[1])).slice(0, 24);
+                const topA = [...fAsks].sort((a, b) => (b[0] * b[1]) - (a[0] * a[1])).slice(0, 24);
+                return {
+                  source: 'BINANCE_FUTURES',
+                  bidWalls: topB.map(([p, q]) => ({ price: p, qty: q, usd: Math.round(p * q * 100) / 100 })),
+                  askWalls: topA.map(([p, q]) => ({ price: p, qty: q, usd: Math.round(p * q * 100) / 100 })),
+                  rawBids: fBids,
+                  rawAsks: fAsks
+                };
+              }
+            }
+          } catch (e) {}
+          return null;
+        };
+
         if (isCryptoSymbol(sym)) {
+          const futPromise = limit >= 100 ? fetchFuturesWalls() : Promise.resolve(null);
           try {
             const bLimit = 500;
             const resp = await _nativeFetch(`https://api.binance.com/api/v3/depth?symbol=${encodeURIComponent(sym)}&limit=${bLimit}`);
@@ -1867,6 +1891,14 @@
               const bids = (raw.bids || []).map(b => [parseFloat(b[0]), parseFloat(b[1])]);
               const asks = (raw.asks || []).map(a => [parseFloat(a[0]), parseFloat(a[1])]);
               const obData = analyzeOrderbook(sym, bids, asks, 'BINANCE');
+              const futWalls = await futPromise;
+              if (futWalls) {
+                obData.futuresWalls = {
+                  source: futWalls.source,
+                  bidWalls: futWalls.bidWalls,
+                  askWalls: futWalls.askWalls
+                };
+              }
               return makeJsonResponse(obData);
             }
           } catch (e) {
@@ -1882,11 +1914,31 @@
               if (Array.isArray(byRes.b) && byRes.b.length > 0) {
                 const bids = byRes.b.map(b => [parseFloat(b[0]), parseFloat(b[1])]);
                 const asks = byRes.a.map(a => [parseFloat(a[0]), parseFloat(a[1])]);
-                return makeJsonResponse(analyzeOrderbook(sym, bids, asks, 'BYBIT'));
+                const obData = analyzeOrderbook(sym, bids, asks, 'BYBIT');
+                const futWalls = await futPromise;
+                if (futWalls) {
+                  obData.futuresWalls = {
+                    source: futWalls.source,
+                    bidWalls: futWalls.bidWalls,
+                    askWalls: futWalls.askWalls
+                  };
+                }
+                return makeJsonResponse(obData);
               }
             }
           } catch (e) {
             console.warn('Bybit depth error in static mode:', e);
+          }
+
+          const futOnly = await futPromise;
+          if (futOnly && futOnly.rawBids && futOnly.rawAsks) {
+            const obData = analyzeOrderbook(sym, futOnly.rawBids, futOnly.rawAsks, futOnly.source);
+            obData.futuresWalls = {
+              source: futOnly.source,
+              bidWalls: futOnly.bidWalls,
+              askWalls: futOnly.askWalls
+            };
+            return makeJsonResponse(obData);
           }
         }
 
@@ -2379,8 +2431,8 @@
         if (metric === 'all' || metric === 'oi' || metric === 'open_interest') {
           let oiData = [];
           try {
-            const periodMap = { '1m': '5m', '3m': '5m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '2h': '2h', '4h': '4h', '6h': '6h', '12h': '12h', '1d': '1d', '1w': '1d' };
-            const period = periodMap[interval] || '1h';
+            const periodMap = { '1m': '5m', '3m': '5m', '5m': '5m', '15m': '15m', '30m': '30m', '45m': '15m', '1h': '1h', '2h': '2h', '3h': '1h', '4h': '4h', '6h': '6h', '12h': '12h', '1d': '1d', '1D': '1d', '3d': '1d', '3D': '1d', '5d': '1d', '5D': '1d', '1w': '1d', '1W': '1d', '2w': '1d', '2W': '1d', '1M': '1d' };
+            const period = periodMap[interval] || periodMap[interval.toLowerCase()] || '1h';
             const oiResp = await _nativeFetch(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${encodeURIComponent(sym)}&period=${period}&limit=${limit}`);
             if (oiResp.ok) {
               const raw = await oiResp.json();
@@ -2411,8 +2463,8 @@
         if (metric === 'all' || metric === 'ls_ratio' || metric === 'long_short') {
           let lsData = [];
           try {
-            const periodMap = { '1m': '5m', '3m': '5m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '2h': '2h', '4h': '4h', '6h': '6h', '12h': '12h', '1d': '1d', '1w': '1d' };
-            const period = periodMap[interval] || '1h';
+            const periodMap = { '1m': '5m', '3m': '5m', '5m': '5m', '15m': '15m', '30m': '30m', '45m': '15m', '1h': '1h', '2h': '2h', '3h': '1h', '4h': '4h', '6h': '6h', '12h': '12h', '1d': '1d', '1D': '1d', '3d': '1d', '3D': '1d', '5d': '1d', '5D': '1d', '1w': '1d', '1W': '1d', '2w': '1d', '2W': '1d', '1M': '1d' };
+            const period = periodMap[interval] || periodMap[interval.toLowerCase()] || '1h';
             const lsResp = await _nativeFetch(`https://fapi.binance.com/futures/data/topLongShortAccountRatio?symbol=${encodeURIComponent(sym)}&period=${period}&limit=${limit}`);
             if (lsResp.ok) {
               const raw = await lsResp.json();
@@ -4003,6 +4055,19 @@
               ind = { id: `ind_${Date.now()}`, type: targetType, overlay: isOverlay, enabled: true, params: p.params || {} };
               targetPane.indicators.push(ind);
             }
+            if (enable && ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO', 'SENTIMENT_EXTREME', 'LIQUIDITY_MAP'].includes(targetType)) {
+              const sym = targetPane.options.symbol;
+              const tf = targetPane.options.interval;
+              if (!targetPane._futuresMetrics || targetPane._futuresMetrics.symbol !== sym || targetPane._futuresMetrics.interval !== tf) {
+                apiFetch(`/api/futures?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=200`)
+                  .then(r => r.json())
+                  .then(m => { targetPane._futuresMetrics = m; targetPane.render(); })
+                  .catch(() => {});
+              }
+              if (targetType === 'LIQUIDITY_MAP') {
+                fetchActiveOrderbook(targetPane);
+              }
+            }
             targetPane.render();
             syncIndicatorModalWithActivePane();
             if (typeof saveWorkspacePanesState === 'function') saveWorkspacePanesState();
@@ -4434,9 +4499,10 @@
       if (pane._loadReqId !== reqId) return;
       pane.setDrawings(drawings);
 
-      // 3. Fetch orderbook if crypto or active slot
+      // 3. Fetch orderbook if crypto or active slot or LIQUIDITY_MAP active
       const isActiveSlot = (pane === state.panes[state.activeSlotIndex]);
-      if (isActiveSlot || pane.options.showOrderbookWalls) {
+      const hasLiquidityMap = (pane.indicators || []).some(ind => ind && ind.type === 'LIQUIDITY_MAP' && ind.enabled);
+      if (isActiveSlot || pane.options.showOrderbookWalls || hasLiquidityMap) {
         await fetchActiveOrderbook(pane);
         if (pane._loadReqId !== reqId) return;
       }
@@ -4446,8 +4512,8 @@
       pane.setAlerts(state.alerts);
 
       // 4b. Fetch crypto derivatives futures metrics if active on pane
-      const hasFuturesInd = (pane.indicators || []).some(ind => ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO'].includes(ind.type) && ind.enabled);
-      if (hasFuturesInd && (!pane._futuresMetrics || pane._futuresMetrics.symbol !== symbol)) {
+      const hasFuturesInd = (pane.indicators || []).some(ind => ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO', 'SENTIMENT_EXTREME', 'LIQUIDITY_MAP'].includes(ind.type) && ind.enabled);
+      if (hasFuturesInd && (!pane._futuresMetrics || pane._futuresMetrics.symbol !== symbol || pane._futuresMetrics.interval !== interval)) {
         try {
           const fResp = await apiFetch(`/api/futures?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=200`);
           if (pane._loadReqId !== reqId) return;
@@ -5641,6 +5707,7 @@
       { id: 'ind-pivots', type: 'PIVOTS', overlay: true, params: { leftBars: 8, rightBars: 8 } },
       { id: 'ind-vpvr', special: 'vpvr' },
       { id: 'ind-ob-walls', special: 'obWalls' },
+      { id: 'ind-liquidity-map', type: 'LIQUIDITY_MAP', overlay: true, params: { displayMode: 'smart', maxLevels: 4, leverageTier: 'all', showVoids: true, showHud: true, lookbackBars: 180 } },
 
       // Sub-pane Oscillators (13)
       { id: 'ind-rsi', type: 'RSI', overlay: false, params: { length: 14, color: '#f7931a', overbought: 70, oversold: 30 } },
@@ -5729,12 +5796,17 @@
               getHigherTfCandlesSync(activePane.options.symbol, higherTF, () => activePane.render());
             }
 
-            if (el.checked && ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO', 'SENTIMENT_EXTREME'].includes(mapping.type)) {
-              if (!activePane._futuresMetrics || activePane._futuresMetrics.symbol !== activePane.options.symbol) {
-                apiFetch(`/api/futures?symbol=${encodeURIComponent(activePane.options.symbol)}&interval=${activePane.options.interval}&limit=200`)
+            if (el.checked && ['FUNDING_RATE', 'OPEN_INTEREST', 'LS_RATIO', 'SENTIMENT_EXTREME', 'LIQUIDITY_MAP'].includes(mapping.type)) {
+              const sym = activePane.options.symbol;
+              const tf = activePane.options.interval;
+              if (!activePane._futuresMetrics || activePane._futuresMetrics.symbol !== sym || activePane._futuresMetrics.interval !== tf) {
+                apiFetch(`/api/futures?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=200`)
                   .then(r => r.json())
                   .then(m => { activePane._futuresMetrics = m; activePane.render(); })
                   .catch(() => {});
+              }
+              if (mapping.type === 'LIQUIDITY_MAP') {
+                fetchActiveOrderbook(activePane);
               }
             }
           }
@@ -7286,6 +7358,42 @@
           <label for="ind-set-apex-tradelines" style="margin:0;cursor:pointer;">Show Trade Entry → Exit Connectors</label>
         </div>
       `;
+    } else if (type === 'LIQUIDITY_MAP') {
+      const curMode = (p.displayMode || 'smart').toLowerCase();
+      const curTier = (p.leverageTier || 'all').toLowerCase();
+      fieldsHtml += `
+        <div class="field">
+          <label>ჩვენების რეჟიმი (Display Mode)</label>
+          <select id="ind-set-liq-mode" class="form-select">
+            <option value="smart" ${curMode === 'smart' ? 'selected' : ''}>Smart Zones (სუფთა — ჩარტს არ ტვირთავს)</option>
+            <option value="heatmap" ${curMode === 'heatmap' ? 'selected' : ''}>Full Heatmap (სრული Coinglass რუკა)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>მაგნიტური დონეების რაოდენობა (თითო მხარეს)</label>
+          <input type="number" id="ind-set-liq-levels" class="form-input" min="1" max="10" value="${p.maxLevels || 4}">
+        </div>
+        <div class="field">
+          <label>ლევერიჯის ჯგუფი (Leverage Tier)</label>
+          <select id="ind-set-liq-tier" class="form-select">
+            <option value="all" ${curTier === 'all' ? 'selected' : ''}>ყველა (10x - 100x)</option>
+            <option value="high" ${curTier === 'high' ? 'selected' : ''}>მაღალი ლევერიჯი (50x - 100x)</option>
+            <option value="medium" ${curTier === 'medium' ? 'selected' : ''}>საშუალო ლევერიჯი (10x - 25x)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>ისტორიული სიღრმე (Lookback Bars)</label>
+          <input type="number" id="ind-set-liq-lookback" class="form-input" min="30" max="500" value="${p.lookbackBars || 180}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-liq-voids" ${p.showVoids !== false ? 'checked' : ''}>
+          <label for="ind-set-liq-voids" style="margin:0;cursor:pointer;">„სიცარიელის“ (Liquidity Void) ზონების ჩვენება</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-liq-hud" ${p.showHud !== false ? 'checked' : ''}>
+          <label for="ind-set-liq-hud" style="margin:0;cursor:pointer;">კუთხის საინფორმაციო დაფა (HUD)</label>
+        </div>
+      `;
     } else if (type === 'ICHIMOKU') {
       fieldsHtml += `
         <div class="field">
@@ -7591,6 +7699,19 @@
         if (showEmas !== undefined) p.showEmas = showEmas;
         if (showHud !== undefined) p.showStatsHud = showHud;
         if (showTradeLines !== undefined) p.showTradeLines = showTradeLines;
+      } else if (type === 'LIQUIDITY_MAP') {
+        const modeVal = dialog.querySelector('#ind-set-liq-mode')?.value;
+        const levelsVal = parseInt(dialog.querySelector('#ind-set-liq-levels')?.value);
+        const tierVal = dialog.querySelector('#ind-set-liq-tier')?.value;
+        const lookbackVal = parseInt(dialog.querySelector('#ind-set-liq-lookback')?.value);
+        const voidsVal = dialog.querySelector('#ind-set-liq-voids')?.checked;
+        const hudVal = dialog.querySelector('#ind-set-liq-hud')?.checked;
+        if (modeVal) p.displayMode = modeVal;
+        if (!isNaN(levelsVal)) p.maxLevels = Math.max(1, Math.min(10, levelsVal));
+        if (tierVal) p.leverageTier = tierVal;
+        if (!isNaN(lookbackVal)) p.lookbackBars = Math.max(30, Math.min(500, lookbackVal));
+        if (voidsVal !== undefined) p.showVoids = voidsVal;
+        if (hudVal !== undefined) p.showHud = hudVal;
       } else if (type === 'ICHIMOKU') {
         const c = parseInt(dialog.querySelector('#ind-set-ichi-conv')?.value);
         const b = parseInt(dialog.querySelector('#ind-set-ichi-base')?.value);
