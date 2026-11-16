@@ -3788,7 +3788,7 @@ body:not([data-theme="light"]) .tag-mtf {
     max-width: calc(100% - 66px) !important;
     font-size: 0.72rem !important;
     pointer-events: auto !important;
-    background: rgba(11, 14, 20, 0.70) !important;
+    background: var(--bg-glass, rgba(11, 14, 20, 0.70)) !important;
     backdrop-filter: blur(8px) !important;
     border-radius: 6px !important;
     padding: 2px 6px !important;
@@ -4612,24 +4612,28 @@ html, body {
   gap: 6px;
   pointer-events: auto;
   user-select: none;
-  background: rgba(15, 23, 42, 0.78);
+  background: var(--bg-glass, rgba(15, 23, 42, 0.78));
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.08));
   border-radius: 4px;
   padding: 2px 7px;
   font-family: var(--font-mono, monospace);
   font-size: 0.72rem;
-  color: var(--color-text, #94a3b8);
+  color: var(--text-muted, #94a3b8);
   transition: opacity 0.15s ease, background 0.15s ease, border-color 0.15s ease;
   max-width: calc(100% - 100px);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
 }
 
+body[data-theme="light"] .subpane-header {
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
 .subpane-header:hover {
-  background: rgba(15, 23, 42, 0.94);
-  border-color: rgba(255, 255, 255, 0.2);
-  color: #f1f5f9;
+  background: var(--bg-card, rgba(15, 23, 42, 0.94));
+  border-color: var(--border-highlight, rgba(255, 255, 255, 0.2));
+  color: var(--text-main, #f1f5f9);
 }
 
 .subpane-header.is-collapsed {
@@ -4670,7 +4674,7 @@ html, body {
 
 .subpane-label {
   font-size: 11px;
-  color: #cbd5e1;
+  color: var(--text-main, #cbd5e1);
   font-weight: 500;
 }
 
@@ -4679,7 +4683,7 @@ html, body {
   align-items: center;
   gap: 2px;
   margin-left: 6px;
-  opacity: 0.6;
+  opacity: 0.7;
   transition: opacity 0.15s ease;
 }
 
@@ -4690,7 +4694,7 @@ html, body {
 .btn-sub-tool {
   background: transparent;
   border: none;
-  color: #94a3b8;
+  color: var(--text-muted, #94a3b8);
   cursor: pointer;
   padding: 2px 4px;
   font-size: 11px;
@@ -4704,19 +4708,19 @@ html, body {
 }
 
 .btn-sub-tool:hover {
-  background: rgba(255, 255, 255, 0.15);
-  color: #ffffff;
+  background: var(--bg-card-hover, rgba(255, 255, 255, 0.15));
+  color: var(--text-main, #ffffff);
 }
 
 .btn-sub-tool.sub-tool-active {
-  background: rgba(59, 130, 246, 0.25);
-  color: #60a5fa;
-  border: 1px solid rgba(59, 130, 246, 0.4);
+  background: var(--color-accent-soft, rgba(59, 130, 246, 0.25));
+  color: var(--color-accent, #60a5fa);
+  border: 1px solid var(--color-accent, rgba(59, 130, 246, 0.4));
 }
 
 .btn-sub-tool.danger:hover {
-  background: rgba(239, 68, 68, 0.25);
-  color: #ef4444;
+  background: rgba(239, 68, 68, 0.18);
+  color: var(--color-bearish, #ef4444);
 }
 
 /* --- Portfolio Dashboard (Dock Panel) --- */
