@@ -82,7 +82,6 @@
     syncCrosshair: true,
     syncSymbol: false,
     syncTimeframe: false,
-    cleanChartFullscreen: false,
     panes: [], // Array of ChartPane instances
     paneConfigs: [
       {
@@ -2888,76 +2887,23 @@
     // Start background poller for watchlist tickers & open trades evaluation
     startPollingLoops();
 
-    // Clean Chart Fullscreen (only active chart, no indicators)
-    function setCleanChartFullscreen(enabled, opts = {}) {
-      const next = !!enabled;
-      const skipNativeFullscreen = !!opts.skipNativeFullscreen;
-      state.cleanChartFullscreen = next;
-      document.body.classList.toggle('clean-chart-fullscreen', next);
-
-      if (next) {
-        try { closeAllMobileSheets(); } catch (_) {}
+    function syncMaximizeChartBtn() {
+      const btn = document.getElementById('btn-maximize-chart');
+      const activePane = state.panes[state.activeSlotIndex];
+      if (btn) {
+        btn.classList.toggle('active', !!(activePane && activePane.mainPaneMaximized));
       }
-
-      state.panes.forEach(p => {
-        if (p && typeof p.setCleanChartMode === 'function') {
-          p.setCleanChartMode(next);
-        }
-      });
-
-      const headerBtn = document.getElementById('btn-clean-fullscreen');
-      if (headerBtn) {
-        headerBtn.classList.toggle('active', next);
-      }
-
-      if (!skipNativeFullscreen) {
-        if (next) {
-          if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-            try {
-              const p = document.documentElement.requestFullscreen();
-              if (p && typeof p.catch === 'function') p.catch(() => {});
-            } catch (_) {}
-          }
-          showToast('მხოლოდ ჩარტი ფულ-სქრინზე (გასვლა: Esc)', 'info', 1800);
-        } else if (document.fullscreenElement && document.exitFullscreen) {
-          try {
-            const p = document.exitFullscreen();
-            if (p && typeof p.catch === 'function') p.catch(() => {});
-          } catch (_) {}
-        }
-      }
-
-      requestAnimationFrame(() => {
-        state.panes.forEach(p => {
-          if (p) {
-            p.resize();
-            p.render();
-          }
-        });
-        setTimeout(() => {
-          state.panes.forEach(p => {
-            if (p) {
-              p.resize();
-              p.render();
-            }
-          });
-        }, 120);
-      });
     }
 
-    function toggleCleanChartFullscreen() {
-      setCleanChartFullscreen(!state.cleanChartFullscreen);
+    function toggleMaximizeMainChart() {
+      const activePane = state.panes[state.activeSlotIndex];
+      if (!activePane || typeof activePane.toggleMaximizeMainPane !== 'function') return;
+      activePane.toggleMaximizeMainPane();
+      syncMaximizeChartBtn();
     }
 
-    // Store references for setupTopToolbar & keyboard handlers
-    state._setCleanChartFullscreen = setCleanChartFullscreen;
-    state._toggleCleanChartFullscreen = toggleCleanChartFullscreen;
-
-    document.addEventListener('fullscreenchange', () => {
-      if (!document.fullscreenElement && state.cleanChartFullscreen) {
-        setCleanChartFullscreen(false, { skipNativeFullscreen: true });
-      }
-    });
+    state._syncMaximizeChartBtn = syncMaximizeChartBtn;
+    state._toggleMaximizeMainChart = toggleMaximizeMainChart;
 
     // Hook global app interface for pro_features.js
     window.OmniStudioApp = {
@@ -2970,8 +2916,7 @@
       loadTrades,
       loadAlerts,
       loadWorkspaces,
-      setCleanChartFullscreen,
-      toggleCleanChartFullscreen,
+      toggleMaximizeMainChart,
       switchSymbolOnActivePane: (sym, tf) => {
         const p = state.panes[state.activeSlotIndex];
         if (!p) return;
@@ -3233,10 +3178,10 @@
         if (btnMagnet) btnMagnet.classList.toggle('active', !!pane.options.magnetMode);
       };
 
-      // Clean Chart Fullscreen toggle from legend button
-      pane.onCleanFullscreenToggle = () => {
-        if (typeof state._toggleCleanChartFullscreen === 'function') {
-          state._toggleCleanChartFullscreen();
+      // Sync header maximize button when toggled from chart legend
+      pane.onMainPaneMaximizeChange = () => {
+        if (typeof state._syncMaximizeChartBtn === 'function') {
+          state._syncMaximizeChartBtn();
         }
       };
 
@@ -5424,20 +5369,12 @@
       }
     });
 
-    // Clean Chart Fullscreen toggle (only active chart, no indicators)
-    const cleanFsBtn = document.getElementById('btn-clean-fullscreen');
-    if (cleanFsBtn) {
-      cleanFsBtn.addEventListener('click', () => {
-        if (typeof state._toggleCleanChartFullscreen === 'function') {
-          state._toggleCleanChartFullscreen();
-        }
-      });
-    }
-    const exitCleanFsBtn = document.getElementById('btn-exit-clean-fullscreen');
-    if (exitCleanFsBtn) {
-      exitCleanFsBtn.addEventListener('click', () => {
-        if (typeof state._setCleanChartFullscreen === 'function') {
-          state._setCleanChartFullscreen(false);
+    // Maximize Main Chart Pane (collapse bottom indicator subpanes, keep overlay indicators & UI)
+    const maxChartBtn = document.getElementById('btn-maximize-chart');
+    if (maxChartBtn) {
+      maxChartBtn.addEventListener('click', () => {
+        if (typeof state._toggleMaximizeMainChart === 'function') {
+          state._toggleMaximizeMainChart();
         }
       });
     }
@@ -11027,11 +10964,11 @@
         return;
       }
 
-      // Alt+F: Toggle Clean Chart Fullscreen (only chart, no indicators)
+      // Alt+F: Maximize / Restore Main Chart Pane (collapse bottom indicator subpanes)
       if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'f' || e.key === 'F')) {
         e.preventDefault();
-        if (typeof state._toggleCleanChartFullscreen === 'function') {
-          state._toggleCleanChartFullscreen();
+        if (typeof state._toggleMaximizeMainChart === 'function') {
+          state._toggleMaximizeMainChart();
         }
         return;
       }
@@ -11040,10 +10977,11 @@
 
       const activePane = state.panes[state.activeSlotIndex];
 
-      // Escape: exit clean chart fullscreen or reset tool to cursor / deselect
+      // Escape: reset tool / deselect, or restore maximized main chart pane
       if (e.key === 'Escape') {
-        if (state.cleanChartFullscreen && typeof state._setCleanChartFullscreen === 'function') {
-          state._setCleanChartFullscreen(false);
+        if (activePane && activePane.mainPaneMaximized && activePane.activeTool === 'cursor' && !activePane.selectedDrawing) {
+          activePane.setMainPaneMaximized(false);
+          if (typeof state._syncMaximizeChartBtn === 'function') state._syncMaximizeChartBtn();
           return;
         }
         if (activePane) {
