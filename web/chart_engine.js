@@ -257,6 +257,7 @@ class ChartPane {
     this.draggedSubpaneIdx = -1;
     this.activePanSubpaneIdx = -1;
     this.maximizedSubpaneId = null;
+    this.cleanChartMode = false;
     this._lastSubpaneLayouts = [];
     this._lastSubpaneH = 0;
     this._lastMainAreaH = 0;
@@ -276,6 +277,7 @@ class ChartPane {
     this.onSymbolChange = null;
     this.onToolReset = null;
     this.onReplayExit = null;
+    this.onCleanFullscreenToggle = null;
 
     this._initDOM();
     this._attachEvents();
@@ -604,6 +606,13 @@ class ChartPane {
     this.render();
   }
 
+  setCleanChartMode(enabled) {
+    const next = !!enabled;
+    if (this.cleanChartMode === next) return;
+    this.cleanChartMode = next;
+    this.render();
+  }
+
   setCustomScriptResults(res) {
     this.customScriptResults = res;
     this.render();
@@ -723,7 +732,7 @@ class ChartPane {
 
     // Include active overlay indicators (Gaussian Channel, Bollinger Bands, Keltner, Donchian)
     // within visible range so channels are never clipped at screen edges
-    if (this.indicators && this.indicators.length > 0 && min !== Infinity && max !== -Infinity) {
+    if (!this.cleanChartMode && this.indicators && this.indicators.length > 0 && min !== Infinity && max !== -Infinity) {
       const cache = this._ensureIndicatorCache(candles);
       for (const ind of this.indicators) {
         if (!ind.enabled || ind.overlay === false || ind.hidden) continue;
@@ -924,6 +933,13 @@ class ChartPane {
 
   _computeSubpaneLayouts() {
     const chartArea = this.getChartArea();
+    if (this.cleanChartMode) {
+      return {
+        mainAreaH: Math.max(35, chartArea.h),
+        layouts: [],
+        subpanes: []
+      };
+    }
     const subpanes = (this.indicators || []).filter(ind => ind && ind.enabled && ind.overlay === false && !ind.hidden);
     if (this.customScriptResults && this.customScriptResults.success && this.customScriptResults.overlay === false && !this.customScriptResults.hidden) {
       subpanes.push({
@@ -1266,7 +1282,9 @@ class ChartPane {
     this._renderWatermark(chartArea, mainAreaH);
 
     // 2c. Liquidity & Liquidation Map Backdrop (behind candles)
-    this._renderLiquidityMapBackdrop(activeCandles, visRange, priceRange, mainAreaH);
+    if (!this.cleanChartMode) {
+      this._renderLiquidityMapBackdrop(activeCandles, visRange, priceRange, mainAreaH);
+    }
 
     // 3. VPVR (Volume Profile Visible Range) Overlay
     if (this.options.showVpvr && !this.options.hideVpvr) {
@@ -1290,7 +1308,9 @@ class ChartPane {
     this._renderLivePriceLine(activeCandles, priceRange, mainAreaH, chartArea);
 
     // 7. Overlay Indicators (EMA, BB, VWAP, SuperTrend, Pivots)
-    this._renderOverlayIndicators(activeCandles, visRange, priceRange, mainAreaH);
+    if (!this.cleanChartMode) {
+      this._renderOverlayIndicators(activeCandles, visRange, priceRange, mainAreaH);
+    }
 
     // 7b. Compare Symbol Overlay
     if (this.compareSeries && this.compareSeries.length > 0) {
@@ -1298,7 +1318,7 @@ class ChartPane {
     }
 
     // 8. Custom Script Plots (Overlay & Shapes)
-    if (this.customScriptResults && this.customScriptResults.success && this.customScriptResults.overlay !== false) {
+    if (!this.cleanChartMode && this.customScriptResults && this.customScriptResults.success && this.customScriptResults.overlay !== false) {
       this._renderCustomScriptOverlay(activeCandles, visRange, priceRange, mainAreaH);
     }
 
@@ -6692,6 +6712,17 @@ class ChartPane {
         return;
       }
 
+      const cleanFsBtn = e.target.closest('[data-legend-action="clean-fullscreen"]');
+      if (cleanFsBtn) {
+        e.stopPropagation();
+        if (typeof this.onCleanFullscreenToggle === 'function') {
+          this.onCleanFullscreenToggle(this);
+        } else {
+          this.setCleanChartMode(!this.cleanChartMode);
+        }
+        return;
+      }
+
       const symbolBtn = e.target.closest('.legend-symbol');
       if (symbolBtn) {
         e.stopPropagation();
@@ -6774,7 +6805,7 @@ class ChartPane {
       ? `${diff >= 0 ? '+' : ''}${diffPct}%`
       : `${diff >= 0 ? '+' : ''}${this.formatPrice(diff)} (${diffPct}%)`;
 
-    const activeInds = (this.indicators || []).filter(ind => ind && ind.enabled);
+    const activeInds = this.cleanChartMode ? [] : (this.indicators || []).filter(ind => ind && ind.enabled);
     const overlayInds = activeInds.filter(ind => ind.overlay !== false);
     const hiddenSubpanes = activeInds.filter(ind => ind.overlay === false && ind.hidden);
     const legendInds = [...overlayInds, ...hiddenSubpanes];
@@ -6811,6 +6842,12 @@ class ChartPane {
     const ohlcToggleBtn = `
       <button class="legend-tool-btn ${this.ohlcHidden ? 'active-dim' : ''}" data-legend-action="toggle-ohlc" title="${this.ohlcHidden ? 'OHLC ინფორმაციის ჩვენება' : 'OHLC ინფორმაციის დამალვა'}">
         ${this.ohlcHidden ? `${ChartPane.ICONS.eyeOff} OHLC` : 'OHLC'}
+      </button>
+    `;
+
+    const cleanFullscreenBtn = `
+      <button class="legend-tool-btn legend-clean-fs-btn ${this.cleanChartMode ? 'active-clean' : ''}" data-legend-action="clean-fullscreen" title="${this.cleanChartMode ? 'ჩვეულებრივ რეჟიმში დაბრუნება (Esc)' : 'მხოლოდ ჩარტი ინდიკატორების გარეშე ფულ-სქრინზე (Alt+F)'}">
+        ${this.cleanChartMode ? '❐' : '⛶'}
       </button>
     `;
 
@@ -7029,6 +7066,7 @@ class ChartPane {
       this.ohlcHidden ? 'OH' : 'OS',
       this.crosshair.active ? 'CA' : 'CN',
       this.legendCollapsed ? 'LC' : 'LE',
+      this.cleanChartMode ? 'CM' : 'NM',
       anyVisible ? 'AV' : 'AH',
       this.indValuesHidden ? 'VH' : 'VS',
       legendInds.length,
@@ -7073,6 +7111,7 @@ class ChartPane {
         ${ohlcToggleBtn}
         ${ohlcHtml}
         ${collapseBtnHtml}
+        ${cleanFullscreenBtn}
       </div>
     `;
 

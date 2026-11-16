@@ -82,6 +82,7 @@
     syncCrosshair: true,
     syncSymbol: false,
     syncTimeframe: false,
+    cleanChartFullscreen: false,
     panes: [], // Array of ChartPane instances
     paneConfigs: [
       {
@@ -2887,6 +2888,77 @@
     // Start background poller for watchlist tickers & open trades evaluation
     startPollingLoops();
 
+    // Clean Chart Fullscreen (only active chart, no indicators)
+    function setCleanChartFullscreen(enabled, opts = {}) {
+      const next = !!enabled;
+      const skipNativeFullscreen = !!opts.skipNativeFullscreen;
+      state.cleanChartFullscreen = next;
+      document.body.classList.toggle('clean-chart-fullscreen', next);
+
+      if (next) {
+        try { closeAllMobileSheets(); } catch (_) {}
+      }
+
+      state.panes.forEach(p => {
+        if (p && typeof p.setCleanChartMode === 'function') {
+          p.setCleanChartMode(next);
+        }
+      });
+
+      const headerBtn = document.getElementById('btn-clean-fullscreen');
+      if (headerBtn) {
+        headerBtn.classList.toggle('active', next);
+      }
+
+      if (!skipNativeFullscreen) {
+        if (next) {
+          if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+            try {
+              const p = document.documentElement.requestFullscreen();
+              if (p && typeof p.catch === 'function') p.catch(() => {});
+            } catch (_) {}
+          }
+          showToast('მხოლოდ ჩარტი ფულ-სქრინზე (გასვლა: Esc)', 'info', 1800);
+        } else if (document.fullscreenElement && document.exitFullscreen) {
+          try {
+            const p = document.exitFullscreen();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+          } catch (_) {}
+        }
+      }
+
+      requestAnimationFrame(() => {
+        state.panes.forEach(p => {
+          if (p) {
+            p.resize();
+            p.render();
+          }
+        });
+        setTimeout(() => {
+          state.panes.forEach(p => {
+            if (p) {
+              p.resize();
+              p.render();
+            }
+          });
+        }, 120);
+      });
+    }
+
+    function toggleCleanChartFullscreen() {
+      setCleanChartFullscreen(!state.cleanChartFullscreen);
+    }
+
+    // Store references for setupTopToolbar & keyboard handlers
+    state._setCleanChartFullscreen = setCleanChartFullscreen;
+    state._toggleCleanChartFullscreen = toggleCleanChartFullscreen;
+
+    document.addEventListener('fullscreenchange', () => {
+      if (!document.fullscreenElement && state.cleanChartFullscreen) {
+        setCleanChartFullscreen(false, { skipNativeFullscreen: true });
+      }
+    });
+
     // Hook global app interface for pro_features.js
     window.OmniStudioApp = {
       state,
@@ -2898,6 +2970,8 @@
       loadTrades,
       loadAlerts,
       loadWorkspaces,
+      setCleanChartFullscreen,
+      toggleCleanChartFullscreen,
       switchSymbolOnActivePane: (sym, tf) => {
         const p = state.panes[state.activeSlotIndex];
         if (!p) return;
@@ -3157,6 +3231,13 @@
         if (cursorBtn) cursorBtn.classList.add('active');
         const btnMagnet = document.getElementById('btn-magnet-toggle');
         if (btnMagnet) btnMagnet.classList.toggle('active', !!pane.options.magnetMode);
+      };
+
+      // Clean Chart Fullscreen toggle from legend button
+      pane.onCleanFullscreenToggle = () => {
+        if (typeof state._toggleCleanChartFullscreen === 'function') {
+          state._toggleCleanChartFullscreen();
+        }
       };
 
       // Reset replay controls when exitReplay called
@@ -5342,6 +5423,24 @@
         showToast('Snapshot export failed', 'error');
       }
     });
+
+    // Clean Chart Fullscreen toggle (only active chart, no indicators)
+    const cleanFsBtn = document.getElementById('btn-clean-fullscreen');
+    if (cleanFsBtn) {
+      cleanFsBtn.addEventListener('click', () => {
+        if (typeof state._toggleCleanChartFullscreen === 'function') {
+          state._toggleCleanChartFullscreen();
+        }
+      });
+    }
+    const exitCleanFsBtn = document.getElementById('btn-exit-clean-fullscreen');
+    if (exitCleanFsBtn) {
+      exitCleanFsBtn.addEventListener('click', () => {
+        if (typeof state._setCleanChartFullscreen === 'function') {
+          state._setCleanChartFullscreen(false);
+        }
+      });
+    }
 
     // Fullscreen toggle
     document.getElementById('btn-fullscreen').addEventListener('click', () => {
@@ -10928,12 +11027,25 @@
         return;
       }
 
+      // Alt+F: Toggle Clean Chart Fullscreen (only chart, no indicators)
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'f' || e.key === 'F')) {
+        e.preventDefault();
+        if (typeof state._toggleCleanChartFullscreen === 'function') {
+          state._toggleCleanChartFullscreen();
+        }
+        return;
+      }
+
       if (isInput) return; // Don't intercept typing in inputs/textareas
 
       const activePane = state.panes[state.activeSlotIndex];
 
-      // Escape: reset tool to cursor or deselect
+      // Escape: exit clean chart fullscreen or reset tool to cursor / deselect
       if (e.key === 'Escape') {
+        if (state.cleanChartFullscreen && typeof state._setCleanChartFullscreen === 'function') {
+          state._setCleanChartFullscreen(false);
+          return;
+        }
         if (activePane) {
           activePane.activeTool = 'cursor';
           activePane.currentDrawing = null;

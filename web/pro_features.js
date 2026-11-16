@@ -916,6 +916,7 @@
         { title: '⚖ Compare Symbol with Active Chart', category: 'Action', icon: '⚖', action: () => document.getElementById('btn-compare-symbol')?.click() },
         { title: '📦 Full Backup Workspace JSON', category: 'Action', icon: '📦', action: () => document.getElementById('btn-export-backup')?.click() },
         { title: '🧲 Toggle Magnet Mode', category: 'Action', icon: '🧲', action: () => document.getElementById('btn-magnet-toggle')?.click() },
+        { title: '⛶ Clean Chart Fullscreen (No Indicators, Alt+F)', category: 'Action', icon: '⛶', action: () => window.OmniStudioApp?.toggleCleanChartFullscreen?.() },
         { title: '⛶ Toggle Fullscreen', category: 'Action', icon: '⛶', action: () => document.getElementById('btn-fullscreen')?.click() }
       ];
 
