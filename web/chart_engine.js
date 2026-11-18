@@ -5162,6 +5162,32 @@ class ChartPane {
     const indKey = `${ind.id || ind.type}_${JSON.stringify(ind.params || {})}`;
     const closes = cache.closes;
 
+    if (type === 'KDJ') {
+      let res = cache.subpanes.get(indKey);
+      if (!res) {
+        res = IndicatorsEngine.kdj(
+          candles,
+          _readParam(ind.params, ['period', 'length', 'ilong'], 9),
+          _readParam(ind.params, ['signal', 'smooth', 'isig'], 3)
+        );
+        cache.subpanes.set(indKey, res);
+      }
+      let minVal = 0, maxVal = 100;
+      const vStart = visRange?.start || 0;
+      const vEnd = visRange?.end || candles.length - 1;
+      for (let i = vStart; i <= vEnd; i++) {
+        for (const arr of [res.k, res.d, res.j]) {
+          const v = arr ? arr[i] : null;
+          if (v !== null && v !== undefined && !isNaN(v)) {
+            if (v < minVal) minVal = v;
+            if (v > maxVal) maxVal = v;
+          }
+        }
+      }
+      const pad = Math.max(2, (maxVal - minVal) * 0.06);
+      return { min: minVal - pad, max: maxVal + pad, isOscillator: true };
+    }
+
     if (type.includes('MACD')) {
       let res = cache.subpanes.get(indKey);
       if (!res) {
@@ -5706,6 +5732,69 @@ class ChartPane {
         }
         ctx.stroke();
         ctx.restore();
+      } else if (ind.type === 'KDJ') {
+        let res = cache.subpanes.get(indKey);
+        if (!res) {
+          res = IndicatorsEngine.kdj(
+            candles,
+            _readParam(ind.params, ['period', 'length', 'ilong'], 9),
+            _readParam(ind.params, ['signal', 'smooth', 'isig'], 3)
+          );
+          cache.subpanes.set(indKey, res);
+        }
+        const bounds = this._getSubpaneNaturalBounds(ind, candles, visRange);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, topY, chartW, h);
+        ctx.clip();
+
+        // Optional pJ > pD background tinting
+        if (ind.params?.showBg !== false) {
+          const stripW = Math.max(1, this.barSpacing);
+          for (let i = visRange.start; i <= visRange.end; i++) {
+            const jVal = res.j[i];
+            const dVal = res.d[i];
+            if (jVal === null || dVal === null || isNaN(jVal) || isNaN(dVal)) continue;
+            const x = this.barIndexToX(i);
+            ctx.fillStyle = jVal > dVal ? 'rgba(16, 185, 129, 0.11)' : 'rgba(239, 68, 68, 0.11)';
+            ctx.fillRect(x - stripW / 2, topY, stripW, h);
+          }
+        }
+
+        // Reference Lines (80 / 50 / 20)
+        const ob = _readParam(ind.params, ['overbought', 'obLevel'], 80);
+        const os = _readParam(ind.params, ['oversold', 'osLevel'], 20);
+        const yOb = this._getSubpaneValY(ob, bounds.min, bounds.max, topY, botY, h, ind);
+        const y50 = this._getSubpaneValY(50, bounds.min, bounds.max, topY, botY, h, ind);
+        const yOs = this._getSubpaneValY(os, bounds.min, bounds.max, topY, botY, h, ind);
+
+        ctx.strokeStyle = theme.refLine || theme.gridColor || '#334155';
+        ctx.setLineDash([3, 3]);
+        this._drawRefHLine(yOb, chartW);
+        this._drawRefHLine(y50, chartW);
+        this._drawRefHLine(yOs, chartW);
+
+        // Draw helper for %K, %D, %J lines
+        const drawKdjLine = (series, color, width) => {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = width;
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          let started = false;
+          for (let i = visRange.start; i <= visRange.end; i++) {
+            const v = series[i];
+            if (v === null || isNaN(v)) continue;
+            const x = this.barIndexToX(i);
+            const y = this._getSubpaneValY(v, bounds.min, bounds.max, topY, botY, h, ind);
+            if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+          }
+          ctx.stroke();
+        };
+
+        drawKdjLine(res.k, ind.params?.kColor || '#f97316', 1.5);
+        drawKdjLine(res.d, ind.params?.dColor || '#84cc16', 1.5);
+        drawKdjLine(res.j, ind.params?.jColor || '#d946ef', 1.8);
+        ctx.restore();
       } else if (ind.type === 'CCI') {
         let cciVals = cache.subpanes.get(indKey);
         if (!cciVals) {
@@ -6092,6 +6181,23 @@ class ChartPane {
     ctx.beginPath();
     ctx.rect(0, topY, chartW, h);
     ctx.clip();
+
+    // 0. Per-bar background colors (e.g. KDJ pJ > pD)
+    for (const bg of (res.bgcolors || [])) {
+      if (bg && Array.isArray(bg.color)) {
+        const stripW = Math.max(1, this.barSpacing);
+        for (let i = visRange.start; i <= visRange.end; i++) {
+          const col = bg.color[i];
+          if (!col) continue;
+          const x = this.barIndexToX(i);
+          ctx.fillStyle = col;
+          ctx.fillRect(x - stripW / 2, topY, stripW, h);
+        }
+      } else if (bg && typeof bg.color === 'string') {
+        ctx.fillStyle = bg.color;
+        ctx.fillRect(0, topY, chartW, h);
+      }
+    }
 
     // 1. Shaded Level Fills (e.g. Danger / Boiling / Accumulation zones)
     for (const f of (res.fills || [])) {
@@ -7309,6 +7415,7 @@ class ChartPane {
         FUNDING_RATE: `Futures Funding Rate (8h)${this._futuresMetrics && this._futuresMetrics.source === 'SYNTHETIC_ESTIMATE' ? ' · ESTIMATED' : ''}`,
         OPEN_INTEREST: `Futures Open Interest (OI)${this._futuresMetrics && this._futuresMetrics.source === 'SYNTHETIC_ESTIMATE' ? ' · ESTIMATED' : ''}`,
         LS_RATIO: `Futures Long/Short Ratio${this._futuresMetrics && this._futuresMetrics.source === 'SYNTHETIC_ESTIMATE' ? ' · ESTIMATED' : ''}`,
+        KDJ: `KDJ (${_readParam(ind.params, ['period', 'length', 'ilong'], 9)}, ${_readParam(ind.params, ['signal', 'smooth', 'isig'], 3)})`,
         CUSTOM: String(ind.name || 'Custom Script'),
         MTF_RSI: (() => {
           const higherTF = ind.params?.higherTF || '1h';
@@ -7395,6 +7502,27 @@ class ChartPane {
           const k = stoch.k[hoverIdx];
           const d = stoch.d[hoverIdx];
           valText = k !== null && !isNaN(k) ? `: %K ${k.toFixed(1)} | %D ${d ? d.toFixed(1) : '--'}` : '';
+        } else if (ind.type === 'KDJ') {
+          let kdjRes = cache.subpanes.get(indKey);
+          if (!kdjRes) {
+            kdjRes = IndicatorsEngine.kdj(
+              candles,
+              _readParam(ind.params, ['period', 'length', 'ilong'], 9),
+              _readParam(ind.params, ['signal', 'smooth', 'isig'], 3)
+            );
+            cache.subpanes.set(indKey, kdjRes);
+          }
+          const k = kdjRes.k[hoverIdx];
+          const d = kdjRes.d[hoverIdx];
+          const j = kdjRes.j[hoverIdx];
+          if (k !== null && !isNaN(k)) {
+            const dStr = (d !== null && !isNaN(d)) ? d.toFixed(1) : '--';
+            const jStr = (j !== null && !isNaN(j)) ? j.toFixed(1) : '--';
+            const bias = (j !== null && d !== null) ? (j > d ? ' 🟢' : ' 🔴') : '';
+            valText = isMobile
+              ? `: K ${k.toFixed(0)} D ${d !== null ? d.toFixed(0) : '-'} J ${j !== null ? j.toFixed(0) : '-'}${bias}`
+              : `: K ${k.toFixed(1)} | D ${dStr} | J ${jStr}${bias}`;
+          }
         } else if (ind.type === 'CCI') {
           let cciVals = cache.subpanes.get(indKey);
           if (!cciVals) {

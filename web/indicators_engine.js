@@ -812,8 +812,11 @@ const IndicatorsEngine = (function () {
     const trimmed = (code || '').trim();
 
     // Fast-path dispatcher for user custom Pine indicators (only when raw Pine Script syntax is provided)
-    const isPineScript = trimmed.includes('//@version') || trimmed.includes('// @version') || trimmed.startsWith('indicator(');
+    const isPineScript = trimmed.includes('//@version') || trimmed.includes('// @version') || trimmed.startsWith('indicator(') || trimmed.includes('study(');
     if (isPineScript) {
+      if (trimmed.includes('GM_V2_KDJ') || trimmed.includes('study("KDJ') || trimmed.includes("study('KDJ") || (trimmed.includes('bcwsma') && trimmed.includes('pJ'))) {
+        return calculateKDJ(candles, params);
+      }
       if (trimmed.includes('Adaptive EFV Indicator') || trimmed.includes('AdaptEFV')) {
         return calculateAdaptiveEFV(candles, params);
       }
@@ -946,6 +949,8 @@ const IndicatorsEngine = (function () {
       stochastic: (candlesSrc, len, k, d) => stochastic(candlesSrc && candlesSrc.length && candlesSrc[0].high ? candlesSrc : candles, len || 14, k || 3, d || 3),
       stochrsi: (s, rsiLen, stochLen, k, d) => stochRsi(s, rsiLen, stochLen, k, d),
       stochRsi: (s, rsiLen, stochLen, k, d) => stochRsi(s, rsiLen, stochLen, k, d),
+      bcwsma: (s, len, m) => bcwsma(s, len, m),
+      kdj: (period, signal) => kdj(candles, period || 9, signal || 3),
       cci: (src, len) => cci(Array.isArray(src) && src.length && src[0].high ? src : candles, typeof src === 'number' ? src : len),
       mfi: (src, len) => mfi(Array.isArray(src) && src.length && src[0].high ? src : candles, typeof src === 'number' ? src : len),
       change: (s, len) => change(s, len),
@@ -1021,6 +1026,8 @@ const IndicatorsEngine = (function () {
       crossunder: (s1, s2) => crossunder(s1, s2),
       cross: (s1, s2) => cross(s1, s2),
       stoch: (src, h, l, len) => stoch(src, h, l, len),
+      bcwsma: (s, len, m) => bcwsma(s, len, m),
+      kdj: (period, signal) => kdj(candles, period || 9, signal || 3),
       change: (s, len) => change(s, len),
       accdist: () => accdist(candles),
       roc: (s, len) => roc(s, len),
@@ -1539,6 +1546,98 @@ const IndicatorsEngine = (function () {
     const k = sma(rawK, smoothK);
     const d = sma(k, smoothD);
     return { k, d };
+  }
+
+  // BitcoinWisdom / Chinese-style Weighted Moving Average (bcwsma)
+  function bcwsma(series, length = 3, weight = 1) {
+    if (!series || !series.length) return [];
+    const n = series.length;
+    const res = new Array(n).fill(null);
+    const l = Math.max(1, Number(length) || 3);
+    const m = (weight !== undefined && weight !== null && !isNaN(Number(weight))) ? Number(weight) : 1;
+    let prev = 0;
+    for (let i = 0; i < n; i++) {
+      const v = series[i];
+      if (v === null || v === undefined || isNaN(v)) {
+        res[i] = null;
+        continue;
+      }
+      const cur = (m * v + (l - m) * prev) / l;
+      res[i] = cur;
+      prev = cur;
+    }
+    return res;
+  }
+
+  // KDJ Indicator (@iamaltcoin / BitcoinWisdom style)
+  function kdj(candles, period = 9, signal = 3) {
+    if (!candles || !candles.length) return { k: [], d: [], j: [], rsv: [] };
+    const n = candles.length;
+    const p = Math.max(1, Number(period) || 9);
+    const s = Math.max(1, Number(signal) || 3);
+    const rsv = new Array(n).fill(null);
+    for (let i = p - 1; i < n; i++) {
+      let maxH = -Infinity;
+      let minL = Infinity;
+      for (let j = 0; j < p; j++) {
+        const c = candles[i - j];
+        if (c.high > maxH) maxH = c.high;
+        if (c.low < minL) minL = c.low;
+      }
+      const range = maxH - minL;
+      rsv[i] = range === 0 ? 50 : 100 * ((candles[i].close - minL) / range);
+    }
+    const k = bcwsma(rsv, s, 1);
+    const d = bcwsma(k, s, 1);
+    const j = new Array(n).fill(null);
+    for (let i = 0; i < n; i++) {
+      if (k[i] !== null && d[i] !== null) {
+        j[i] = 3 * k[i] - 2 * d[i];
+      }
+    }
+    return { k, d, j, rsv };
+  }
+
+  function calculateKDJ(candles, params = {}) {
+    if (!candles || candles.length === 0) {
+      return { success: true, overlay: false, k: [], d: [], j: [], rsv: [], plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: [] };
+    }
+    const period = Number(params.period || params.length || params.ilong) || 9;
+    const signal = Number(params.signal || params.smooth || params.isig) || 3;
+    const { k, d, j, rsv } = kdj(candles, period, signal);
+    const bgcolors = candles.map((_, i) => {
+      if (j[i] !== null && d[i] !== null) {
+        return j[i] > d[i] ? 'rgba(16, 185, 129, 0.14)' : 'rgba(239, 68, 68, 0.14)';
+      }
+      return null;
+    });
+    const buySignals = crossover(j, d);
+    const sellSignals = crossunder(j, d);
+    return {
+      success: true,
+      overlay: false,
+      k, d, j, rsv,
+      plots: [
+        { name: '%K', color: params.kColor || '#f97316', width: 1.6, series: k },
+        { name: '%D', color: params.dColor || '#84cc16', width: 1.5, series: d },
+        { name: '%J', color: params.jColor || '#d946ef', width: 1.8, series: j }
+      ],
+      hlines: [
+        { value: Number(params.overbought) || 80, color: '#ef4444', dashed: true, label: '80' },
+        { value: 50, color: '#475569', dashed: true, label: '50' },
+        { value: Number(params.oversold) || 20, color: '#10b981', dashed: true, label: '20' }
+      ],
+      bands: [],
+      shapes: [],
+      lines: [],
+      labels: [],
+      fills: [],
+      bgcolors: [{ color: bgcolors }],
+      alertConditions: [],
+      buySignals,
+      sellSignals,
+      closeSignals: new Array(candles.length).fill(false)
+    };
   }
 
   // Internal Wilder RMA (Running Moving Average)
@@ -6067,6 +6166,9 @@ const IndicatorsEngine = (function () {
     rsi,
     stochastic,
     stochRsi,
+    bcwsma,
+    kdj,
+    calculateKDJ,
     macd,
     cci,
     williamsR,

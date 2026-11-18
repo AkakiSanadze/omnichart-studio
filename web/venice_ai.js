@@ -496,6 +496,16 @@
                 indicatorsSummary.push(`Stoch RSI: K=${lastK.toFixed(1)}, D=${dStr}`);
               }
             }
+          } else if (type === 'KDJ' && typeof IndicatorsEngine !== 'undefined' && IndicatorsEngine.kdj) {
+            const period = ind.params?.period || ind.params?.length || 9;
+            const signal = ind.params?.signal || ind.params?.smooth || 3;
+            const res = IndicatorsEngine.kdj(candles, period, signal);
+            const lastK = res.k[res.k.length - 1];
+            const lastD = res.d[res.d.length - 1];
+            const lastJ = res.j[res.j.length - 1];
+            if (lastK !== undefined && lastK !== null && lastD !== null && lastJ !== null) {
+              indicatorsSummary.push(`KDJ(${period},${signal}): K=${lastK.toFixed(1)}, D=${lastD.toFixed(1)}, J=${lastJ.toFixed(1)} (${lastJ > lastD ? '🟢 Bullish J>D' : '🔴 Bearish J<=D'})`);
+            }
           }
         } catch (indErr) {
           console.warn(`Indicator evaluation warning (${type}):`, indErr);

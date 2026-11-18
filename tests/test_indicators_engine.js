@@ -1161,4 +1161,80 @@ console.log('Testing OmniChart Indicators Engine...');
   console.log(`✔ Market Cipher Suite tests passed (MC_A dots=${mcA.greenDot.filter(Boolean).length}, MC_B dots=${dotCount}, MC_SR S/R ok, MC_DBSI Bull=${bLast}/Bear=${sLast})`);
 }
 
+// --- Test KDJ Indicator (@iamaltcoin / bcwsma) ---
+{
+  // 1) bcwsma recursive formula: (m * s + (l - m) * nz(_bcwsma[1])) / l
+  const bcOut = IndicatorsEngine.bcwsma([null, 60, 90, 30], 3, 1);
+  assert.strictEqual(bcOut[0], null);
+  assert(Math.abs(bcOut[1] - 20) < 1e-9, `bcwsma[1] expected 20, got ${bcOut[1]}`);
+  assert(Math.abs(bcOut[2] - (90 + 2 * 20) / 3) < 1e-9, `bcwsma[2] mismatch`);
+  assert(Math.abs(bcOut[3] - (30 + 2 * bcOut[2]) / 3) < 1e-9, `bcwsma[3] mismatch`);
+
+  // 2) kdj(candles, 9, 3) calculation & J = 3*K - 2*D identity
+  const kdjCandles = [];
+  for (let i = 0; i < 60; i++) {
+    const base = 100 + Math.sin(i * 0.35) * 15 + i * 0.25;
+    kdjCandles.push({
+      time: 1700000000 + i * 3600,
+      open: base - 1,
+      high: base + 3,
+      low: base - 3,
+      close: base + Math.cos(i * 0.4) * 2,
+      volume: 1000
+    });
+  }
+  const res = IndicatorsEngine.kdj(kdjCandles, 9, 3);
+  assert.strictEqual(res.k.length, 60);
+  assert.strictEqual(res.d.length, 60);
+  assert.strictEqual(res.j.length, 60);
+  assert.strictEqual(res.k[7], null, 'Indices before period-1 should be null');
+  for (let i = 8; i < 60; i++) {
+    assert(typeof res.k[i] === 'number' && !isNaN(res.k[i]), `K[${i}] should be finite`);
+    assert(typeof res.d[i] === 'number' && !isNaN(res.d[i]), `D[${i}] should be finite`);
+    assert(typeof res.j[i] === 'number' && !isNaN(res.j[i]), `J[${i}] should be finite`);
+    const expectedJ = 3 * res.k[i] - 2 * res.d[i];
+    assert(Math.abs(res.j[i] - expectedJ) < 1e-9, `J = 3*K - 2*D violated at ${i}`);
+  }
+
+  // 3) Direct Pine Script execution for both @iamaltcoin KDJ variants
+  const pine1 = `
+    study("KDJ", shorttitle="KDJ")
+    ilong = input(9, title="period")
+    isig = input(3, title="signal")
+    bcwsma(s,l,m) =>
+        _bcwsma = (_m*_s+(_l-_m)*nz(_bcwsma[1]))/_l
+        _bcwsma
+    c = close
+    h = highest(high, ilong)
+    l = lowest(low,ilong)
+    RSV = 100*((c-l)/(h-l))
+    pK = bcwsma(RSV, isig, 1)
+    pD = bcwsma(pK, isig, 1)
+    pJ = 3 * pK-2 * pD
+    plot(pK, color= #1E88E5,transp=0)
+    plot(pD, color=#FF6F00,transp=0)
+    plot(pJ, color=black,transp=0)
+    bgcolor(pJ>pD? green : red, transp=75)
+    h0 = hline(80)
+    h1 = hline(20)
+  `;
+  const pine2 = `
+    // @author iamaltcoin
+    study("KDJ Indicator - @iamaltcoin", shorttitle="GM_V2_KDJ")
+    ilong = input(9, title="period")
+    isig = input(3, title="signal")
+    pJ = 3 * pK-2 * pD
+  `;
+  for (const pineCode of [pine1, pine2]) {
+    const out = IndicatorsEngine.runCustomScript(pineCode, kdjCandles);
+    assert.strictEqual(out.success, true, 'Pine KDJ fast-path should succeed');
+    assert.strictEqual(out.overlay, false, 'KDJ should render in subpane');
+    assert.strictEqual(out.plots.length, 3, 'KDJ should return 3 plots (%K, %D, %J)');
+    assert(out.bgcolors && out.bgcolors.length === 1 && Array.isArray(out.bgcolors[0].color), 'KDJ should return per-bar bgcolors');
+    assert(Math.abs(out.plots[2].series[59] - res.j[59]) < 1e-9, 'Pine KDJ %J must match IndicatorsEngine.kdj');
+  }
+
+  console.log(`✔ KDJ Indicator (@iamaltcoin / bcwsma) tests passed (K=${res.k[59].toFixed(1)}, D=${res.d[59].toFixed(1)}, J=${res.j[59].toFixed(1)})`);
+}
+
 console.log('\nAll Indicator, Math, Security & 19 Custom Indicators test suites passed successfully! 🎉');

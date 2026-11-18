@@ -4141,7 +4141,7 @@
           const targetPane = state.panes[state.activeSlotIndex];
           if (targetPane && targetType) {
             const isSubpaneType = [
-              'RSI', 'MTF_RSI', 'MACD', 'STOCH_RSI', 'ATR', 'OBV', 'STOCH', 'CCI',
+              'RSI', 'MTF_RSI', 'MACD', 'STOCH_RSI', 'KDJ', 'ATR', 'OBV', 'STOCH', 'CCI',
               'WILLIAMS_R', 'ADX', 'MFI', 'AO', 'CMF', 'FUNDING_RATE', 'OPEN_INTEREST',
               'LS_RATIO', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT',
               'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2',
@@ -5997,6 +5997,7 @@
       { id: 'ind-rsi', type: 'RSI', overlay: false, params: { length: 14, color: '#f7931a', overbought: 70, oversold: 30 } },
       { id: 'ind-stoch', type: 'STOCH', overlay: false, params: { period: 14, smoothK: 3, smoothD: 3 } },
       { id: 'ind-stoch-rsi', type: 'STOCH_RSI', overlay: false, params: { rsiPeriod: 14, stochPeriod: 14, kSmooth: 3, dSmooth: 3 } },
+      { id: 'ind-kdj', type: 'KDJ', overlay: false, params: { period: 9, signal: 3, overbought: 80, oversold: 20, kColor: '#f97316', dColor: '#84cc16', jColor: '#d946ef', showBg: true } },
       { id: 'ind-macd', type: 'MACD', overlay: false, params: { fast: 12, slow: 26, signal: 9 } },
       { id: 'ind-cci', type: 'CCI', overlay: false, params: { length: 20 } },
       { id: 'ind-williams-r', type: 'WILLIAMS_R', overlay: false, params: { length: 14 } },
@@ -6109,6 +6110,7 @@
         RSI: '#f7931a',
         STOCH: '#38bdf8',
         STOCH_RSI: '#a855f7',
+        KDJ: '#d946ef',
         MACD: '#3b82f6',
         SENTIMENT_EXTREME: '#ef4444',
         CVD_ABSORPTION: '#06b6d4',
@@ -6145,6 +6147,7 @@
         MTF_EMA: `MTF EMA (${p.period || 50})`,
         MTF_RSI: `MTF RSI (${p.period || 14})`,
         STOCH_RSI: 'Stoch RSI',
+        KDJ: `KDJ (${p.period || p.length || 9}, ${p.signal || p.smooth || 3})`,
         WILLIAMS_R: 'Williams %R'
       };
       let label = friendlyNames[type];
@@ -6878,6 +6881,13 @@
             const res = IndicatorsEngine.stochRsi(closes, rP, sP, k, d);
             indColumns.push({ label: `Stoch RSI %K(${rP})`, values: res.k });
             indColumns.push({ label: `Stoch RSI %D(${rP})`, values: res.d });
+          } else if (type === 'KDJ') {
+            const p = params.period || params.length || 9;
+            const s = params.signal || params.smooth || 3;
+            const res = IndicatorsEngine.kdj(candles, p, s);
+            indColumns.push({ label: `KDJ %K(${p},${s})`, values: res.k });
+            indColumns.push({ label: `KDJ %D(${p},${s})`, values: res.d });
+            indColumns.push({ label: `KDJ %J(${p},${s})`, values: res.j });
           } else if (type === 'ATR') {
             const p = params.length || 14;
             indColumns.push({ label: `ATR(${p})`, values: IndicatorsEngine.atr(candles, p) });
@@ -8495,6 +8505,45 @@
           <input type="number" id="ind-set-stoch-dsm" class="form-input" min="1" max="50" value="${p.smoothD || p.dPeriod || 3}">
         </div>
       `;
+    } else if (type === 'KDJ') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Period (ilong)</label>
+          <input type="number" id="ind-set-kdj-period" class="form-input" min="1" max="100" value="${p.period || p.length || 9}">
+        </div>
+        <div class="field">
+          <label>Signal Smoothing (isig)</label>
+          <input type="number" id="ind-set-kdj-signal" class="form-input" min="1" max="50" value="${p.signal || p.smooth || 3}">
+        </div>
+        <div class="field">
+          <label>Overbought Level</label>
+          <input type="number" id="ind-set-kdj-ob" class="form-input" min="50" max="100" value="${p.overbought ?? 80}">
+        </div>
+        <div class="field">
+          <label>Oversold Level</label>
+          <input type="number" id="ind-set-kdj-os" class="form-input" min="0" max="50" value="${p.oversold ?? 20}">
+        </div>
+        <div class="field">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="ind-set-kdj-bg" ${p.showBg !== false ? 'checked' : ''}>
+            <span>Show J &gt; D Background</span>
+          </label>
+        </div>
+        <div class="field" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+          <div>
+            <label>%K Color</label>
+            <input type="color" id="ind-set-kdj-kcol" class="form-input" value="${p.kColor || '#f97316'}" style="padding:2px;height:34px;">
+          </div>
+          <div>
+            <label>%D Color</label>
+            <input type="color" id="ind-set-kdj-dcol" class="form-input" value="${p.dColor || '#84cc16'}" style="padding:2px;height:34px;">
+          </div>
+          <div>
+            <label>%J Color</label>
+            <input type="color" id="ind-set-kdj-jcol" class="form-input" value="${p.jColor || '#d946ef'}" style="padding:2px;height:34px;">
+          </div>
+        </div>
+      `;
     } else if (type === 'EMA_CROSS') {
       fieldsHtml += `
         <div class="field">
@@ -8863,6 +8912,23 @@
         if (!isNaN(per)) { p.period = per; p.kPeriod = per; }
         if (!isNaN(k)) { p.smoothK = k; p.smooth = k; }
         if (!isNaN(d)) { p.smoothD = d; p.dPeriod = d; }
+      } else if (type === 'KDJ') {
+        const per = parseInt(dialog.querySelector('#ind-set-kdj-period')?.value);
+        const sig = parseInt(dialog.querySelector('#ind-set-kdj-signal')?.value);
+        const ob = parseFloat(dialog.querySelector('#ind-set-kdj-ob')?.value);
+        const os = parseFloat(dialog.querySelector('#ind-set-kdj-os')?.value);
+        const bgEl = dialog.querySelector('#ind-set-kdj-bg');
+        const kCol = dialog.querySelector('#ind-set-kdj-kcol')?.value;
+        const dCol = dialog.querySelector('#ind-set-kdj-dcol')?.value;
+        const jCol = dialog.querySelector('#ind-set-kdj-jcol')?.value;
+        if (!isNaN(per)) { p.period = per; p.length = per; }
+        if (!isNaN(sig)) { p.signal = sig; p.smooth = sig; }
+        if (!isNaN(ob)) p.overbought = ob;
+        if (!isNaN(os)) p.oversold = os;
+        if (bgEl) p.showBg = !!bgEl.checked;
+        if (kCol) p.kColor = kCol;
+        if (dCol) p.dColor = dCol;
+        if (jCol) p.jColor = jCol;
       } else if (type === 'EMA_CROSS') {
         const f = parseInt(dialog.querySelector('#ind-set-cross-fast')?.value);
         const s = parseInt(dialog.querySelector('#ind-set-cross-slow')?.value);

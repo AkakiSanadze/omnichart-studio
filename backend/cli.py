@@ -587,7 +587,7 @@ def cmd_chart(args: argparse.Namespace):
         enable = not args.off
         pane_idx = args.pane if args.pane is not None else 0
         subpane_types = {
-            "RSI", "STOCH", "STOCH_RSI", "MACD", "CCI", "WILLIAMS_R", "ADX",
+            "RSI", "STOCH", "STOCH_RSI", "KDJ", "MACD", "CCI", "WILLIAMS_R", "ADX",
             "ATR", "MFI", "AO", "CMF", "OBV", "SENTIMENT_EXTREME", "ADAPT_EFV",
             "FRACTAL_HARMONIC", "BOILING_POINT", "BTC_CONFLUENCE",
             "BTC_CONFLUENCE_PI", "GLOBAL_LIQUIDITY", "GLOBAL_M2", "UVOV",
@@ -689,6 +689,17 @@ def cmd_chart(args: argparse.Namespace):
                             elif ind_type == "MC_DBSI":
                                 default_params = {
                                     "showHud": True,
+                                }
+                            elif ind_type == "KDJ":
+                                default_params = {
+                                    "period": 9,
+                                    "signal": 3,
+                                    "overbought": 80,
+                                    "oversold": 20,
+                                    "kColor": "#f97316",
+                                    "dColor": "#84cc16",
+                                    "jColor": "#d946ef",
+                                    "showBg": True,
                                 }
                             inds.append({
                                 "id": f"{ind_type.lower()}_cli",
@@ -1011,7 +1022,7 @@ def main():
     p_c_style.add_argument("style_type", choices=["candles", "heikin", "renko", "linebreak", "line", "area"], help="Style")
 
     p_c_ind = sub_chart.add_parser("indicator", help="Toggle technical indicator on active pane")
-    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, MACD, SUPERTREND, APEX_CYCLE, LIQUIDITY_MAP, EMA21_DIV, SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE, MC_A, MC_B, MC_SR, MC_DBSI, SENTIMENT_EXTREME, BB, GAUSSIAN)")
+    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, KDJ, MACD, SUPERTREND, APEX_CYCLE, LIQUIDITY_MAP, EMA21_DIV, SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE, MC_A, MC_B, MC_SR, MC_DBSI, SENTIMENT_EXTREME, BB, GAUSSIAN)")
     p_c_ind.add_argument("--on", action="store_true", default=True, help="Turn on")
     p_c_ind.add_argument("--off", action="store_true", help="Turn off")
     p_c_ind.add_argument("--pane", type=int, default=0, help="Pane slot index")
