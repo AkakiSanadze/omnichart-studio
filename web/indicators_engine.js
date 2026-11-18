@@ -2109,8 +2109,6 @@ const IndicatorsEngine = (function () {
       }
     }
 
-    const signalLine = ema(customOsc, sigLen);
-
     return {
       success: true,
       overlay: false,
@@ -2544,7 +2542,6 @@ const IndicatorsEngine = (function () {
       }
     }
 
-    const signalLine = ema(uvov, 5);
     const longSignals = crossover(uvov, os);
     const shortSignals = crossunder(uvov, ob);
 
@@ -4513,7 +4510,7 @@ const IndicatorsEngine = (function () {
 
     const emaArr = ema(closes, emaLength);
     const atrArr = atr(candles, 14);
-    const rsiArr = rsi(candles, 14);
+    const rsiArr = rsi(closes, 14);
     const volSmaArr = sma(vols, 20);
 
     const highStretchPct = new Array(n).fill(null);
@@ -4527,11 +4524,33 @@ const IndicatorsEngine = (function () {
     const lowerExtremeBand = new Array(n).fill(null);
     const tension = new Array(n).fill(0); // +0..+100 upward stretch, -0..-100 downward stretch
 
-    const percentileVal = (arr, pct) => {
-      if (!arr || arr.length === 0) return 0;
-      const sorted = arr.slice().sort((a, b) => a - b);
-      const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((pct / 100) * (sorted.length - 1))));
-      return sorted[idx];
+    const upBuf = new Float64Array(Math.max(1, lookback));
+    const dnBuf = new Float64Array(Math.max(1, lookback));
+    const percentileFromBuf = (buf, len, pct) => {
+      if (len <= 0) return 0;
+      const targetIdx = Math.min(len - 1, Math.max(0, Math.floor((pct / 100) * (len - 1))));
+      let left = 0;
+      let right = len - 1;
+      while (left < right) {
+        const pivot = buf[(left + right) >> 1];
+        let l = left;
+        let r = right;
+        while (l <= r) {
+          while (buf[l] < pivot) l++;
+          while (buf[r] > pivot) r--;
+          if (l <= r) {
+            const tmp = buf[l];
+            buf[l] = buf[r];
+            buf[r] = tmp;
+            l++;
+            r--;
+          }
+        }
+        if (targetIdx <= r) right = r;
+        else if (targetIdx >= l) left = l;
+        else break;
+      }
+      return buf[targetIdx];
     };
 
     for (let i = 0; i < n; i++) {
@@ -4551,15 +4570,17 @@ const IndicatorsEngine = (function () {
       lowStretchAtr[i] = (e - lows[i]) / a;
 
       const wStart = Math.max(0, i - lookback + 1);
-      const posUp = [];
-      const posDn = [];
+      let upCount = 0;
+      let dnCount = 0;
       for (let j = wStart; j <= i; j++) {
-        if (highStretchPct[j] !== null && highStretchPct[j] > 0) posUp.push(highStretchPct[j]);
-        if (lowStretchPct[j] !== null && lowStretchPct[j] > 0) posDn.push(lowStretchPct[j]);
+        const hVal = highStretchPct[j];
+        if (hVal !== null && hVal > 0) upBuf[upCount++] = hVal;
+        const lVal = lowStretchPct[j];
+        if (lVal !== null && lVal > 0) dnBuf[dnCount++] = lVal;
       }
 
-      const upCut = Math.max(atrPctFloor, posUp.length >= 12 ? percentileVal(posUp, extremePercentile) : atrPctFloor * 1.35);
-      const dnCut = Math.max(atrPctFloor, posDn.length >= 12 ? percentileVal(posDn, extremePercentile) : atrPctFloor * 1.35);
+      const upCut = Math.max(atrPctFloor, upCount >= 12 ? percentileFromBuf(upBuf, upCount, extremePercentile) : atrPctFloor * 1.35);
+      const dnCut = Math.max(atrPctFloor, dnCount >= 12 ? percentileFromBuf(dnBuf, dnCount, extremePercentile) : atrPctFloor * 1.35);
 
       upperCutoffPct[i] = upCut;
       lowerCutoffPct[i] = dnCut;

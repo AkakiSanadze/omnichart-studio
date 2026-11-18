@@ -29,8 +29,8 @@
     // --- 1. Backup & Restore Manager ---
     setupBackupRestore() {
       const btnExport = document.getElementById('btn-export-backup');
-      const btnImportTrigger = document.getElementById('btn-import-backup-trigger') || document.getElementById('btn-import-backup');
-      const fileInput = document.getElementById('file-restore-backup') || document.getElementById('input-restore-backup');
+      const btnImportTrigger = document.getElementById('btn-import-backup');
+      const fileInput = document.getElementById('input-restore-backup');
 
       if (btnExport) {
         btnExport.addEventListener('click', async () => {
@@ -123,7 +123,7 @@
 
     // --- 2. Smart Alerts 2.0 & Browser Notifications ---
     setupSmartAlerts() {
-      const btnNotif = document.getElementById('btn-request-browser-notify') || document.getElementById('btn-request-notifications');
+      const btnNotif = document.getElementById('btn-request-browser-notify');
       const notifyStatus = document.getElementById('browser-notify-status');
       const btnTestSound = document.getElementById('btn-test-alert-sound');
       const btnClearHistory = document.getElementById('btn-clear-alert-history');
@@ -387,8 +387,8 @@
           }
 
           return `
-            <tr style="cursor: pointer; border-bottom: 1px solid rgba(255,255,255,0.04);" data-sym="${esc(d.symbol)}">
-              <td style="font-weight: 700; color: #f8fafc;">${esc(d.symbol)}</td>
+            <tr style="cursor: pointer; border-bottom: 1px solid var(--border-color);" data-sym="${esc(d.symbol)}">
+              <td style="font-weight: 700; color: var(--text-main);">${esc(d.symbol)}</td>
               <td style="font-family: monospace;">$${d.price >= 1 ? d.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : d.price.toFixed(4)}</td>
               <td style="color: ${chgColor}; font-weight: 600;" title="Bar change (${tfSelect ? tfSelect.value : '1D'}): ${d.barChg >= 0 ? '+' : ''}${d.barChg.toFixed(2)}%${d.chgIsApprox ? ' (Approx 24h)' : ''}">${chgSign}${d.chg24h.toFixed(2)}%</td>
               <td style="color: ${rsiBadgeColor}; font-weight: 600;">${d.rsi !== null ? d.rsi.toFixed(1) : '--'}</td>
@@ -636,14 +636,15 @@
           const allTrades = await resp.json();
           const closedTrades = (allTrades || []).filter(t => t.status === 'CLOSED');
 
+          const getTradePnl = (t) => Number(t.realized_pnl ?? t.realizedPnl ?? 0);
           // 1. Overall stats
           const totalCount = closedTrades.length;
-          const wins = closedTrades.filter(t => (t.realized_pnl || 0) > 0);
-          const losses = closedTrades.filter(t => (t.realized_pnl || 0) < 0);
+          const wins = closedTrades.filter(t => getTradePnl(t) > 0);
+          const losses = closedTrades.filter(t => getTradePnl(t) < 0);
           const winRate = totalCount > 0 ? (wins.length / totalCount) * 100 : 0;
-          const totalPnl = closedTrades.reduce((acc, t) => acc + (t.realized_pnl || 0), 0);
-          const grossProfit = wins.reduce((acc, t) => acc + (t.realized_pnl || 0), 0);
-          const grossLoss = Math.abs(losses.reduce((acc, t) => acc + (t.realized_pnl || 0), 0));
+          const totalPnl = closedTrades.reduce((acc, t) => acc + getTradePnl(t), 0);
+          const grossProfit = wins.reduce((acc, t) => acc + getTradePnl(t), 0);
+          const grossLoss = Math.abs(losses.reduce((acc, t) => acc + getTradePnl(t), 0));
           const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : (grossProfit > 0 ? 99.9 : 0);
 
           if (totalTradesEl) totalTradesEl.textContent = totalCount;
@@ -668,11 +669,12 @@
             tags.forEach(tg => { tagStats[tg] = { count: 0, wins: 0, pnl: 0 }; });
 
             closedTrades.forEach(t => {
-              const tg = t.setup_tag || 'Other';
+              const tg = t.setup_tag || t.setupTag || 'Other';
+              const tpnl = getTradePnl(t);
               if (!tagStats[tg]) tagStats[tg] = { count: 0, wins: 0, pnl: 0 };
               tagStats[tg].count++;
-              if ((t.realized_pnl || 0) > 0) tagStats[tg].wins++;
-              tagStats[tg].pnl += (t.realized_pnl || 0);
+              if (tpnl > 0) tagStats[tg].wins++;
+              tagStats[tg].pnl += tpnl;
             });
 
             const activeTags = Object.keys(tagStats).filter(k => tagStats[k].count > 0);
@@ -704,11 +706,11 @@
 
             const dailyPnl = {};
             closedTrades.forEach(t => {
-              const ts = t.closed_at || t.opened_at;
+              const ts = t.closed_at || t.closedAt || t.opened_at || t.openedAt;
               if (ts) {
                 const d = new Date(ts);
                 const dateKey = !isNaN(d.getTime()) ? formatLocalDate(d) : String(ts).slice(0, 10);
-                dailyPnl[dateKey] = (dailyPnl[dateKey] || 0) + (t.realized_pnl || 0);
+                dailyPnl[dateKey] = (dailyPnl[dateKey] || 0) + getTradePnl(t);
               }
             });
 
@@ -767,11 +769,13 @@
 
           tbody.innerHTML = closedTrades.map(t => {
             const isLong = (t.side || '').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
-            const pnl = t.realized_pnl || 0;
+            const pnl = getTradePnl(t);
             const pnlColor = pnl >= 0 ? '#10b981' : '#ef4444';
-            const dateStr = (t.closed_at || t.opened_at || '').slice(0, 16).replace('T', ' ');
-            const currentTag = t.setup_tag || '';
+            const dateStr = (t.closed_at || t.closedAt || t.opened_at || t.openedAt || '').slice(0, 16).replace('T', ' ');
+            const currentTag = t.setup_tag || t.setupTag || '';
             const currentNotes = t.notes || '';
+            const entryP = t.entry_price ?? t.entryPrice;
+            const exitP = t.exit_price ?? t.exitPrice;
 
             return `
               <tr data-trade-id="${t.id}" style="border-bottom: 1px solid var(--border-color);">
@@ -779,8 +783,8 @@
                 <td style="font-size: 0.72rem; color: var(--text-muted);">${esc(dateStr)}</td>
                 <td style="font-weight: 700; color: var(--text-main);">${esc(t.symbol)}</td>
                 <td><span style="color: ${isLong ? '#10b981' : '#ef4444'}; font-weight: 700;">${isLong ? 'LONG' : 'SHORT'}</span></td>
-                <td style="font-family: monospace;">$${t.entry_price?.toFixed(2) || '--'}</td>
-                <td style="font-family: monospace;">$${t.exit_price?.toFixed(2) || '--'}</td>
+                <td style="font-family: monospace;">$${typeof entryP === 'number' ? entryP.toFixed(2) : '--'}</td>
+                <td style="font-family: monospace;">$${typeof exitP === 'number' ? exitP.toFixed(2) : '--'}</td>
                 <td style="color: ${pnlColor}; font-weight: 700; font-family: monospace;">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</td>
                 <td>
                   <select class="form-select journal-tag-select" style="font-size: 0.72rem; padding: 2px 4px; min-width: 105px;">
@@ -1034,11 +1038,19 @@
     },
 
     setChartType(type) {
+      if (this.app && typeof this.app.setChartType === 'function') {
+        this.app.setChartType(type);
+        this.app.showToast(`Chart style: ${type.toUpperCase()}`, 'info');
+        return;
+      }
       const activePane = this.app.state?.panes[this.app.state.activeSlotIndex];
       if (activePane) {
         activePane.options.chartType = type;
         const lbl = document.getElementById('lbl-chart-type');
         if (lbl) lbl.textContent = type.toUpperCase();
+        document.querySelectorAll('#menu-chart-type button').forEach(b => {
+          b.classList.toggle('active', b.dataset.type === type);
+        });
         activePane.render();
         this.app.showToast(`Chart style: ${type.toUpperCase()}`, 'info');
       }

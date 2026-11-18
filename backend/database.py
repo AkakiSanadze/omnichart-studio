@@ -767,56 +767,61 @@ def get_workspaces(db_path: str = None) -> list:
         conn.close()
 
 
+def _save_workspace_conn(conn: sqlite3.Connection, payload: dict) -> dict:
+    now = utc_now_iso()
+    req_id = payload.get("id")
+    name = (payload.get("name") or "Default Pro Workspace").strip()
+    layout = payload.get("layout") or "1x1"
+    sync_crosshair = 1 if payload.get("syncCrosshair", True) else 0
+    sync_symbol = 1 if payload.get("syncSymbol", False) else 0
+    sync_timeframe = 1 if payload.get("syncTimeframe", False) else 0
+    theme_json = json.dumps(payload.get("theme") or DEFAULT_THEME)
+    panes_json = json.dumps(payload.get("panes") or DEFAULT_PANES)
+    set_active = 1 if payload.get("isActive", True) else 0
+
+    if set_active:
+        conn.execute("UPDATE workspaces SET is_active = 0")
+
+    existing = None
+    if req_id:
+        existing = conn.execute("SELECT id FROM workspaces WHERE id = ?", (int(req_id),)).fetchone()
+    if not existing:
+        existing = conn.execute("SELECT id FROM workspaces WHERE name = ?", (name,)).fetchone()
+
+    if existing:
+        conn.execute(
+            """
+            UPDATE workspaces
+            SET name = ?, is_active = ?, layout = ?, sync_crosshair = ?, sync_symbol = ?,
+                sync_timeframe = ?, theme_json = ?, panes_json = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (name, set_active, layout, sync_crosshair, sync_symbol, sync_timeframe,
+             theme_json, panes_json, now, existing["id"])
+        )
+        ws_id = existing["id"]
+    else:
+        cur = conn.execute(
+            """
+            INSERT INTO workspaces (
+                name, is_active, layout, sync_crosshair, sync_symbol,
+                sync_timeframe, theme_json, panes_json, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (name, set_active, layout, sync_crosshair, sync_symbol,
+             sync_timeframe, theme_json, panes_json, now)
+        )
+        ws_id = cur.lastrowid
+
+    return {"id": ws_id, "name": name, "updatedAt": now}
+
+
 def save_workspace(payload: dict, db_path: str = None) -> dict:
     conn = get_db_connection(db_path)
     try:
-        now = utc_now_iso()
-        req_id = payload.get("id")
-        name = (payload.get("name") or "Default Pro Workspace").strip()
-        layout = payload.get("layout") or "1x1"
-        sync_crosshair = 1 if payload.get("syncCrosshair", True) else 0
-        sync_symbol = 1 if payload.get("syncSymbol", False) else 0
-        sync_timeframe = 1 if payload.get("syncTimeframe", False) else 0
-        theme_json = json.dumps(payload.get("theme") or DEFAULT_THEME)
-        panes_json = json.dumps(payload.get("panes") or DEFAULT_PANES)
-        set_active = 1 if payload.get("isActive", True) else 0
-
-        if set_active:
-            conn.execute("UPDATE workspaces SET is_active = 0")
-
-        existing = None
-        if req_id:
-            existing = conn.execute("SELECT id FROM workspaces WHERE id = ?", (int(req_id),)).fetchone()
-        if not existing:
-            existing = conn.execute("SELECT id FROM workspaces WHERE name = ?", (name,)).fetchone()
-
-        if existing:
-            conn.execute(
-                """
-                UPDATE workspaces
-                SET name = ?, is_active = ?, layout = ?, sync_crosshair = ?, sync_symbol = ?,
-                    sync_timeframe = ?, theme_json = ?, panes_json = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (name, set_active, layout, sync_crosshair, sync_symbol, sync_timeframe,
-                 theme_json, panes_json, now, existing["id"])
-            )
-            ws_id = existing["id"]
-        else:
-            cur = conn.execute(
-                """
-                INSERT INTO workspaces (
-                    name, is_active, layout, sync_crosshair, sync_symbol,
-                    sync_timeframe, theme_json, panes_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (name, set_active, layout, sync_crosshair, sync_symbol,
-                 sync_timeframe, theme_json, panes_json, now)
-            )
-            ws_id = cur.lastrowid
-
+        res = _save_workspace_conn(conn, payload)
         conn.commit()
-        return {"id": ws_id, "name": name, "updatedAt": now}
+        return res
     finally:
         conn.close()
 
@@ -895,43 +900,48 @@ def get_drawings(symbol: str = None, db_path: str = None) -> list:
         conn.close()
 
 
+def _save_drawing_conn(conn: sqlite3.Connection, drawing: dict) -> dict:
+    now = utc_now_iso()
+    d_id = str(drawing.get("id") or f"drw_{int(datetime.now().timestamp() * 1000)}_{uuid.uuid4().hex[:6]}")
+    symbol = (drawing.get("symbol") or "BTCUSDT").upper()
+    interval = drawing.get("interval") or "ALL"
+    pane_index = int(drawing.get("paneIndex") or 0)
+    tool_type = drawing.get("toolType") or drawing.get("type") or "trendline"
+    points_json = json.dumps(drawing.get("points") or [])
+    style = dict(drawing.get("style") or {})
+    if "label" in drawing and "label" not in style:
+        style["label"] = drawing["label"]
+    if "color" in drawing and "color" not in style:
+        style["color"] = drawing["color"]
+    if "text" in drawing and "text" not in style:
+        style["text"] = drawing["text"]
+    if "locked" in drawing:
+        style["locked"] = bool(drawing["locked"])
+    style_json = json.dumps(style)
+
+    conn.execute(
+        """
+        INSERT INTO drawings (id, symbol, interval, pane_index, tool_type, points_json, style_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            symbol = excluded.symbol,
+            interval = excluded.interval,
+            pane_index = excluded.pane_index,
+            tool_type = excluded.tool_type,
+            points_json = excluded.points_json,
+            style_json = excluded.style_json
+        """,
+        (d_id, symbol, interval, pane_index, tool_type, points_json, style_json, now)
+    )
+    return {"id": d_id, "symbol": symbol}
+
+
 def save_drawing(drawing: dict, db_path: str = None) -> dict:
     conn = get_db_connection(db_path)
     try:
-        now = utc_now_iso()
-        d_id = str(drawing.get("id") or f"drw_{int(datetime.now().timestamp() * 1000)}_{uuid.uuid4().hex[:6]}")
-        symbol = (drawing.get("symbol") or "BTCUSDT").upper()
-        interval = drawing.get("interval") or "ALL"
-        pane_index = int(drawing.get("paneIndex") or 0)
-        tool_type = drawing.get("toolType") or drawing.get("type") or "trendline"
-        points_json = json.dumps(drawing.get("points") or [])
-        style = dict(drawing.get("style") or {})
-        if "label" in drawing and "label" not in style:
-            style["label"] = drawing["label"]
-        if "color" in drawing and "color" not in style:
-            style["color"] = drawing["color"]
-        if "text" in drawing and "text" not in style:
-            style["text"] = drawing["text"]
-        if "locked" in drawing:
-            style["locked"] = bool(drawing["locked"])
-        style_json = json.dumps(style)
-
-        conn.execute(
-            """
-            INSERT INTO drawings (id, symbol, interval, pane_index, tool_type, points_json, style_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                symbol = excluded.symbol,
-                interval = excluded.interval,
-                pane_index = excluded.pane_index,
-                tool_type = excluded.tool_type,
-                points_json = excluded.points_json,
-                style_json = excluded.style_json
-            """,
-            (d_id, symbol, interval, pane_index, tool_type, points_json, style_json, now)
-        )
+        res = _save_drawing_conn(conn, drawing)
         conn.commit()
-        return {"id": d_id, "symbol": symbol}
+        return res
     finally:
         conn.close()
 
@@ -973,51 +983,56 @@ def get_custom_scripts(db_path: str = None) -> list:
         conn.close()
 
 
-def save_custom_script(payload: dict, db_path: str = None) -> dict:
-    conn = get_db_connection(db_path)
-    try:
-        now = utc_now_iso()
-        script_id = payload.get("id")
-        name = (payload.get("name") or "Custom Indicator").strip()
-        overlay = 1 if payload.get("overlay", True) else 0
-        code = payload.get("code") or ""
-        params_json = json.dumps(payload.get("params") or {})
-        enabled = 1 if payload.get("enabled", False) else 0
+def _save_custom_script_conn(conn: sqlite3.Connection, payload: dict) -> dict:
+    now = utc_now_iso()
+    script_id = payload.get("id")
+    name = (payload.get("name") or "Custom Indicator").strip()
+    overlay = 1 if payload.get("overlay", True) else 0
+    code = payload.get("code") or ""
+    params_json = json.dumps(payload.get("params") or {})
+    enabled = 1 if payload.get("enabled", False) else 0
 
-        if script_id:
+    if script_id:
+        conn.execute(
+            """
+            UPDATE custom_scripts
+            SET name = ?, overlay = ?, code = ?, params_json = ?, enabled = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (name, overlay, code, params_json, enabled, now, int(script_id))
+        )
+        out_id = int(script_id)
+    else:
+        existing = conn.execute("SELECT id FROM custom_scripts WHERE name = ?", (name,)).fetchone()
+        if existing:
             conn.execute(
                 """
                 UPDATE custom_scripts
-                SET name = ?, overlay = ?, code = ?, params_json = ?, enabled = ?, updated_at = ?
+                SET overlay = ?, code = ?, params_json = ?, enabled = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (name, overlay, code, params_json, enabled, now, int(script_id))
+                (overlay, code, params_json, enabled, now, existing["id"])
             )
-            out_id = int(script_id)
+            out_id = existing["id"]
         else:
-            existing = conn.execute("SELECT id FROM custom_scripts WHERE name = ?", (name,)).fetchone()
-            if existing:
-                conn.execute(
-                    """
-                    UPDATE custom_scripts
-                    SET overlay = ?, code = ?, params_json = ?, enabled = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (overlay, code, params_json, enabled, now, existing["id"])
-                )
-                out_id = existing["id"]
-            else:
-                cur = conn.execute(
-                    """
-                    INSERT INTO custom_scripts (name, overlay, code, params_json, enabled, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (name, overlay, code, params_json, enabled, now)
-                )
-                out_id = cur.lastrowid
+            cur = conn.execute(
+                """
+                INSERT INTO custom_scripts (name, overlay, code, params_json, enabled, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (name, overlay, code, params_json, enabled, now)
+            )
+            out_id = cur.lastrowid
 
+    return {"id": out_id, "name": name, "updatedAt": now}
+
+
+def save_custom_script(payload: dict, db_path: str = None) -> dict:
+    conn = get_db_connection(db_path)
+    try:
+        res = _save_custom_script_conn(conn, payload)
         conn.commit()
-        return {"id": out_id, "name": name, "updatedAt": now}
+        return res
     finally:
         conn.close()
 
@@ -1391,41 +1406,46 @@ def get_alerts(symbol: str = None, db_path: str = None) -> list:
         conn.close()
 
 
+def _add_alert_conn(conn: sqlite3.Connection, payload: dict) -> dict:
+    now = utc_now_iso()
+    symbol = (payload.get("symbol") or "BTCUSDT").upper()
+    condition = (payload.get("condition") or "CROSS_ABOVE").upper()
+    target_price = float(payload.get("targetPrice") if payload.get("targetPrice") is not None else (payload.get("target_price") or 0.0))
+    message = payload.get("message") or f"{symbol} {condition} {target_price}"
+    alert_type = (payload.get("alertType") or payload.get("alert_type") or "PRICE").upper()
+    repeat_mode = (payload.get("repeatMode") or payload.get("repeat_mode") or "ONCE").upper()
+    cooldown_sec = int(payload.get("cooldownSec") or payload.get("cooldown_sec") or 60)
+    config_json = json.dumps(payload.get("config") or {}) if isinstance(payload.get("config"), dict) else (payload.get("config_json") or "{}")
+
+    cur = conn.execute(
+        """
+        INSERT INTO alerts (
+            symbol, condition, target_price, message, active, triggered,
+            alert_type, config_json, repeat_mode, cooldown_sec, trigger_count, created_at
+        ) VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, ?, 0, ?)
+        """,
+        (symbol, condition, target_price, message, alert_type, config_json, repeat_mode, cooldown_sec, now)
+    )
+    return {
+        "id": cur.lastrowid,
+        "symbol": symbol,
+        "target_price": target_price,
+        "condition": condition,
+        "alert_type": alert_type,
+        "repeat_mode": repeat_mode,
+        "cooldown_sec": cooldown_sec,
+        "active": 1,
+        "triggered": 0,
+        "trigger_count": 0
+    }
+
+
 def add_alert(payload: dict, db_path: str = None) -> dict:
     conn = get_db_connection(db_path)
     try:
-        now = utc_now_iso()
-        symbol = (payload.get("symbol") or "BTCUSDT").upper()
-        condition = (payload.get("condition") or "CROSS_ABOVE").upper()
-        target_price = float(payload.get("targetPrice") if payload.get("targetPrice") is not None else (payload.get("target_price") or 0.0))
-        message = payload.get("message") or f"{symbol} {condition} {target_price}"
-        alert_type = (payload.get("alertType") or payload.get("alert_type") or "PRICE").upper()
-        repeat_mode = (payload.get("repeatMode") or payload.get("repeat_mode") or "ONCE").upper()
-        cooldown_sec = int(payload.get("cooldownSec") or payload.get("cooldown_sec") or 60)
-        config_json = json.dumps(payload.get("config") or {}) if isinstance(payload.get("config"), dict) else (payload.get("config_json") or "{}")
-
-        cur = conn.execute(
-            """
-            INSERT INTO alerts (
-                symbol, condition, target_price, message, active, triggered,
-                alert_type, config_json, repeat_mode, cooldown_sec, trigger_count, created_at
-            ) VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, ?, 0, ?)
-            """,
-            (symbol, condition, target_price, message, alert_type, config_json, repeat_mode, cooldown_sec, now)
-        )
+        res = _add_alert_conn(conn, payload)
         conn.commit()
-        return {
-            "id": cur.lastrowid,
-            "symbol": symbol,
-            "target_price": target_price,
-            "condition": condition,
-            "alert_type": alert_type,
-            "repeat_mode": repeat_mode,
-            "cooldown_sec": cooldown_sec,
-            "active": 1,
-            "triggered": 0,
-            "trigger_count": 0
-        }
+        return res
     finally:
         conn.close()
 
@@ -1475,16 +1495,29 @@ def get_watchlist(db_path: str = None) -> list:
         conn.close()
 
 
-def add_watchlist_symbol(symbol: str, display_name: str = None, category: str = "CRYPTO",
-                         source: str = "BINANCE", db_path: str = None) -> dict:
-    conn = get_db_connection(db_path)
-    try:
-        sym = symbol.strip().upper()
-        disp = (display_name or sym).strip()
+def _add_watchlist_symbol_conn(conn: sqlite3.Connection, symbol: str, display_name: str = None,
+                               category: str = "CRYPTO", source: str = "BINANCE", sort_order: int = None) -> dict:
+    sym = symbol.strip().upper()
+    disp = (display_name or sym).strip()
+    if sort_order is not None:
+        order_val = int(sort_order)
         conn.execute(
             """
             INSERT INTO watchlist (symbol, display_name, category, source, sort_order)
-            VALUES (?, ?, ?, ?, 99)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(symbol) DO UPDATE SET
+                display_name = excluded.display_name,
+                category = excluded.category,
+                source = excluded.source,
+                sort_order = excluded.sort_order
+            """,
+            (sym, disp, category.upper(), source.upper(), order_val)
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO watchlist (symbol, display_name, category, source, sort_order)
+            VALUES (?, ?, ?, ?, COALESCE((SELECT MAX(sort_order) FROM watchlist), 0) + 1)
             ON CONFLICT(symbol) DO UPDATE SET
                 display_name = excluded.display_name,
                 category = excluded.category,
@@ -1492,8 +1525,16 @@ def add_watchlist_symbol(symbol: str, display_name: str = None, category: str = 
             """,
             (sym, disp, category.upper(), source.upper())
         )
+    return {"symbol": sym, "display_name": disp, "category": category.upper(), "source": source.upper()}
+
+
+def add_watchlist_symbol(symbol: str, display_name: str = None, category: str = "CRYPTO",
+                         source: str = "BINANCE", db_path: str = None, sort_order: int = None) -> dict:
+    conn = get_db_connection(db_path)
+    try:
+        res = _add_watchlist_symbol_conn(conn, symbol, display_name, category, source, sort_order=sort_order)
         conn.commit()
-        return {"symbol": sym, "display_name": disp, "category": category.upper(), "source": source.upper()}
+        return res
     finally:
         conn.close()
 
@@ -1524,36 +1565,41 @@ def reorder_watchlist(symbols: list, db_path: str = None) -> bool:
 
 
 
+def _save_custom_dataset_conn(conn: sqlite3.Connection, symbol: str, interval: str, candles: list, display_name: str = "") -> dict:
+    now = utc_now_iso()
+    sym = symbol.strip().upper()
+    tf = interval.strip() or "1d"
+    conn.execute(
+        """
+        INSERT INTO custom_datasets (symbol, interval, display_name, candles_json, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(symbol, interval) DO UPDATE SET
+            display_name = excluded.display_name,
+            candles_json = excluded.candles_json,
+            updated_at = excluded.updated_at
+        """,
+        (sym, tf, display_name or sym, json.dumps(candles), now)
+    )
+    conn.execute(
+        """
+        INSERT INTO watchlist (symbol, display_name, category, source, sort_order)
+        VALUES (?, ?, 'CUSTOM', 'CUSTOM', 50)
+        ON CONFLICT(symbol) DO UPDATE SET
+            display_name = excluded.display_name,
+            category = 'CUSTOM',
+            source = 'CUSTOM'
+        """,
+        (sym, display_name or f"{sym} (Custom)")
+    )
+    return {"symbol": sym, "interval": tf, "count": len(candles)}
+
+
 def save_custom_dataset(symbol: str, interval: str, candles: list, display_name: str = "", db_path: str = None) -> dict:
     conn = get_db_connection(db_path)
     try:
-        now = utc_now_iso()
-        sym = symbol.strip().upper()
-        tf = interval.strip() or "1d"
-        conn.execute(
-            """
-            INSERT INTO custom_datasets (symbol, interval, display_name, candles_json, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(symbol, interval) DO UPDATE SET
-                display_name = excluded.display_name,
-                candles_json = excluded.candles_json,
-                updated_at = excluded.updated_at
-            """,
-            (sym, tf, display_name or sym, json.dumps(candles), now)
-        )
-        conn.execute(
-            """
-            INSERT INTO watchlist (symbol, display_name, category, source, sort_order)
-            VALUES (?, ?, 'CUSTOM', 'CUSTOM', 50)
-            ON CONFLICT(symbol) DO UPDATE SET
-                display_name = excluded.display_name,
-                category = 'CUSTOM',
-                source = 'CUSTOM'
-            """,
-            (sym, display_name or f"{sym} (Custom)")
-        )
+        res = _save_custom_dataset_conn(conn, symbol, interval, candles, display_name=display_name)
         conn.commit()
-        return {"symbol": sym, "interval": tf, "count": len(candles)}
+        return res
     finally:
         conn.close()
 
@@ -1614,129 +1660,126 @@ def import_full_backup(payload: dict, db_path: str = None) -> dict:
         raise ValueError("Backup payload must be a JSON object")
 
     counts = {"workspaces": 0, "drawings": 0, "scripts": 0, "trades": 0, "alerts": 0, "watchlist": 0, "datasets": 0}
+    conn = get_db_connection(db_path)
+    try:
+        with conn:
+            for ws in payload.get("workspaces") or []:
+                if isinstance(ws, dict) and ws.get("name"):
+                    _save_workspace_conn(conn, ws)
+                    counts["workspaces"] += 1
 
-    for ws in payload.get("workspaces") or []:
-        if isinstance(ws, dict) and ws.get("name"):
-            save_workspace(ws, db_path=db_path)
-            counts["workspaces"] += 1
+            for drw in payload.get("drawings") or []:
+                if isinstance(drw, dict) and drw.get("symbol"):
+                    _save_drawing_conn(conn, drw)
+                    counts["drawings"] += 1
 
-    for drw in payload.get("drawings") or []:
-        if isinstance(drw, dict) and drw.get("symbol"):
-            save_drawing(drw, db_path=db_path)
-            counts["drawings"] += 1
+            for sc in payload.get("scripts") or []:
+                if isinstance(sc, dict) and sc.get("name") and sc.get("code") is not None:
+                    _save_custom_script_conn(conn, sc)
+                    counts["scripts"] += 1
 
-    for sc in payload.get("scripts") or []:
-        if isinstance(sc, dict) and sc.get("name") and sc.get("code") is not None:
-            save_custom_script(sc, db_path=db_path)
-            counts["scripts"] += 1
+            for wl in payload.get("watchlist") or []:
+                if isinstance(wl, dict) and wl.get("symbol"):
+                    _add_watchlist_symbol_conn(
+                        conn,
+                        wl["symbol"],
+                        wl.get("display_name") or wl.get("displayName") or wl["symbol"],
+                        wl.get("category", "CRYPTO"),
+                        wl.get("source", "BINANCE"),
+                        sort_order=wl.get("sort_order") if "sort_order" in wl else wl.get("sortOrder"),
+                    )
+                    counts["watchlist"] += 1
 
-    for wl in payload.get("watchlist") or []:
-        if isinstance(wl, dict) and wl.get("symbol"):
-            add_watchlist_symbol(
-                wl["symbol"],
-                wl.get("display_name") or wl.get("displayName") or wl["symbol"],
-                wl.get("category", "CRYPTO"),
-                wl.get("source", "BINANCE"),
-                db_path=db_path
-            )
-            counts["watchlist"] += 1
+            for al in payload.get("alerts") or []:
+                if isinstance(al, dict) and al.get("symbol"):
+                    al_id = al.get("id")
+                    if al_id is not None:
+                        cfg_val = al.get("config")
+                        cfg_str = json.dumps(cfg_val) if isinstance(cfg_val, dict) else (al.get("config_json") or "{}")
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO alerts (
+                                id, symbol, condition, target_price, message, active, triggered,
+                                triggered_at, alert_type, config_json, repeat_mode, cooldown_sec,
+                                trigger_count, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                int(al_id),
+                                str(al.get("symbol")).upper(),
+                                str(al.get("condition", "CROSS_ABOVE")).upper(),
+                                float(al.get("target_price") if "target_price" in al else al.get("targetPrice", 0.0)),
+                                str(al.get("message", "")),
+                                int(al.get("active", 1)),
+                                int(al.get("triggered", 0)),
+                                al.get("triggered_at") or al.get("triggeredAt"),
+                                str(al.get("alert_type") or al.get("alertType", "PRICE")).upper(),
+                                cfg_str,
+                                str(al.get("repeat_mode") or al.get("repeatMode", "ONCE")).upper(),
+                                int(al.get("cooldown_sec") or al.get("cooldownSec", 60)),
+                                int(al.get("trigger_count") or al.get("triggerCount", 0)),
+                                al.get("created_at") or al.get("createdAt") or utc_now_iso()
+                            )
+                        )
+                    else:
+                        _add_alert_conn(conn, {
+                            "symbol": al.get("symbol"),
+                            "condition": al.get("condition", "CROSS_ABOVE"),
+                            "targetPrice": al.get("target_price") if "target_price" in al else al.get("targetPrice", 0),
+                            "message": al.get("message", ""),
+                            "alertType": al.get("alert_type") or al.get("alertType", "PRICE"),
+                            "config": al.get("config") or (json.loads(al.get("config_json")) if isinstance(al.get("config_json"), str) else {}),
+                            "repeatMode": al.get("repeat_mode") or al.get("repeatMode", "ONCE"),
+                            "cooldownSec": al.get("cooldown_sec") or al.get("cooldownSec", 60)
+                        })
+                    counts["alerts"] += 1
 
-    for al in payload.get("alerts") or []:
-        if isinstance(al, dict) and al.get("symbol"):
-            al_id = al.get("id")
-            if al_id is not None:
-                conn = get_db_connection(db_path)
-                try:
-                    cfg_val = al.get("config")
-                    cfg_str = json.dumps(cfg_val) if isinstance(cfg_val, dict) else (al.get("config_json") or "{}")
+            for tr in payload.get("trades") or []:
+                if isinstance(tr, dict) and tr.get("symbol") and tr.get("side"):
+                    raw_side = str(tr.get("side") or "").upper()
+                    norm_side = "LONG" if raw_side in ("LONG", "BUY") else ("SHORT" if raw_side in ("SHORT", "SELL") else raw_side)
                     conn.execute(
                         """
-                        INSERT OR REPLACE INTO alerts (
-                            id, symbol, condition, target_price, message, active, triggered,
-                            triggered_at, alert_type, config_json, repeat_mode, cooldown_sec,
-                            trigger_count, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT OR REPLACE INTO paper_trades (
+                            id, symbol, side, order_type, entry_price, qty, size_usd,
+                            sl_price, tp_price, status, exit_price, realized_pnl,
+                            exit_reason, notes, setup_tag, opened_at, closed_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
-                            int(al_id),
-                            str(al.get("symbol")).upper(),
-                            str(al.get("condition", "CROSS_ABOVE")).upper(),
-                            float(al.get("target_price") if "target_price" in al else al.get("targetPrice", 0.0)),
-                            str(al.get("message", "")),
-                            int(al.get("active", 1)),
-                            int(al.get("triggered", 0)),
-                            al.get("triggered_at") or al.get("triggeredAt"),
-                            str(al.get("alert_type") or al.get("alertType", "PRICE")).upper(),
-                            cfg_str,
-                            str(al.get("repeat_mode") or al.get("repeatMode", "ONCE")).upper(),
-                            int(al.get("cooldown_sec") or al.get("cooldownSec", 60)),
-                            int(al.get("trigger_count") or al.get("triggerCount", 0)),
-                            al.get("created_at") or al.get("createdAt") or utc_now_iso()
+                            tr.get("id"),
+                            str(tr.get("symbol")).upper(),
+                            norm_side,
+                            tr.get("order_type", tr.get("orderType", "MARKET")),
+                            float(tr.get("entry_price", tr.get("entryPrice", 0.0))),
+                            float(tr.get("qty", 1.0)),
+                            float(tr.get("size_usd", tr.get("sizeUsd", 1000.0))),
+                            tr.get("sl_price", tr.get("slPrice")),
+                            tr.get("tp_price", tr.get("tpPrice")),
+                            tr.get("status", "OPEN"),
+                            tr.get("exit_price", tr.get("exitPrice")),
+                            float(tr.get("realized_pnl", tr.get("realizedPnl", 0.0))),
+                            tr.get("exit_reason", tr.get("exitReason")),
+                            str(tr.get("notes", "")),
+                            str(tr.get("setup_tag", tr.get("setupTag", ""))),
+                            tr.get("opened_at", tr.get("openedAt")) or utc_now_iso(),
+                            tr.get("closed_at", tr.get("closedAt"))
                         )
                     )
-                    conn.commit()
-                finally:
-                    conn.close()
-            else:
-                add_alert({
-                    "symbol": al.get("symbol"),
-                    "condition": al.get("condition", "CROSS_ABOVE"),
-                    "targetPrice": al.get("target_price") if "target_price" in al else al.get("targetPrice", 0),
-                    "message": al.get("message", ""),
-                    "alertType": al.get("alert_type") or al.get("alertType", "PRICE"),
-                    "config": al.get("config") or (json.loads(al.get("config_json")) if isinstance(al.get("config_json"), str) else {}),
-                    "repeatMode": al.get("repeat_mode") or al.get("repeatMode", "ONCE"),
-                    "cooldownSec": al.get("cooldown_sec") or al.get("cooldownSec", 60)
-                }, db_path=db_path)
-            counts["alerts"] += 1
+                    counts["trades"] += 1
 
-    for tr in payload.get("trades") or []:
-        if isinstance(tr, dict) and tr.get("symbol") and tr.get("side"):
-            conn = get_db_connection(db_path)
-            try:
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO paper_trades (
-                        id, symbol, side, order_type, entry_price, qty, size_usd,
-                        sl_price, tp_price, status, exit_price, realized_pnl,
-                        exit_reason, notes, setup_tag, opened_at, closed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        tr.get("id"),
-                        str(tr.get("symbol")).upper(),
-                        ("LONG" if str(tr.get("side") or "").upper() in ("LONG", "BUY") else ("SHORT" if str(tr.get("side") or "").upper() in ("SHORT", "SELL") else str(tr.get("side") or "").upper())),
-                        tr.get("order_type", tr.get("orderType", "MARKET")),
-                        float(tr.get("entry_price", tr.get("entryPrice", 0.0))),
-                        float(tr.get("qty", 1.0)),
-                        float(tr.get("size_usd", tr.get("sizeUsd", 1000.0))),
-                        tr.get("sl_price", tr.get("slPrice")),
-                        tr.get("tp_price", tr.get("tpPrice")),
-                        tr.get("status", "OPEN"),
-                        tr.get("exit_price", tr.get("exitPrice")),
-                        float(tr.get("realized_pnl", tr.get("realizedPnl", 0.0))),
-                        tr.get("exit_reason", tr.get("exitReason")),
-                        str(tr.get("notes", "")),
-                        str(tr.get("setup_tag", tr.get("setupTag", ""))),
-                        tr.get("opened_at", tr.get("openedAt")) or utc_now_iso(),
-                        tr.get("closed_at", tr.get("closedAt"))
+            for ds in payload.get("customDatasets") or []:
+                if isinstance(ds, dict) and ds.get("symbol") and isinstance(ds.get("candles"), list):
+                    _save_custom_dataset_conn(
+                        conn,
+                        ds["symbol"],
+                        ds.get("interval", "1d"),
+                        ds["candles"],
+                        display_name=ds.get("display_name", ds["symbol"]),
                     )
-                )
-                conn.commit()
-                counts["trades"] += 1
-            finally:
-                conn.close()
-
-    for ds in payload.get("customDatasets") or []:
-        if isinstance(ds, dict) and ds.get("symbol") and isinstance(ds.get("candles"), list):
-            save_custom_dataset(
-                ds["symbol"],
-                ds.get("interval", "1d"),
-                ds["candles"],
-                display_name=ds.get("display_name", ds["symbol"]),
-                db_path=db_path
-            )
-            counts["datasets"] += 1
+                    counts["datasets"] += 1
+    finally:
+        conn.close()
 
     return {"success": True, "restored": counts}
 

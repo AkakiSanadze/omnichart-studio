@@ -749,6 +749,31 @@ class TestOmniChartStudio(unittest.TestCase):
         with self.assertRaises(ValueError):
             update_paper_trade_journal(999999, setup_tag="Scalp", db_path=self.tmp_db)
 
+    # 20. Watchlist Sort Order Preservation & Backup Restore
+    def test_watchlist_sort_order_and_backup_restore(self):
+        from backend.database import (
+            add_watchlist_symbol,
+            get_watchlist,
+            export_full_backup,
+            import_full_backup,
+        )
+
+        # Explicitly place a symbol with high sort_order and re-upsert without sort_order
+        add_watchlist_symbol("CUSTOMSORTUSDT", display_name="Custom Sort", sort_order=42, db_path=self.tmp_db)
+        add_watchlist_symbol("CUSTOMSORTUSDT", display_name="Custom Sort Updated", db_path=self.tmp_db)
+        add_watchlist_symbol("CUSTOMNEXTUSDT", display_name="Custom Next", db_path=self.tmp_db)
+
+        wl = {item["symbol"]: item for item in get_watchlist(db_path=self.tmp_db)}
+        self.assertEqual(wl["CUSTOMSORTUSDT"]["sort_order"], 42)
+        self.assertEqual(wl["CUSTOMSORTUSDT"]["display_name"], "Custom Sort Updated")
+        self.assertEqual(wl["CUSTOMNEXTUSDT"]["sort_order"], 43)
+
+        # Round-trip backup/restore must keep watchlist sort_order intact
+        backup = export_full_backup(db_path=self.tmp_db)
+        import_full_backup(backup, db_path=self.tmp_db)
+        restored = {item["symbol"]: item for item in get_watchlist(db_path=self.tmp_db)}
+        self.assertEqual(restored["CUSTOMSORTUSDT"]["sort_order"], 42)
+        self.assertEqual(restored["CUSTOMNEXTUSDT"]["sort_order"], 43)
 
 
 if __name__ == "__main__":

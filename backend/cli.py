@@ -293,60 +293,57 @@ def calc_sentiment_extreme(candles: List[Dict[str, Any]]) -> float:
     atr_sma = calc_sma(valid_atr, 40)
 
     cur_streak = 0
-    last_sentiment = 50.0
+    for i in range(1, n):
+        if closes[i] > closes[i - 1]:
+            cur_streak = min(8, max(1, cur_streak + 1))
+        elif closes[i] < closes[i - 1]:
+            cur_streak = max(-8, min(-1, cur_streak - 1))
+        else:
+            cur_streak = 0
 
-    for i in range(n):
-        c = closes[i]
-        # 1. Stretch
-        z_short = 0.0
-        if sd20[i] is not None and sd20[i] > 0 and ma20[i] is not None:
-            z_short = (c - ma20[i]) / sd20[i]
-        z_med = z_short
-        if ema50[i] is not None and atr14[i] is not None and atr14[i] > 0:
-            z_med = (c - ema50[i]) / (atr14[i] * 2.5)
-        z_comb = 0.6 * z_short + 0.4 * z_med
-        stretch_score = max(0.0, min(100.0, 50.0 + (z_comb / 3.0) * 50.0))
+    i = n - 1
+    c = closes[i]
+    # 1. Stretch
+    z_short = 0.0
+    if sd20[i] is not None and sd20[i] > 0 and ma20[i] is not None:
+        z_short = (c - ma20[i]) / sd20[i]
+    z_med = z_short
+    if ema50[i] is not None and atr14[i] is not None and atr14[i] > 0:
+        z_med = (c - ema50[i]) / (atr14[i] * 2.5)
+    z_comb = 0.6 * z_short + 0.4 * z_med
+    stretch_score = max(0.0, min(100.0, 50.0 + (z_comb / 3.0) * 50.0))
 
-        # 2. Momentum
-        rf = r_fast[i] if (r_fast[i] is not None) else 50.0
-        rs = r_std[i] if (r_std[i] is not None) else 50.0
-        mf = mfi_vals[i] if (i < len(mfi_vals) and mfi_vals[i] is not None) else 50.0
-        wr = (wr_vals[i] + 100.0) if (i < len(wr_vals) and wr_vals[i] is not None) else 50.0
-        mom_score = max(0.0, min(100.0, 0.30 * rf + 0.30 * rs + 0.25 * mf + 0.15 * wr))
+    # 2. Momentum
+    rf = r_fast[i] if (r_fast[i] is not None) else 50.0
+    rs = r_std[i] if (r_std[i] is not None) else 50.0
+    mf = mfi_vals[i] if (i < len(mfi_vals) and mfi_vals[i] is not None) else 50.0
+    wr = (wr_vals[i] + 100.0) if (i < len(wr_vals) and wr_vals[i] is not None) else 50.0
+    mom_score = max(0.0, min(100.0, 0.30 * rf + 0.30 * rs + 0.25 * mf + 0.15 * wr))
 
-        # 3. Volume & Volatility Shock
-        rvol = (volumes[i] / vol_sma[i]) if (vol_sma[i] is not None and vol_sma[i] > 0) else 1.0
-        ratr = (atr14[i] / atr_sma[i]) if (atr14[i] is not None and atr_sma[i] is not None and atr_sma[i] > 0) else 1.0
-        shock = max(-0.5, min(2.5, (rvol - 1.0) * 0.55 + (ratr - 1.0) * 0.45))
+    # 3. Volume & Volatility Shock
+    rvol = (volumes[i] / vol_sma[i]) if (vol_sma[i] is not None and vol_sma[i] > 0) else 1.0
+    ratr = (atr14[i] / atr_sma[i]) if (atr14[i] is not None and atr_sma[i] is not None and atr_sma[i] > 0) else 1.0
+    shock = max(-0.5, min(2.5, (rvol - 1.0) * 0.55 + (ratr - 1.0) * 0.45))
 
-        # 4. Streak & Velocity
-        if i > 0:
-            if closes[i] > closes[i - 1]:
-                cur_streak = min(8, max(1, cur_streak + 1))
-            elif closes[i] < closes[i - 1]:
-                cur_streak = max(-8, min(-1, cur_streak - 1))
-            else:
-                cur_streak = 0
-        past_idx5 = max(0, i - 5)
-        vel_atr = ((closes[i] - closes[past_idx5]) / (atr14[i] * 2.5)) if (atr14[i] is not None and atr14[i] > 0) else 0.0
-        vel = max(-2.5, min(2.5, vel_atr))
-        streak_score = max(0.0, min(100.0, 50.0 + cur_streak * 3.5 + vel * 18.0))
+    # 4. Streak & Velocity
+    past_idx5 = max(0, i - 5)
+    vel_atr = ((closes[i] - closes[past_idx5]) / (atr14[i] * 2.5)) if (atr14[i] is not None and atr14[i] > 0) else 0.0
+    vel = max(-2.5, min(2.5, vel_atr))
+    streak_score = max(0.0, min(100.0, 50.0 + cur_streak * 3.5 + vel * 18.0))
 
-        # Base aggregation
-        base_raw = 0.35 * stretch_score + 0.35 * mom_score + 0.30 * streak_score
-        dev = base_raw - 50.0
-        amp_mult = 1.0 + max(0.0, shock) * 0.25
-        raw = 50.0 + (dev * amp_mult)
+    # Base aggregation
+    base_raw = 0.35 * stretch_score + 0.35 * mom_score + 0.30 * streak_score
+    dev = base_raw - 50.0
+    amp_mult = 1.0 + max(0.0, shock) * 0.25
+    raw = 50.0 + (dev * amp_mult)
 
-        # Tail-gate filter
-        if raw < 22.0 and (stretch_score > 32.0 or mom_score > 32.0):
-            raw = max(16.0, raw)
-        if raw > 78.0 and (stretch_score < 68.0 or mom_score < 68.0):
-            raw = min(84.0, raw)
+    # Tail-gate filter
+    if raw < 22.0 and (stretch_score > 32.0 or mom_score > 32.0):
+        raw = max(16.0, raw)
+    if raw > 78.0 and (stretch_score < 68.0 or mom_score < 68.0):
+        raw = min(84.0, raw)
 
-        last_sentiment = max(0.0, min(100.0, round(raw, 1)))
-
-    return last_sentiment
+    return max(0.0, min(100.0, round(raw, 1)))
 
 
 # --- Subcommand Handlers ---
@@ -908,7 +905,7 @@ def cmd_ai(args: argparse.Namespace):
         except Exception as e:
             print(f"Error fetching Venice models: {e}")
 
-    elif action in ("analyze", "ask"):
+    elif action == "analyze":
         sym = (args.symbol or "BTCUSDT").upper().strip()
         tf = args.tf or "1h"
         model = args.model or "gemini-3-8-flash"

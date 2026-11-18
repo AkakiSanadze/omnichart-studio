@@ -1237,4 +1237,29 @@ console.log('Testing OmniChart Indicators Engine...');
   console.log(`✔ KDJ Indicator (@iamaltcoin / bcwsma) tests passed (K=${res.k[59].toFixed(1)}, D=${res.d[59].toFixed(1)}, J=${res.j[59].toFixed(1)})`);
 }
 
+// =========================================================================
+// Test Suite: EMA21_DIV (calculateEmaStretchDivergence) RSI & Percentile Cutoffs
+// =========================================================================
+{
+  const divCandles = Array.from({ length: 120 }, (_, i) => {
+    const wave = Math.sin(i * 0.35) * 4;
+    const close = 100 + i * 0.25 + wave;
+    return {
+      time: 1700000000 + i * 3600,
+      open: close - 0.5,
+      high: close + 2.5,
+      low: close - 2.5,
+      close,
+      volume: 1000 + i * 10
+    };
+  });
+  const res = IndicatorsEngine.calculateEmaStretchDivergence(divCandles);
+  assert.strictEqual(res.success, true, 'EMA21_DIV should succeed');
+  assert(typeof res.summary.curRsi === 'number' && Number.isFinite(res.summary.curRsi), 'summary.curRsi must be a finite number');
+  assert(res.summary.curRsi >= 0 && res.summary.curRsi <= 100, 'summary.curRsi must be in [0, 100]');
+  assert(typeof res.upperCutoffPct[119] === 'number' && Number.isFinite(res.upperCutoffPct[119]), 'upperCutoffPct[last] must be finite');
+  assert(typeof res.lowerCutoffPct[119] === 'number' && Number.isFinite(res.lowerCutoffPct[119]), 'lowerCutoffPct[last] must be finite');
+  console.log(`✔ EMA21_DIV RSI & quickselect cutoff regression test passed (curRsi=${res.summary.curRsi})`);
+}
+
 console.log('\nAll Indicator, Math, Security & 19 Custom Indicators test suites passed successfully! 🎉');

@@ -51,6 +51,22 @@
     return 14400;
   }
 
+  function normalizeTimeframe(tf) {
+    const raw = String(tf || '1h').trim();
+    if (!raw) return '1h';
+    const lower = raw.toLowerCase();
+    if (raw === '1M' || lower === '1mo' || lower === '1month') return '1M';
+    if (raw === '3M' || lower === '3mo' || lower === '3month') return '3M';
+    if (raw === '6M' || lower === '6mo' || lower === '6month') return '6M';
+    if (lower === '1d') return '1D';
+    if (lower === '3d') return '3D';
+    if (lower === '5d') return '5D';
+    if (lower === '1w') return '1W';
+    if (lower === '2w') return '2W';
+    if (lower === '1y' || lower === '1yr') return '1Y';
+    return lower;
+  }
+
   const DEFAULT_PINNED_TFS = ['1m', '5m', '15m', '1h', '4h', '1D', '3D', '5D', '1W', '2W', '3M'];
 
   function getInitialPinnedTfs() {
@@ -1004,231 +1020,70 @@
     '1y': '1M', '1Y': '1M'
   };
 
+  const _AGGREGATE_MIN_STEP = {
+    '45m': 2500, '3h': 10000, '4h': 13000, '3d': 200000,
+    '5d': 350000, '2w': 1000000, '3M': 6000000, '6M': 13000000, '1y': 28000000
+  };
+
+  function _getAggregateBucketKey(ts, rawTf) {
+    const lowTf = rawTf.toLowerCase();
+    if (rawTf === '3M' || rawTf === '6M' || lowTf === '1y') {
+      const dt = new Date(ts * 1000);
+      if (rawTf === '3M') return `${dt.getUTCFullYear()}-Q${Math.floor(dt.getUTCMonth() / 3)}`;
+      if (rawTf === '6M') return `${dt.getUTCFullYear()}-H${Math.floor(dt.getUTCMonth() / 6)}`;
+      return `${dt.getUTCFullYear()}`;
+    }
+    if (lowTf === '45m' || lowTf === '3h' || lowTf === '4h') {
+      const dt = new Date(ts * 1000);
+      const dateKey = `${dt.getUTCFullYear()}-${dt.getUTCMonth() + 1}-${dt.getUTCDate()}`;
+      if (lowTf === '45m') return `${dateKey}_${Math.floor(((dt.getUTCHours() * 60) + dt.getUTCMinutes()) / 45)}`;
+      const hrs = lowTf === '3h' ? 3 : 4;
+      return `${dateKey}_${Math.floor(dt.getUTCHours() / hrs)}`;
+    }
+    if (lowTf === '3d') return Math.floor(ts / (3 * 86400));
+    if (lowTf === '5d') return Math.floor(ts / (5 * 86400));
+    if (lowTf === '2w') return Math.floor(ts / (14 * 86400));
+    return null;
+  }
+
   function aggregateCandles(candles, interval) {
-    if (!candles || candles.length === 0) return candles;
+    if (!candles || candles.length < 2) return candles;
     const rawTf = (interval || '').trim();
-    const avgStep = candles.length > 1
-      ? (candles[candles.length - 1].time - candles[0].time) / (candles.length - 1)
-      : 0;
+    const stepKey = (rawTf === '3M' || rawTf === '6M') ? rawTf : rawTf.toLowerCase();
+    const minStep = _AGGREGATE_MIN_STEP[stepKey];
+    if (!minStep) return candles;
 
-    // 45m from 15m bars — buckets are 45 real minutes, aligned to 00:00 UTC
-    if (rawTf.toLowerCase() === '45m' && candles.length > 1) {
-      if (avgStep >= 2500) return candles;
-      const groups = new Map();
-      candles.forEach(c => {
-        const dt = new Date(c.time * 1000);
-        const dateHour = `${dt.getUTCFullYear()}-${dt.getUTCMonth()+1}-${dt.getUTCDate()}`;
-        const slot = Math.floor(((dt.getUTCHours() * 60) + dt.getUTCMinutes()) / 45);
-        const key = `${dateHour}_${slot}`;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(c);
-      });
-      const agg = [];
-      groups.forEach(chunk => {
-        agg.push({
-          time: chunk[0].time,
-          open: chunk[0].open,
-          high: Math.max(...chunk.map(c => c.high)),
-          low: Math.min(...chunk.map(c => c.low)),
-          close: chunk[chunk.length - 1].close,
-          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
-        });
-      });
-      return agg;
+    const avgStep = (candles[candles.length - 1].time - candles[0].time) / (candles.length - 1);
+    if (avgStep >= minStep) return candles;
+
+    const groups = new Map();
+    for (const c of candles) {
+      const key = _getAggregateBucketKey(c.time, rawTf);
+      if (key === null) return candles;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(c);
     }
 
-    // 3h from 1h bars
-    if (rawTf.toLowerCase() === '3h' && candles.length > 1) {
-      if (avgStep >= 10000) return candles;
-      const groups = new Map();
-      candles.forEach(c => {
-        const dt = new Date(c.time * 1000);
-        const dateKey = `${dt.getUTCFullYear()}-${dt.getUTCMonth()+1}-${dt.getUTCDate()}`;
-        const slot = Math.floor(dt.getUTCHours() / 3);
-        const key = `${dateKey}_${slot}`;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(c);
+    const agg = [];
+    groups.forEach(chunk => {
+      let hi = -Infinity;
+      let lo = Infinity;
+      let vol = 0;
+      for (const x of chunk) {
+        if (x.high > hi) hi = x.high;
+        if (x.low < lo) lo = x.low;
+        vol += (x.volume || 0);
+      }
+      agg.push({
+        time: chunk[0].time,
+        open: chunk[0].open,
+        high: hi,
+        low: lo,
+        close: chunk[chunk.length - 1].close,
+        volume: Math.round(vol * 100) / 100
       });
-      const agg = [];
-      groups.forEach(chunk => {
-        agg.push({
-          time: chunk[0].time,
-          open: chunk[0].open,
-          high: Math.max(...chunk.map(c => c.high)),
-          low: Math.min(...chunk.map(c => c.low)),
-          close: chunk[chunk.length - 1].close,
-          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
-        });
-      });
-      return agg;
-    }
-
-    if (rawTf === '4h' || rawTf === '4H') {
-      if (candles.length < 2 || avgStep >= 13000) return candles; // Already 4h bars
-
-      // Group 1h candles into 4h chunks respecting calendar day boundaries
-      const groups = new Map();
-      candles.forEach(c => {
-        const dt = new Date(c.time * 1000);
-        const dateKey = `${dt.getUTCFullYear()}-${dt.getUTCMonth()}-${dt.getUTCDate()}`;
-        const slot = Math.floor(dt.getUTCHours() / 4);
-        const groupKey = `${dateKey}_${slot}`;
-        if (!groups.has(groupKey)) groups.set(groupKey, []);
-        groups.get(groupKey).push(c);
-      });
-
-      const agg = [];
-      groups.forEach(chunk => {
-        agg.push({
-          time: chunk[0].time,
-          open: chunk[0].open,
-          high: Math.max(...chunk.map(c => c.high)),
-          low: Math.min(...chunk.map(c => c.low)),
-          close: chunk[chunk.length - 1].close,
-          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
-        });
-      });
-      return agg;
-    }
-
-    if (rawTf === '3d' || rawTf === '3D') {
-      if (candles.length < 2 || avgStep >= 200000) return candles; // Already 3d bars
-      const groups = new Map();
-      candles.forEach(c => {
-        const key = Math.floor(c.time / (3 * 86400));
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(c);
-      });
-      const agg = [];
-      groups.forEach(chunk => {
-        agg.push({
-          time: chunk[0].time,
-          open: chunk[0].open,
-          high: Math.max(...chunk.map(c => c.high)),
-          low: Math.min(...chunk.map(c => c.low)),
-          close: chunk[chunk.length - 1].close,
-          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
-        });
-      });
-      return agg;
-    }
-
-    if (rawTf === '5d' || rawTf === '5D') {
-      if (candles.length < 2 || avgStep >= 350000) return candles; // Already 5d bars
-      const groups = new Map();
-      candles.forEach(c => {
-        const key = Math.floor(c.time / (5 * 86400));
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(c);
-      });
-      const agg = [];
-      groups.forEach(chunk => {
-        agg.push({
-          time: chunk[0].time,
-          open: chunk[0].open,
-          high: Math.max(...chunk.map(c => c.high)),
-          low: Math.min(...chunk.map(c => c.low)),
-          close: chunk[chunk.length - 1].close,
-          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
-        });
-      });
-      return agg;
-    }
-
-    if (rawTf === '2w' || rawTf === '2W') {
-      if (candles.length < 2 || avgStep >= 1000000) return candles; // Already 2w bars
-      const groups = new Map();
-      candles.forEach(c => {
-        const key = Math.floor(c.time / (14 * 86400));
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(c);
-      });
-      const agg = [];
-      groups.forEach(chunk => {
-        agg.push({
-          time: chunk[0].time,
-          open: chunk[0].open,
-          high: Math.max(...chunk.map(c => c.high)),
-          low: Math.min(...chunk.map(c => c.low)),
-          close: chunk[chunk.length - 1].close,
-          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
-        });
-      });
-      return agg;
-    }
-
-    if (rawTf === '3M') {
-      if (candles.length < 2 || avgStep >= 6000000) return candles; // Already 3M bars
-      const groups = new Map();
-      candles.forEach(c => {
-        const dt = new Date(c.time * 1000);
-        const q = Math.floor(dt.getUTCMonth() / 3);
-        const key = `${dt.getUTCFullYear()}-Q${q}`;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(c);
-      });
-      const agg = [];
-      groups.forEach(chunk => {
-        agg.push({
-          time: chunk[0].time,
-          open: chunk[0].open,
-          high: Math.max(...chunk.map(c => c.high)),
-          low: Math.min(...chunk.map(c => c.low)),
-          close: chunk[chunk.length - 1].close,
-          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
-        });
-      });
-      return agg;
-    }
-
-    if (rawTf === '6M') {
-      if (candles.length < 2 || avgStep >= 13000000) return candles; // Already 6M bars
-      const groups = new Map();
-      candles.forEach(c => {
-        const dt = new Date(c.time * 1000);
-        const half = Math.floor(dt.getUTCMonth() / 6);
-        const key = `${dt.getUTCFullYear()}-H${half}`;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(c);
-      });
-      const agg = [];
-      groups.forEach(chunk => {
-        agg.push({
-          time: chunk[0].time,
-          open: chunk[0].open,
-          high: Math.max(...chunk.map(c => c.high)),
-          low: Math.min(...chunk.map(c => c.low)),
-          close: chunk[chunk.length - 1].close,
-          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
-        });
-      });
-      return agg;
-    }
-
-    if (rawTf === '1y' || rawTf === '1Y') {
-      if (candles.length < 2 || avgStep >= 28000000) return candles; // Already 1Y bars
-      const groups = new Map();
-      candles.forEach(c => {
-        const dt = new Date(c.time * 1000);
-        const key = `${dt.getUTCFullYear()}`;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(c);
-      });
-      const agg = [];
-      groups.forEach(chunk => {
-        agg.push({
-          time: chunk[0].time,
-          open: chunk[0].open,
-          high: Math.max(...chunk.map(c => c.high)),
-          low: Math.min(...chunk.map(c => c.low)),
-          close: chunk[chunk.length - 1].close,
-          volume: Math.round(chunk.reduce((sum, c) => sum + (c.volume || 0), 0) * 100) / 100
-        });
-      });
-      return agg;
-    }
-
-    return candles;
+    });
+    return agg;
   }
 
   function detectNativeTick(bids, asks) {
@@ -2933,6 +2788,15 @@
         if (!tf) return;
         switchTimeframe(normalizeTimeframe(tf));
       },
+      setChartType: (type) => {
+        const activePane = state.panes[state.activeSlotIndex];
+        if (!activePane || !type) return;
+        activePane.options.chartType = type;
+        syncActivePaneHeader(activePane);
+        activePane.render();
+        saveWorkspacePanesState();
+      },
+      saveWorkspaceState: () => saveWorkspacePanesState(),
       reloadActivePane: () => {
         const p = state.panes[state.activeSlotIndex];
         if (p) loadPaneData(p, true);
@@ -3229,8 +3093,12 @@
     const sourceBadge = document.getElementById('hdr-active-source');
     if (sourceBadge) sourceBadge.textContent = source;
 
+    const ct = activePane.options.chartType || 'candles';
     const lblChartType = document.getElementById('lbl-chart-type');
-    if (lblChartType) lblChartType.textContent = (activePane.options.chartType || 'candles').toUpperCase();
+    if (lblChartType) lblChartType.textContent = ct.toUpperCase();
+    document.querySelectorAll('#menu-chart-type button').forEach(b => {
+      b.classList.toggle('active', b.dataset.type === ct);
+    });
     const orderSym = document.getElementById('order-symbol');
     if (orderSym) orderSym.value = activePane.options.symbol;
   }
@@ -4129,8 +3997,7 @@
           const targetPane = state.panes[state.activeSlotIndex];
           if (targetPane) {
             targetPane.options.chartType = ct;
-            const lbl = document.getElementById('lbl-chart-type');
-            if (lbl) lbl.textContent = ct.toUpperCase();
+            syncActivePaneHeader(targetPane);
             targetPane.render();
             if (typeof saveWorkspacePanesState === 'function') saveWorkspacePanesState();
             showToast(`🤖 Hermes: სტილი -> ${ct.toUpperCase()}`, 'info', 2000);
@@ -5169,8 +5036,9 @@
         const activePane = state.panes[state.activeSlotIndex];
         if (activePane) {
           activePane.options.chartType = type;
-          document.getElementById('lbl-chart-type').textContent = type.toUpperCase();
+          syncActivePaneHeader(activePane);
           activePane.render();
+          saveWorkspacePanesState();
         }
         menuChartType.classList.add('hidden');
       });
@@ -6917,18 +6785,7 @@
             const p = params.period || params.length || 144;
             const poles = params.poles || 4;
             indColumns.push({ label: `Gaussian Filter(${p}, ${poles})`, values: IndicatorsEngine.gaussianFilter(closes, p, poles) });
-          } else if (type === 'SAR') {
-      fieldsHtml += `
-        <div class="field">
-          <label>Step (Acceleration Factor)</label>
-          <input type="number" id="ind-set-sar-step" class="form-input" step="0.005" min="0.001" max="0.5" value="${p.step || 0.02}">
-        </div>
-        <div class="field">
-          <label>Maximum Step</label>
-          <input type="number" id="ind-set-sar-max" class="form-input" step="0.01" min="0.01" max="1.0" value="${p.maxStep || 0.20}">
-        </div>
-      `;
-    } else if (type === 'SUPERTREND') {
+          } else if (type === 'SUPERTREND') {
             const p = params.atrPeriod || params.period || 10;
             const f = params.factor || 3.0;
             const st = IndicatorsEngine.supertrend(candles, p, f);
@@ -7092,7 +6949,7 @@
       const targetPrice = parseFloat(priceInput ? priceInput.value : 0) || 0;
       const repeatSelect = document.getElementById('alert-repeat-mode');
       const repeatMode = repeatSelect ? repeatSelect.value : 'ONCE';
-      const cooldownInput = document.getElementById('alert-cooldown-sec') || document.getElementById('alert-cooldown');
+      const cooldownInput = document.getElementById('alert-cooldown-sec');
       const cooldownSec = parseInt(cooldownInput ? cooldownInput.value : 60) || 60;
       const tfSelect = document.getElementById('alert-timeframe');
       const activePane = state.panes[state.activeSlotIndex];
@@ -7671,12 +7528,12 @@
         <div style="display: flex; align-items: center; gap: 6px;">
           <button class="sr-star-btn ${isPinnedInWatchlist ? 'pinned' : ''}" title="${isPinnedInWatchlist ? 'Remove from Watchlist' : 'Add to Watchlist'}">${isPinnedInWatchlist ? '★' : '☆'}</button>
           <div>
-            <span style="font-weight: 700; color: #fff;">${escapeHtml(item.symbol)}</span>
-            <span style="font-size: 0.72rem; color: #94a3b8; margin-left: 0.5rem;">${escapeHtml(item.display_name || item.displayName || '')}</span>
+            <span style="font-weight: 700; color: var(--text-main);">${escapeHtml(item.symbol)}</span>
+            <span style="font-size: 0.72rem; color: var(--text-muted); margin-left: 0.5rem;">${escapeHtml(item.display_name || item.displayName || '')}</span>
           </div>
         </div>
         <div style="display: flex; align-items: center; gap: 8px;">
-          ${item.price ? `<span style="font-family: var(--font-mono); font-size: 0.78rem; color: #e2e8f0;">$${formatWatchlistPrice(item.price)}</span>` : ''}
+          ${item.price ? `<span style="font-family: var(--font-mono); font-size: 0.78rem; color: var(--text-main);">${formatWatchlistPrice(item.price)}</span>` : ''}
           ${chgStr ? `<span class="wl-chg ${chgCls}" style="font-size: 0.72rem;">${chgStr}</span>` : ''}
           <div style="font-size: 0.7rem; background: rgba(59, 130, 246, 0.15); color: #3b82f6; padding: 2px 6px; border-radius: 4px;">
             ${escapeHtml(item.source || 'BINANCE')}
@@ -8417,8 +8274,8 @@
           <input type="number" id="ind-set-mcb-avg" class="form-input" min="3" max="40" value="${p.wtAvgLen || 12}">
         </div>
         <div class="field">
-          <label>WaveTrend Signal Length (Default: 3)</label>
-          <input type="number" id="ind-set-mcb-ma" class="form-input" min="2" max="15" value="${p.wtMaLen || 3}">
+          <label>WaveTrend Signal Length (Default: 4)</label>
+          <input type="number" id="ind-set-mcb-ma" class="form-input" min="2" max="15" value="${p.wtMaLen || 4}">
         </div>
         <div class="field">
           <label>Money Flow პერიოდი (Default: 60)</label>
@@ -8432,8 +8289,8 @@
     } else if (type === 'MC_SR') {
       fieldsHtml += `
         <div class="field">
-          <label>Pivot S/R Lookback (Default: 10)</label>
-          <input type="number" id="ind-set-mcsr-pivot" class="form-input" min="3" max="40" value="${p.pivotLen || 10}">
+          <label>Pivot S/R Lookback (Default: 8)</label>
+          <input type="number" id="ind-set-mcsr-pivot" class="form-input" min="3" max="40" value="${p.pivotLen || 8}">
         </div>
         <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
           <input type="checkbox" id="ind-set-mcsr-hud" ${p.showHud !== false ? 'checked' : ''}>
@@ -8464,6 +8321,17 @@
         <div class="field">
           <label>Displacement</label>
           <input type="number" id="ind-set-ichi-disp" class="form-input" min="1" max="100" value="${p.displacement || 26}">
+        </div>
+      `;
+    } else if (type === 'SAR') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Step (Acceleration Factor)</label>
+          <input type="number" id="ind-set-sar-step" class="form-input" step="0.005" min="0.001" max="0.5" value="${p.step || 0.02}">
+        </div>
+        <div class="field">
+          <label>Maximum Step</label>
+          <input type="number" id="ind-set-sar-max" class="form-input" step="0.01" min="0.01" max="1.0" value="${p.maxStep || 0.20}">
         </div>
       `;
     } else if (type === 'PIVOTS') {
@@ -10108,7 +9976,7 @@
     ctx.scale(dpr, dpr);
 
     // Background according to theme
-    const isLight = document.body.classList.contains('light-theme') || (typeof resolveTheme === 'function' && resolveTheme(state?.theme) === 'light');
+    const isLight = document.body.getAttribute('data-theme') === 'light' || (typeof resolveTheme === 'function' && resolveTheme(state?.currentTheme) === 'light');
     ctx.fillStyle = isLight ? '#f8fafc' : '#0b1120';
     ctx.fillRect(0, 0, w, h);
 
@@ -10203,8 +10071,8 @@
     if (totalClosed === 0) {
       if (winRateEl) winRateEl.textContent = '0%';
       if (closedCountEl) closedCountEl.textContent = '0';
-      if (bestEl) { bestEl.textContent = '$0.00'; bestEl.style.color = '#f8fafc'; }
-      if (worstEl) { worstEl.textContent = '$0.00'; worstEl.style.color = '#f8fafc'; }
+      if (bestEl) { bestEl.textContent = '$0.00'; bestEl.style.color = 'var(--text-main)'; }
+      if (worstEl) { worstEl.textContent = '$0.00'; worstEl.style.color = 'var(--text-main)'; }
     } else {
       const wins = closedTrades.filter(t => (t.realized_pnl || 0) > 0).length;
       const winRate = ((wins / totalClosed) * 100).toFixed(1);
@@ -10217,11 +10085,11 @@
 
       if (bestEl) {
         bestEl.textContent = `${bestPnl >= 0 ? '+' : ''}$${bestPnl.toFixed(2)}`;
-        bestEl.style.color = bestPnl > 0 ? '#10b981' : '#f8fafc';
+        bestEl.style.color = bestPnl > 0 ? '#10b981' : 'var(--text-main)';
       }
       if (worstEl) {
         worstEl.textContent = `${worstPnl <= 0 ? '-' : '+'}$${Math.abs(worstPnl).toFixed(2)}`;
-        worstEl.style.color = worstPnl < 0 ? '#ef4444' : '#f8fafc';
+        worstEl.style.color = worstPnl < 0 ? '#ef4444' : 'var(--text-main)';
       }
     }
 

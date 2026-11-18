@@ -15,6 +15,7 @@ function _readParam(params, keys, fallback) {
 class ChartPane {
   static THEMES = {
     dark: {
+      name: 'dark',
       bgCanvas: '#0b0e14',
       bgScale: '#0e1219',
       borderScale: '#232936',
@@ -34,6 +35,8 @@ class ChartPane {
       crosshairTagText: '#f8fafc'
     },
     light: {
+      name: 'light',
+      isLight: true,
       bgCanvas: '#ffffff',
       bgScale: '#f8fafc',
       borderScale: '#e2e8f0',
@@ -53,6 +56,7 @@ class ChartPane {
       crosshairTagText: '#ffffff'
     },
     oled: {
+      name: 'oled',
       bgCanvas: '#000000',
       bgScale: '#050505',
       borderScale: '#18181b',
@@ -72,6 +76,7 @@ class ChartPane {
       crosshairTagText: '#ffffff'
     },
     cyberpunk: {
+      name: 'cyberpunk',
       bgCanvas: '#070b19',
       bgScale: '#0a0f24',
       borderScale: '#1e294b',
@@ -91,6 +96,7 @@ class ChartPane {
       crosshairTagText: '#ffffff'
     },
     bloomberg: {
+      name: 'bloomberg',
       bgCanvas: '#0a1226',
       bgScale: '#0e1730',
       borderScale: '#1c2d54',
@@ -110,6 +116,7 @@ class ChartPane {
       crosshairTagText: '#000000'
     },
     emerald: {
+      name: 'emerald',
       bgCanvas: '#0f1715',
       bgScale: '#14201d',
       borderScale: '#233833',
@@ -282,9 +289,17 @@ class ChartPane {
     this._attachEvents();
     this.resize();
 
-    // 1-second ticker for bar countdown (only when visible and not dragging)
+    this._lastRenderTs = 0;
+    // 1-second ticker for bar countdown (only when visible, not hidden, not dragging, and no recent live tick render)
     this._countdownTimer = setInterval(() => {
-      if (this.candles && this.candles.length > 0 && !this.isDragging && this.container && this.container.offsetParent !== null) {
+      if (
+        this.candles && this.candles.length > 0 &&
+        !this.isDragging &&
+        (typeof document === 'undefined' || !document.hidden) &&
+        this.container && this.container.offsetParent !== null &&
+        this.canvas && this.canvas.clientWidth > 0 &&
+        (Date.now() - this._lastRenderTs) >= 900
+      ) {
         this.render();
       }
     }, 1000);
@@ -640,6 +655,11 @@ class ChartPane {
     this.render();
   }
 
+  _isLightTheme() {
+    const t = this.options.theme;
+    return !!(t && (t.isLight || t.name === 'light' || (t.bgCanvas || '').toLowerCase() === '#ffffff'));
+  }
+
   setTheme(theme) {
     if (!theme) return;
     let newTheme = {};
@@ -855,9 +875,10 @@ class ChartPane {
     if (this.options.showTradeLines) {
       for (const t of this.openTrades) {
         if (t.symbol === this.options.symbol) {
-          if (t.entry_price && t.entry_price >= min * 0.7 && t.entry_price <= max * 1.3) {
-            min = Math.min(min, t.entry_price);
-            max = Math.max(max, t.entry_price);
+          const entryP = parseFloat(t.entry_price ?? t.entryPrice ?? 0);
+          if (entryP > 0 && entryP >= min * 0.7 && entryP <= max * 1.3) {
+            min = Math.min(min, entryP);
+            max = Math.max(max, entryP);
           }
         }
       }
@@ -1232,6 +1253,7 @@ class ChartPane {
 
   render() {
     if (!this.container) return;
+    this._lastRenderTs = Date.now();
     const rect = this.container.getBoundingClientRect();
     const curW = Math.floor(rect.width || this.container.clientWidth || 0);
     const curH = Math.floor(rect.height || this.container.clientHeight || 0);
@@ -1999,7 +2021,7 @@ class ChartPane {
       const c = candles[i];
       const p = c.close;
       if (p >= prevTop + boxSize) {
-        const count = Math.min(4, Math.floor((p - prevTop) / boxSize));
+        const count = Math.min(100, Math.floor((p - prevTop) / boxSize));
         for (let b = 0; b < count; b++) {
           const open = prevTop;
           const close = prevTop + boxSize;
@@ -2008,7 +2030,7 @@ class ChartPane {
           prevTop = close;
         }
       } else if (p <= prevBottom - boxSize) {
-        const count = Math.min(4, Math.floor((prevBottom - p) / boxSize));
+        const count = Math.min(100, Math.floor((prevBottom - p) / boxSize));
         for (let b = 0; b < count; b++) {
           const open = prevBottom;
           const close = prevBottom - boxSize;
@@ -2935,7 +2957,7 @@ class ChartPane {
       const visTotal = visWins + visLosses;
       const visPct = Math.round((visMult - 1) * 10000) / 100;
 
-      const isLight = (this.options.theme?.bgCanvas || '').toLowerCase() === '#ffffff';
+      const isLight = this._isLightTheme();
       const hudBg = isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(11, 15, 25, 0.88)';
       const hudBorder = isLight ? 'rgba(99, 102, 241, 0.45)' : 'rgba(99, 102, 241, 0.40)';
       const hudTitle = isLight ? '#0f172a' : '#e2e8f0';
@@ -3169,7 +3191,7 @@ class ChartPane {
 
     const ctx = this.ctx;
     const chartW = this.getChartArea().w;
-    const isLight = (this.options.theme?.bgCanvas || '').toLowerCase() === '#ffffff';
+    const isLight = this._isLightTheme();
 
     ctx.save();
 
@@ -3382,7 +3404,7 @@ class ChartPane {
     const params = esd.params || {};
     const emaArr = esd.ema;
     const tension = esd.tension;
-    const isLight = document.body.getAttribute('data-theme') === 'light';
+    const isLight = this._isLightTheme();
     const chartW = this.getChartArea().w;
 
     ctx.save();
@@ -3772,7 +3794,7 @@ class ChartPane {
     if (!smc || !smc.success || !candles || candles.length === 0) return;
     const ctx = this.ctx;
     const params = smc.params || {};
-    const isLight = document.body.getAttribute('data-theme') === 'light';
+    const isLight = this._isLightTheme();
     const chartW = this.getChartArea().w;
     const rightEdgeX = Math.min(chartW - 4, this.barIndexToX(candles.length - 1) + Math.max(24, this.barSpacing * 4));
 
@@ -3934,7 +3956,7 @@ class ChartPane {
     const chartW = this.getChartArea().w;
     if (chartW < 340 || areaH < 170) return;
 
-    const isLight = document.body.getAttribute('data-theme') === 'light';
+    const isLight = this._isLightTheme();
     const hasApexHud = (this.indicators || []).some(i => i && i.enabled && !i.hidden && i.type === 'APEX_CYCLE' && i.params?.showStatsHud !== false);
     const hasLiqHud = (this.indicators || []).some(i => i && i.enabled && !i.hidden && i.type === 'LIQUIDITY_MAP' && i.params?.showHud !== false);
     const hasEmaHud = (this.indicators || []).some(i => i && i.enabled && !i.hidden && i.type === 'EMA21_DIV' && i.params?.showHud !== false);
@@ -4094,8 +4116,7 @@ class ChartPane {
   _drawMarketCipherAOverlay(mca, candles, visRange, priceRange, areaH) {
     if (!mca || !mca.success || !candles || candles.length === 0) return;
     const ctx = this.ctx;
-    const theme = this.options.theme;
-    const isLight = !!(theme && (theme.isLight || theme.name === 'light'));
+    const isLight = this._isLightTheme();
     const p = mca.params || {};
 
     ctx.save();
@@ -4283,8 +4304,7 @@ class ChartPane {
   _drawMarketCipherDBSI(dbsi, candles, visRange, priceRange, areaH) {
     if (!dbsi || !dbsi.success || !candles || candles.length === 0) return;
     const ctx = this.ctx;
-    const theme = this.options.theme;
-    const isLight = !!(theme && (theme.isLight || theme.name === 'light'));
+    const isLight = this._isLightTheme();
     const showNumbers = this.barSpacing >= 13;
 
     ctx.save();
@@ -4946,12 +4966,14 @@ class ChartPane {
       if (t.symbol !== this.options.symbol) continue;
       const side = (t.side || 'LONG').toUpperCase();
       const isLong = side === 'LONG' || side === 'BUY';
-      const entryPrice = parseFloat(t.entry_price || t.entryPrice) || 1.0;
-      const sizeUsd = parseFloat(t.size_usd || t.sizeUsd) || 1000.0;
-      const amount = parseFloat(t.qty || t.amount) || (sizeUsd / entryPrice);
+      const entryPrice = parseFloat(t.entry_price ?? t.entryPrice ?? 0) || 1.0;
+      const tpPrice = t.tp_price ?? t.tpPrice ?? t.takeProfit ?? null;
+      const slPrice = t.sl_price ?? t.slPrice ?? t.stopLoss ?? null;
+      const sizeUsd = parseFloat(t.size_usd ?? t.sizeUsd ?? 0) || 1000.0;
+      const amount = parseFloat(t.qty ?? t.amount ?? 0) || (sizeUsd / entryPrice);
 
       // Entry line
-      const yEntry = this.priceToY(t.entry_price, priceRange, areaH);
+      const yEntry = this.priceToY(entryPrice, priceRange, areaH);
       ctx.strokeStyle = '#3b82f6';
       ctx.lineWidth = 1.5;
       ctx.setLineDash([]);
@@ -4962,11 +4984,11 @@ class ChartPane {
 
       ctx.fillStyle = '#3b82f6';
       ctx.font = 'bold 10px JetBrains Mono, monospace';
-      ctx.fillText(`ORDER #${t.id} ${t.side} @ ${this.formatPrice(t.entry_price)}`, 10, yEntry - 5);
+      ctx.fillText(`ORDER #${t.id} ${t.side} @ ${this.formatPrice(entryPrice)}`, 10, yEntry - 5);
 
       // Take Profit (interactive draggable pill)
-      if (t.tp_price) {
-        const yTp = this.priceToY(t.tp_price, priceRange, areaH);
+      if (tpPrice) {
+        const yTp = this.priceToY(tpPrice, priceRange, areaH);
         ctx.strokeStyle = '#10b981';
         ctx.lineWidth = 1.5;
         ctx.setLineDash([5, 4]);
@@ -4975,10 +4997,10 @@ class ChartPane {
         ctx.lineTo(chartW, yTp);
         ctx.stroke();
 
-        const tpDiff = isLong ? (t.tp_price - t.entry_price) : (t.entry_price - t.tp_price);
-        const tpPct = ((tpDiff / t.entry_price) * 100);
+        const tpDiff = isLong ? (tpPrice - entryPrice) : (entryPrice - tpPrice);
+        const tpPct = ((tpDiff / entryPrice) * 100);
         const tpPnl = tpDiff * amount;
-        const tpText = `TP ${this.formatPrice(t.tp_price)} | +$${Math.abs(tpPnl).toFixed(2)} (+${Math.abs(tpPct).toFixed(2)}%) ⇕`;
+        const tpText = `TP ${this.formatPrice(tpPrice)} | +$${Math.abs(tpPnl).toFixed(2)} (+${Math.abs(tpPct).toFixed(2)}%) ⇕`;
 
         ctx.font = 'bold 10px JetBrains Mono, monospace';
         const txtW = ctx.measureText(tpText).width + 16;
@@ -5001,8 +5023,8 @@ class ChartPane {
       }
 
       // Stop Loss (interactive draggable pill)
-      if (t.sl_price) {
-        const ySl = this.priceToY(t.sl_price, priceRange, areaH);
+      if (slPrice) {
+        const ySl = this.priceToY(slPrice, priceRange, areaH);
         ctx.strokeStyle = '#ef4444';
         ctx.lineWidth = 1.5;
         ctx.setLineDash([5, 4]);
@@ -5011,10 +5033,10 @@ class ChartPane {
         ctx.lineTo(chartW, ySl);
         ctx.stroke();
 
-        const slDiff = isLong ? (t.entry_price - t.sl_price) : (t.sl_price - t.entry_price);
-        const slPct = ((slDiff / t.entry_price) * 100);
+        const slDiff = isLong ? (entryPrice - slPrice) : (slPrice - entryPrice);
+        const slPct = ((slDiff / entryPrice) * 100);
         const slPnl = slDiff * amount;
-        const slText = `SL ${this.formatPrice(t.sl_price)} | -$${Math.abs(slPnl).toFixed(2)} (-${Math.abs(slPct).toFixed(2)}%) ⇕`;
+        const slText = `SL ${this.formatPrice(slPrice)} | -$${Math.abs(slPnl).toFixed(2)} (-${Math.abs(slPct).toFixed(2)}%) ⇕`;
 
         ctx.font = 'bold 10px JetBrains Mono, monospace';
         const txtW = ctx.measureText(slText).width + 16;
@@ -5044,7 +5066,8 @@ class ChartPane {
 
     for (const a of this.activeAlerts) {
       if (a.symbol !== this.options.symbol || !a.active) continue;
-      const targetP = typeof a.target_price === 'number' ? a.target_price : parseFloat(a.target_price || 0);
+      const rawTarget = a.target_price ?? a.targetPrice ?? 0;
+      const targetP = typeof rawTarget === 'number' ? rawTarget : parseFloat(rawTarget || 0);
       const isPriceCond = ['PRICE_CROSS', 'CROSS_ABOVE', 'CROSS_BELOW', 'DRAWING_CROSS'].includes(a.condition);
       if (!isPriceCond || targetP <= 0 || targetP < priceRange.min || targetP > priceRange.max) continue;
 

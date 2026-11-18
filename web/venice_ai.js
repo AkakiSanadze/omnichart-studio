@@ -1266,7 +1266,7 @@ ${recentCandles}
             <div class="ai-history-modal-header">
               <div style="display: flex; align-items: center; gap: 8px;">
                 <span style="font-size: 1.2rem;">📜</span>
-                <h4 style="margin: 0; font-size: 1rem; color: #f8fafc;">AI ანალიზების ისტორია</h4>
+                <h4 style="margin: 0; font-size: 1rem; color: var(--text-main, #f8fafc);">AI ანალიზების ისტორია</h4>
               </div>
               <div style="display: flex; align-items: center; gap: 8px;">
                 <button type="button" class="btn btn-danger-soft btn-xs" id="btn-clear-all-ai-history" title="მთლიანი ისტორიის გასუფთავება">🗑️ გასუფთავება</button>

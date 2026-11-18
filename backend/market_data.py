@@ -331,14 +331,43 @@ def fetch_bybit_klines(symbol: str, interval: str = "1h", limit: int = 500, end_
     return candles[-int(limit):]
 
 
+def _normalize_yahoo_interval(interval: str) -> str:
+    raw = (interval or "1d").strip()
+    if raw == "1M" or raw.lower() in ("1mo", "1month", "month"):
+        return "1M"
+    if raw == "3M" or raw.lower() in ("3mo", "3month"):
+        return "3M"
+    if raw == "6M" or raw.lower() in ("6mo", "6month"):
+        return "6M"
+    if raw in ("1y", "1Y") or raw.lower() in ("1yr", "1year", "year"):
+        return "1Y"
+    return raw.lower()
+
+
 def fetch_yahoo_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: int = None) -> list:
     sym = symbol.upper().strip()
-    yf_int, yf_range = YAHOO_INTERVAL_MAP.get(interval, ("1d", "2y"))
-    url = (
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}"
-        f"?interval={yf_int}&range={yf_range}&includePrePost=false"
-    )
-    data = _http_get_json(url, timeout=7.0)
+    norm_int = _normalize_yahoo_interval(interval)
+    yf_int, yf_range = YAHOO_INTERVAL_MAP.get(norm_int, YAHOO_INTERVAL_MAP.get(interval, ("1d", "2y")))
+    urls = [
+        (
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}"
+            f"?interval={yf_int}&range={yf_range}&includePrePost=false"
+        ),
+        (
+            f"https://query2.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}"
+            f"?interval={yf_int}&range={yf_range}&includePrePost=false"
+        ),
+    ]
+    data = None
+    last_err = None
+    for url in urls:
+        try:
+            data = _http_get_json(url, timeout=7.0)
+            break
+        except Exception as e:
+            last_err = e
+    if data is None:
+        raise last_err or ValueError(f"Failed to fetch Yahoo Finance data for {sym}")
     result = (data.get("chart", {}).get("result") or [None])[0]
     if not result:
         raise ValueError(f"No Yahoo Finance data for {sym}")

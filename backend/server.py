@@ -295,7 +295,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 alerts = get_alerts()
                 return self._send_json({
                     "ok": True,
-                    "serverPort": PORT,
+                    "serverPort": getattr(getattr(self, "server", None), "server_port", PORT),
                     "activeWorkspace": active_ws,
                     "openTrades": open_trades,
                     "alerts": alerts,
