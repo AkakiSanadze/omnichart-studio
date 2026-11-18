@@ -152,7 +152,7 @@ function applyAppTheme(themeKey) {
   if (themeKey !== 'auto' && !THEME_METAS[themeKey]) themeKey = 'dark';
   appState.currentTheme = themeKey;
   try {
-    localStorage.setItem('omnichart_theme', themeKey);
+    localStorage.setItem('ocs.theme', themeKey);
   } catch (e) {}
 
   const resolvedKey = resolveTheme(themeKey);
@@ -197,7 +197,7 @@ mockPrefersLight = false;
 applyAppTheme('auto');
 
 assert.strictEqual(appState.currentTheme, 'auto');
-assert.strictEqual(mockLocalStorage['omnichart_theme'], 'auto');
+assert.strictEqual(mockLocalStorage['ocs.theme'], 'auto');
 assert.strictEqual(mockBodyAttrs['data-theme'], 'dark');
 assert.strictEqual(mockBodyAttrs['data-theme-mode'], 'auto');
 assert.strictEqual(mockMetaTag.attrs['content'], '#0b0e14');

@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=52">
+  <link rel="stylesheet" href="styles.css?v=53">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -43,15 +43,11 @@
       <div class="dropdown-wrapper tf-dropdown-wrapper">
         <div class="tf-group" id="tf-selector">
           <button class="btn btn-tf" data-tf="1m">1m</button>
-          <button class="btn btn-tf" data-tf="5m">5m</button>
           <button class="btn btn-tf" data-tf="15m">15m</button>
           <button class="btn btn-tf" data-tf="1h">1h</button>
           <button class="btn btn-tf" data-tf="4h">4h</button>
           <button class="btn btn-tf" data-tf="1D">1D</button>
-          <button class="btn btn-tf" data-tf="3D">3D</button>
-          <button class="btn btn-tf" data-tf="5D">5D</button>
           <button class="btn btn-tf active" data-tf="1W">1W</button>
-          <button class="btn btn-tf" data-tf="2W">2W</button>
           <button class="btn btn-tf" data-tf="3M">3M</button>
         </div>
         <button id="btn-tf-dropdown" class="btn btn-tf-more" type="button" title="More Timeframes">
@@ -141,7 +137,7 @@
           data-tooltip-title="Crosshair სინქრონიზაცია"
           data-tooltip-body="კურსორის მიტანისას დროისა და სანთლის კვეთა ერთდროულად ჩანს ყველა ჩარტზე.">
           <input type="checkbox" id="sync-crosshair" checked>
-          <span>Crosshair</span>
+          <span>Cross</span>
         </label>
         <label class="sync-check"
           data-tooltip-title="Symbol სინქრონიზაცია"
@@ -745,7 +741,7 @@
                   </div>
                   <button id="btn-scan-market" class="btn btn-primary btn-sm">🔄 Scan Market</button>
                 </div>
-                <div style="font-size: 0.75rem; color: #94a3b8;">
+                <div style="font-size: 0.75rem; color: var(--text-muted);">
                   <span id="screener-status-text">Click 'Scan Market' to run multi-symbol technical screening</span>
                 </div>
               </div>
@@ -2310,10 +2306,10 @@
   </div>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=52"></script>
-  <script src="chart_engine.js?v=52"></script>
-  <script src="app.js?v=52"></script>
-  <script src="pro_features.js?v=52"></script>
-  <script src="venice_ai.js?v=52"></script>
+  <script src="indicators_engine.js?v=53"></script>
+  <script src="chart_engine.js?v=53"></script>
+  <script src="app.js?v=53"></script>
+  <script src="pro_features.js?v=53"></script>
+  <script src="venice_ai.js?v=53"></script>
 </body>
 </html>

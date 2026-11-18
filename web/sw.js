@@ -2,16 +2,16 @@
  * OmniChart Studio - Service Worker for PWA (Offline & Fast App Shell Loading)
  */
 
-const CACHE_NAME = 'omnichart-pwa-v52';
+const CACHE_NAME = 'omnichart-pwa-v53';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
-  '/styles.css?v=52',
-  '/app.js?v=52',
-  '/chart_engine.js?v=52',
-  '/indicators_engine.js?v=52',
-  '/pro_features.js?v=52',
-  '/venice_ai.js?v=52',
+  '/styles.css?v=53',
+  '/app.js?v=53',
+  '/chart_engine.js?v=53',
+  '/indicators_engine.js?v=53',
+  '/pro_features.js?v=53',
+  '/venice_ai.js?v=53',
   '/manifest.json',
   '/icons/icon.svg',
   '/icons/icon-192.png',
@@ -116,8 +116,16 @@ self.addEventListener('fetch', (event) => {
 
   // 3. Market Data & API Endpoints (Network First, fallback to cached response if offline)
   if (url.pathname.startsWith('/api/')) {
-    // Never cache agent poll commands or live orderbook
-    if (url.pathname.startsWith('/api/agent/') || url.pathname === '/api/orderbook') {
+    // Never cache status probes, agent commands, live orderbook, or unbounded external proxy/sync endpoints
+    if (
+      url.pathname === '/api/status' ||
+      url.pathname.startsWith('/api/agent/') ||
+      url.pathname === '/api/orderbook' ||
+      url.pathname.startsWith('/api/yahoo') ||
+      url.pathname.startsWith('/api/calendar') ||
+      url.pathname.startsWith('/api/sync') ||
+      url.pathname.startsWith('/api/push-')
+    ) {
       event.respondWith(fetch(req));
       return;
     }

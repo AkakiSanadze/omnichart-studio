@@ -1625,6 +1625,7 @@ body.dark-terminal {
 .watchlist-list {
   flex: 1;
   overflow-y: auto;
+  padding-bottom: 10px;
 }
 
 .wl-item {
@@ -1647,6 +1648,10 @@ body.dark-terminal {
   background: var(--bg-card-hover);
   border-left: 3px solid var(--color-accent);
   padding-left: calc(0.75rem - 3px);
+}
+
+body[data-theme="light"] .wl-item.active {
+  background: var(--color-accent-soft);
 }
 
 .wl-item.is-dragging {
@@ -3137,7 +3142,7 @@ body:not([data-theme="light"]) .tag-mtf {
 /* --- PWA Install Banner --- */
 .pwa-install-banner {
   position: fixed;
-  bottom: 68px;
+  bottom: calc(66px + env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   width: calc(100% - 24px);
@@ -3308,6 +3313,9 @@ body:not([data-theme="light"]) .tag-mtf {
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
     gap: 4px;
+    padding-right: 14px;
+    -webkit-mask-image: linear-gradient(to right, #000 92%, transparent 100%);
+    mask-image: linear-gradient(to right, #000 92%, transparent 100%);
   }
   .header-controls::-webkit-scrollbar {
     display: none;
@@ -4193,12 +4201,12 @@ html, body {
   justify-content: space-between;
   padding: 5px 10px;
   gap: 6px;
-  background: rgba(0, 0, 0, 0.15);
+  background: var(--bg-header);
   border-bottom: 1px solid var(--border-color);
 }
 .ob-controls-sub {
   padding: 4px 10px;
-  background: rgba(0, 0, 0, 0.09);
+  background: var(--bg-card);
 }
 
 .ob-mode-toggle,
@@ -4278,7 +4286,7 @@ html, body {
 
 .ob-pressure-wrap {
   padding: 5px 10px;
-  background: rgba(0, 0, 0, 0.08);
+  background: var(--bg-header);
   border-bottom: 1px solid var(--border-color);
   cursor: help;
 }
@@ -4304,7 +4312,7 @@ html, body {
   height: 4px;
   border-radius: 2px;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--bg-secondary);
 }
 
 .ob-pressure-fill-bid {
@@ -4319,7 +4327,7 @@ html, body {
 
 .ob-depth-chart-wrap {
   padding: 4px 8px;
-  background: rgba(0, 0, 0, 0.25);
+  background: var(--bg-main);
   border-bottom: 1px solid var(--border-color);
   position: relative;
   user-select: none;
@@ -4334,14 +4342,14 @@ html, body {
 }
 
 .ob-depth-chart-wrap:hover #ob-depth-canvas {
-  background: rgba(0, 0, 0, 0.38);
+  background: var(--bg-card-hover);
 }
 
 .ob-depth-tooltip {
   position: absolute;
   display: none;
   pointer-events: none;
-  background: rgba(15, 23, 42, 0.94);
+  background: var(--bg-elevated);
   border: 1px solid var(--color-accent);
   border-radius: var(--radius-sm);
   padding: 3px 7px;
@@ -4361,7 +4369,7 @@ html, body {
   padding: 3px 10px;
   font-size: 0.64rem;
   font-family: var(--font-mono);
-  background: rgba(15, 23, 42, 0.45);
+  background: var(--bg-header);
   border-bottom: 1px solid var(--border-color);
   color: var(--text-muted);
   white-space: nowrap;
@@ -4369,12 +4377,18 @@ html, body {
   text-overflow: ellipsis;
 }
 .ob-hover-hud.active-bid {
-  background: rgba(16, 185, 129, 0.12);
+  background: var(--color-bullish-soft);
   color: #a7f3d0;
 }
 .ob-hover-hud.active-ask {
-  background: rgba(239, 68, 68, 0.12);
+  background: var(--color-bearish-soft);
   color: #fecaca;
+}
+body[data-theme="light"] .ob-hover-hud.active-bid {
+  color: #047857;
+}
+body[data-theme="light"] .ob-hover-hud.active-ask {
+  color: #b91c1c;
 }
 .ob-hover-hint {
   opacity: 0.78;
@@ -4480,10 +4494,10 @@ html, body {
   align-items: center;
   gap: 3px;
   z-index: 3;
-  background: rgba(15, 23, 42, 0.92);
+  background: var(--bg-elevated);
   padding: 1px 4px;
   border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--border-highlight);
 }
 .ob-row:hover .ob-row-actions {
   display: inline-flex;
@@ -4554,10 +4568,10 @@ html, body {
   z-index: 99999;
   max-width: 320px;
   min-width: 180px;
-  background: rgba(15, 23, 42, 0.94);
+  background: var(--bg-elevated);
   backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
+  border: 1px solid var(--border-highlight);
+  box-shadow: var(--shadow-elevated);
   border-radius: 8px;
   padding: 9px 12px;
   pointer-events: auto;
@@ -4576,7 +4590,7 @@ html, body {
 .ocs-tooltip-title {
   font-size: 0.78rem;
   font-weight: 700;
-  color: #38bdf8;
+  color: var(--color-accent);
   margin-bottom: 4px;
   display: flex;
   align-items: center;
@@ -4585,7 +4599,7 @@ html, body {
 
 .ocs-tooltip-body {
   font-size: 0.72rem;
-  color: #e2e8f0;
+  color: var(--text-main);
 }
 
 /* --- Interactive Indicator Subpanes (TradingView Style) --- */
@@ -5161,10 +5175,14 @@ body[data-theme="light"] .calendar-impact-badge.impact-holiday {
   box-shadow: 0 0 10px rgba(56, 189, 248, 0.12);
   transition: all 0.2s ease;
 }
+body[data-theme="light"] .btn-ai-glow {
+  color: var(--color-accent) !important;
+  background: linear-gradient(135deg, rgba(41, 98, 255, 0.1), rgba(147, 51, 234, 0.12)) !important;
+}
 .btn-ai-glow:hover {
   background: linear-gradient(135deg, rgba(56, 189, 248, 0.25), rgba(168, 85, 247, 0.35)) !important;
   border-color: #a855f7 !important;
-  color: #f8fafc !important;
+  color: var(--text-main) !important;
   box-shadow: 0 0 14px rgba(168, 85, 247, 0.3);
 }
 
@@ -5613,8 +5631,17 @@ body[data-theme="light"] .calendar-impact-badge.impact-holiday {
   }
 
   .subpane-tools .btn-sub-tool {
-    min-width: 28px;
-    min-height: 28px;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 4px 6px;
+  }
+}
+
+@media (max-width: 900px) {
+  .subpane-tools .btn-sub-tool {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 4px 6px;
   }
 }
 
