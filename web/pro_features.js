@@ -429,26 +429,26 @@
         tbody.innerHTML = filtered.map(d => {
           const chgSign = d.chg24h >= 0 ? '+' : '';
           const chgColor = d.chg24h >= 0 ? '#10b981' : '#ef4444';
-          const rsiBadgeColor = (d.rsi !== null && d.rsi <= 35) ? '#10b981' : ((d.rsi !== null && d.rsi >= 65) ? '#ef4444' : '#94a3b8');
+          const rsiBadgeColor = (d.rsi !== null && d.rsi <= 35) ? 'var(--color-bullish)' : ((d.rsi !== null && d.rsi >= 65) ? 'var(--color-bearish)' : 'var(--text-muted)');
           const hasEma = d.emaFast !== null && d.emaSlow !== null;
           const isEmaBull = hasEma && d.emaFast > d.emaSlow;
           const hasMacd = d.macdVal !== null && d.macdSig !== null;
           const isMacdBull = hasMacd && d.macdVal > d.macdSig;
-          const emaHtml = !hasEma ? '<span class="text-muted">--</span>' : (isEmaBull ? '<span style="color: #10b981;">▲ Bull</span>' : '<span style="color: #ef4444;">▼ Bear</span>');
-          const macdHtml = !hasMacd ? '<span class="text-muted">--</span>' : (isMacdBull ? '<span style="color: #10b981;">▲ Bull</span>' : '<span style="color: #ef4444;">▼ Bear</span>');
-          const stHtml = d.stDir === 0 ? '<span class="text-muted">--</span>' : (d.stDir === 1 ? '<span style="color: #10b981;">🟢 Bull</span>' : '<span style="color: #ef4444;">🔴 Bear</span>');
+          const emaHtml = !hasEma ? '<span class="text-muted">--</span>' : (isEmaBull ? '<span style="color: var(--color-bullish);">▲ Bull</span>' : '<span style="color: var(--color-bearish);">▼ Bear</span>');
+          const macdHtml = !hasMacd ? '<span class="text-muted">--</span>' : (isMacdBull ? '<span style="color: var(--color-bullish);">▲ Bull</span>' : '<span style="color: var(--color-bearish);">▼ Bear</span>');
+          const stHtml = d.stDir === 0 ? '<span class="text-muted">--</span>' : (d.stDir === 1 ? '<span style="color: var(--color-bullish);">🟢 Bull</span>' : '<span style="color: var(--color-bearish);">🔴 Bear</span>');
 
           let ratingBadge = '';
           if (d.rating === 'STRONG BUY') {
-            ratingBadge = '<span style="background: rgba(16,185,129,0.2); color: #34d399; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">STRONG BUY 🟢</span>';
+            ratingBadge = '<span style="background: var(--color-bullish-soft); color: var(--color-bullish); font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">STRONG BUY 🟢</span>';
           } else if (d.rating === 'BUY') {
-            ratingBadge = '<span style="background: rgba(16,185,129,0.12); color: #10b981; font-weight: 600; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">BUY</span>';
+            ratingBadge = '<span style="background: rgba(16,185,129,0.12); color: var(--color-bullish); font-weight: 600; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">BUY</span>';
           } else if (d.rating === 'STRONG SELL') {
-            ratingBadge = '<span style="background: rgba(239,68,68,0.2); color: #f87171; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">STRONG SELL 🔴</span>';
+            ratingBadge = '<span style="background: var(--color-bearish-soft); color: var(--color-bearish); font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">STRONG SELL 🔴</span>';
           } else if (d.rating === 'SELL') {
-            ratingBadge = '<span style="background: rgba(239,68,68,0.12); color: #ef4444; font-weight: 600; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">SELL</span>';
+            ratingBadge = '<span style="background: rgba(239,68,68,0.12); color: var(--color-bearish); font-weight: 600; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">SELL</span>';
           } else {
-            ratingBadge = '<span style="background: rgba(148,163,184,0.12); color: #94a3b8; font-weight: 500; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">NEUTRAL</span>';
+            ratingBadge = '<span style="background: var(--bg-secondary); color: var(--text-muted); font-weight: 500; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem;">NEUTRAL</span>';
           }
 
           if (d.sentiment !== null && d.sentiment !== undefined) {
@@ -1017,6 +1017,7 @@
         { title: '💻 Open Pine Script Studio', category: 'Dock', icon: '💻', action: () => this.openDockTab('script-studio') },
         { title: '📈 Open Paper Trading Terminal', category: 'Dock', icon: '📈', action: () => this.openDockTab('paper-trading') },
         { title: '⚖ Compare Symbol with Active Chart', category: 'Action', icon: '⚖', action: () => document.getElementById('btn-compare-symbol')?.click() },
+        { title: '🧹 Clear Compare Overlays', category: 'Action', icon: '🧹', action: () => this.app.clearCompareSeries?.() },
         { title: '📦 Full Backup Workspace JSON', category: 'Action', icon: '📦', action: () => document.getElementById('btn-export-backup')?.click() },
         { title: '🧲 Toggle Magnet Mode (M)', category: 'Action', icon: '🧲', action: () => document.getElementById('btn-magnet-toggle')?.click() },
         { title: '⛶ Maximize Main Chart Pane (Hide Subpanes, Alt+F)', category: 'Action', icon: '⛶', action: () => window.OmniStudioApp?.toggleMaximizeMainChart?.() },
@@ -1270,7 +1271,6 @@
       }
 
       // 2. Compare Symbol button & Clear badge
-      const COMPARE_COLORS = ['#f59e0b', '#06b6d4', '#a855f7', '#ec4899'];
       const btnCompare = document.getElementById('btn-compare-symbol');
       const btnClearCompare = document.getElementById('btn-clear-compare');
 
@@ -1286,30 +1286,14 @@
       }
 
       if (btnCompare) {
-        btnCompare.addEventListener('click', async () => {
-          const activePane = this.app.state?.panes[this.app.state.activeSlotIndex];
-          if (!activePane) return;
-          const defaultSym = activePane.options.symbol === 'BTCUSDT' ? 'ETHUSDT' : 'BTCUSDT';
-          const sym = prompt('შეიყვანეთ შესადარებელი სიმბოლო (მაგ. ETHUSDT, BTCUSDT, SPY):', defaultSym);
-          if (!sym || !sym.trim()) return;
-          const compareSym = sym.trim().toUpperCase();
-
-          try {
-            const resp = await this.app.apiFetch(`/api/klines?symbol=${encodeURIComponent(compareSym)}&interval=${encodeURIComponent(activePane.options.interval)}&limit=1000`);
-            if (!resp.ok) {
-              throw new Error(`HTTP ${resp.status}`);
-            }
-            const data = await resp.json();
-            if (data.candles && data.candles.length > 0) {
-              const colorIdx = (activePane.compareSeries?.length || 0) % COMPARE_COLORS.length;
-              activePane.addCompareSeries(compareSym, data.candles, { color: COMPARE_COLORS[colorIdx], lineWidth: 1.8 });
-              this.updateCompareBadge();
-              this.app.showToast(`შედარებითი გრაფიკი დაემატა: ${compareSym}`, 'success');
-            } else {
-              this.app.showToast(`მონაცემები ვერ მოიძებნა: ${compareSym}`, 'error');
-            }
-          } catch (e) {
-            this.app.showToast(`შედარების შეცდომა: ${e.message}`, 'error');
+        btnCompare.addEventListener('click', (e) => {
+          if (e.shiftKey) {
+            this.app.clearCompareSeries?.();
+            this.updateCompareBadge();
+            return;
+          }
+          if (typeof this.app.openSymbolSearchModal === 'function') {
+            this.app.openSymbolSearchModal({ mode: 'compare' });
           }
         });
       }

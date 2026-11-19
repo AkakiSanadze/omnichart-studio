@@ -9,6 +9,26 @@
   'use strict';
 
   // --- Storage helpers ---
+  // Migrate legacy un-namespaced storage keys once on boot while keeping Cloud Sync compatible.
+  (function migrateLegacyStorageKeys() {
+    const keyMap = {
+      omnichart_theme: 'ocs.theme',
+      ocs_dock_height: 'ocs.dock_height',
+      ocs_sidebar_width: 'ocs.sidebar_width'
+    };
+    for (const [oldKey, newKey] of Object.entries(keyMap)) {
+      try {
+        const legacyVal = localStorage.getItem(oldKey);
+        if (legacyVal !== null) {
+          if (localStorage.getItem(newKey) === null) {
+            localStorage.setItem(newKey, legacyVal);
+          }
+          localStorage.removeItem(oldKey);
+        }
+      } catch (_) {}
+    }
+  })();
+
   // A single corrupt or truncated localStorage value used to abort init
   // (empty watchlist, no scripts). Writes can also throw when the quota is full.
   window.safeGetJSON = function (key, fallback) {
@@ -67,27 +87,11 @@
     return lower;
   }
 
-  const DEFAULT_PINNED_TFS = ['1m', '5m', '15m', '1h', '4h', '1D', '3D', '5D', '1W', '2W', '3M'];
+  const DEFAULT_PINNED_TFS = ['1m', '15m', '1h', '4h', '1D', '1W', '3M'];
 
   function getInitialPinnedTfs() {
     const saved = safeGetJSON('ocs.pinned_tfs', null);
     if (!Array.isArray(saved) || saved.length === 0) return [...DEFAULT_PINNED_TFS];
-    try {
-      if (!localStorage.getItem('ocs.tf_bar_v2')) {
-        const merged = [...saved];
-        const hasTf = (list, tf) => {
-          const isMonth = tf.endsWith('M');
-          return list.some(t => isMonth ? String(t).trim() === tf : String(t).trim().toUpperCase() === tf.toUpperCase());
-        };
-        for (const tf of ['3D', '5D', '2W', '3M']) {
-          if (!hasTf(merged, tf)) merged.push(tf);
-        }
-        merged.sort((a, b) => _intervalToSec(a) - _intervalToSec(b));
-        safeSetItem('ocs.pinned_tfs', JSON.stringify(merged));
-        safeSetItem('ocs.tf_bar_v2', '1');
-        return merged;
-      }
-    } catch (_) {}
     return saved;
   }
 
@@ -95,6 +99,7 @@
   const state = {
     layout: '1x1', // '1x1' | '1x2' | '2x1' | '2x2'
     activeSlotIndex: 0,
+    symbolSearchMode: null,
     syncCrosshair: true,
     syncSymbol: false,
     syncTimeframe: false,
@@ -134,7 +139,7 @@
     activeWebSockets: {},
     replayTimer: null,
     replaySpeed: 1000, // ms per bar
-    currentTheme: localStorage.getItem('omnichart_theme') || 'dark'
+    currentTheme: localStorage.getItem('ocs.theme') || 'dark'
   };
 
   // --- Sound Effects using Web Audio API (Lazy initialization to prevent browser autoplay warnings) ---
@@ -2552,7 +2557,7 @@
     if (themeKey !== 'auto' && !THEME_METAS[themeKey]) themeKey = 'dark';
     state.currentTheme = themeKey;
     try {
-      safeSetItem('omnichart_theme', themeKey);
+      safeSetItem('ocs.theme', themeKey);
     } catch (e) {}
 
     const resolvedKey = resolveTheme(themeKey);
@@ -2860,6 +2865,15 @@
       loadAlerts,
       loadWorkspaces,
       toggleMaximizeMainChart,
+      openSymbolSearchModal: (opts) => openSymbolSearchModal(opts),
+      clearCompareSeries: () => {
+        const p = state.panes[state.activeSlotIndex];
+        if (p && typeof p.clearCompareSeries === 'function') {
+          p.clearCompareSeries();
+          window.OmniProFeatures?.updateCompareBadge?.();
+          showToast('შედარებითი გრაფიკები გასუფთავდა', 'info', 1800);
+        }
+      },
       switchSymbolOnActivePane: (sym, tf) => {
         const p = state.panes[state.activeSlotIndex];
         if (!p) return;
@@ -3659,13 +3673,13 @@
         if (!key) continue;
         if (SECRET_KEY_RE.test(key)) continue;
         if (!includeAiHistory && key === 'ocs.ai_chat_history') continue;
-        if (key.startsWith('ocs.') || key === 'omnichart_theme') {
+        if (key.startsWith('ocs.')) {
           payload[key] = localStorage.getItem(key);
         }
       }
-      const theme = localStorage.getItem('omnichart_theme');
-      if (theme !== null && payload['omnichart_theme'] === undefined) {
-        payload['omnichart_theme'] = theme;
+      const theme = localStorage.getItem('ocs.theme') || localStorage.getItem('omnichart_theme');
+      if (theme !== null && payload['ocs.theme'] === undefined) {
+        payload['ocs.theme'] = theme;
       }
       return payload;
     }
@@ -3833,12 +3847,18 @@
             console.warn('SQLite restore during cloud pull failed:', rsErr);
           }
         }
+        const legacyMap = {
+          omnichart_theme: 'ocs.theme',
+          ocs_dock_height: 'ocs.dock_height',
+          ocs_sidebar_width: 'ocs.sidebar_width'
+        };
         for (const [key, val] of Object.entries(data.payload)) {
           if (key === '__sqliteBackup') continue;
           if (SECRET_KEY_RE.test(key)) continue;
           if (!(key.startsWith('ocs.') || key === 'omnichart_theme')) continue;
           const strVal = typeof val === 'string' ? val : JSON.stringify(val);
-          safeSetItem(key, strVal);
+          const targetKey = legacyMap[key] || key;
+          safeSetItem(targetKey, strVal);
         }
       }
 
@@ -5160,12 +5180,25 @@
     }
   }
 
-  function openSymbolSearchModal() {
+  const DEFAULT_SYMBOL_SEARCH_PLACEHOLDER = 'Search Bitcoin, NVDA, AAPL, EURUSD...';
+
+  function openSymbolSearchModal(opts = {}) {
     closeAllDropdowns();
     const modal = document.getElementById('dialog-symbol-search');
+    const titleEl = modal?.querySelector('.modal-header h3');
+    const input = document.getElementById('input-search-symbol');
+    state.symbolSearchMode = opts?.mode === 'compare' ? 'compare' : null;
+    if (titleEl) {
+      titleEl.textContent = state.symbolSearchMode === 'compare' ? '⚖ Compare Symbol' : '🔍 Search Symbol';
+    }
+    if (input) {
+      input.placeholder = state.symbolSearchMode === 'compare'
+        ? 'შესადარებელი სიმბოლო (მაგ. ETHUSDT, BTCUSDT, SPY)...'
+        : DEFAULT_SYMBOL_SEARCH_PLACEHOLDER;
+      input.value = '';
+    }
     if (modal && !modal.open) {
       modal.showModal();
-      const input = document.getElementById('input-search-symbol');
       if (input) input.focus();
       renderSearchResults('');
     }
@@ -5526,7 +5559,7 @@
     // Draggable Dock Resizer
     const dockResizeHandle = document.getElementById('dock-resize-handle');
     if (dockResizeHandle && dock) {
-      const savedH = localStorage.getItem('ocs_dock_height');
+      const savedH = localStorage.getItem('ocs.dock_height');
       if (savedH) {
         const parsedH = parseInt(savedH, 10);
         if (parsedH >= 140 && parsedH <= window.innerHeight * 0.78) {
@@ -5571,7 +5604,7 @@
         document.removeEventListener('touchend', onDockMouseUp);
         const currentH = parseInt(dock.style.height, 10);
         if (currentH) {
-          localStorage.setItem('ocs_dock_height', currentH);
+          safeSetItem('ocs.dock_height', String(currentH));
         }
         state.panes.forEach(p => p && p.resize());
       };
@@ -5868,7 +5901,7 @@
     const sidebar = document.getElementById('studio-sidebar');
     const sidebarResizeHandle = document.getElementById('sidebar-resize-handle');
     if (sidebarResizeHandle && sidebar) {
-      const savedW = localStorage.getItem('ocs_sidebar_width');
+      const savedW = localStorage.getItem('ocs.sidebar_width');
       if (savedW) {
         const parsedW = parseInt(savedW, 10);
         if (parsedW >= 220 && parsedW <= 480) {
@@ -5913,7 +5946,7 @@
         document.removeEventListener('touchend', onSidebarMouseUp);
         const currentW = parseInt(sidebar.style.width, 10);
         if (currentW) {
-          localStorage.setItem('ocs_sidebar_width', currentW);
+          safeSetItem('ocs.sidebar_width', String(currentW));
         }
         state.panes.forEach(p => p && p.resize());
       };
@@ -6104,11 +6137,18 @@
       });
     });
 
-    // Symbol Search Input filtering
+    // Symbol Search Input filtering & Compare mode cleanup on dialog close
+    const searchModalEl = document.getElementById('dialog-symbol-search');
     const searchInput = document.getElementById('input-search-symbol');
     searchInput.addEventListener('input', () => {
       const activeCat = document.querySelector('#dialog-symbol-search .cat-tab.active')?.dataset.cat || 'ALL';
       renderSearchResults(searchInput.value.trim(), activeCat);
+    });
+    searchModalEl?.addEventListener('close', () => {
+      if (state.symbolSearchMode) state.symbolSearchMode = null;
+      const titleEl = searchModalEl.querySelector('.modal-header h3');
+      if (titleEl) titleEl.textContent = '🔍 Search Symbol';
+      if (searchInput) searchInput.placeholder = DEFAULT_SYMBOL_SEARCH_PLACEHOLDER;
     });
 
     document.querySelectorAll('.search-category-tabs .btn-tab').forEach(tab => {
@@ -7823,7 +7863,7 @@
     }
 
     if (matches.length === 0) {
-      list.innerHTML = '<div style="padding: 1.5rem; text-align: center; color: #64748b;">No matching symbols found.</div>';
+      list.innerHTML = '<div style="padding: 1.5rem; text-align: center; color: var(--text-muted);">No matching symbols found.</div>';
       return;
     }
 
@@ -7847,7 +7887,7 @@
         <div style="display: flex; align-items: center; gap: 8px;">
           ${item.price ? `<span style="font-family: var(--font-mono); font-size: 0.78rem; color: var(--text-main);">${formatWatchlistPrice(item.price)}</span>` : ''}
           ${chgStr ? `<span class="wl-chg ${chgCls}" style="font-size: 0.72rem;">${chgStr}</span>` : ''}
-          <div style="font-size: 0.7rem; background: rgba(59, 130, 246, 0.15); color: #3b82f6; padding: 2px 6px; border-radius: 4px;">
+          <div style="font-size: 0.7rem; background: var(--color-accent-soft); color: var(--color-accent); padding: 2px 6px; border-radius: 4px;">
             ${escapeHtml(item.source || 'BINANCE')}
           </div>
         </div>
@@ -7895,7 +7935,32 @@
         }
       });
 
-      div.addEventListener('click', () => {
+      div.addEventListener('click', async () => {
+        if (state.symbolSearchMode === 'compare') {
+          state.symbolSearchMode = null;
+          document.getElementById('dialog-symbol-search')?.close();
+          const activePane = state.panes[state.activeSlotIndex];
+          if (!activePane) return;
+          const compareSym = String(item.symbol || '').trim().toUpperCase();
+          try {
+            const resp = await apiFetch(`/api/klines?symbol=${encodeURIComponent(compareSym)}&interval=${encodeURIComponent(activePane.options.interval)}&limit=1000`);
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const data = await resp.json();
+            if (data.candles && data.candles.length > 0) {
+              const palette = ['#f59e0b', '#a855f7', '#06b6d4', '#ec4899'];
+              const existingCount = Array.isArray(activePane.compareSeries) ? activePane.compareSeries.length : 0;
+              const color = palette[existingCount % palette.length];
+              activePane.addCompareSeries(compareSym, data.candles, { color, lineWidth: 1.8 });
+              window.OmniProFeatures?.updateCompareBadge?.();
+              showToast(`შედარებითი გრაფიკი დაემატა: ${compareSym} (Shift+Click ⚖ გასასუფთავებლად)`, 'success');
+            } else {
+              showToast(`მონაცემები ვერ მოიძებნა: ${compareSym}`, 'error');
+            }
+          } catch (e) {
+            showToast(`შედარების შეცდომა: ${e.message}`, 'error');
+          }
+          return;
+        }
         switchSymbol(item.symbol);
         document.getElementById('dialog-symbol-search').close();
       });
@@ -10260,7 +10325,7 @@
         <td>$${(t.entry_price || 0).toFixed(2)}</td>
         <td>$${(t.exit_price || 0).toFixed(2)}</td>
         <td style="color: ${pnl >= 0 ? '#10b981' : '#ef4444'}; font-weight: 700;">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</td>
-        <td style="color: #64748b; font-size: 0.75rem;">${escapeHtml(closeTime)} (${escapeHtml(t.exit_reason || 'Manual')})</td>
+        <td style="color: var(--text-muted); font-size: 0.75rem;">${escapeHtml(closeTime)} (${escapeHtml(t.exit_reason || 'Manual')})</td>
       `;
       tbody.appendChild(tr);
     });
@@ -10798,7 +10863,7 @@
       else sbBadge.classList.add('hidden');
     }
     if (activeList.length === 0) {
-      container.innerHTML = '<div style="padding: 1rem; color: #64748b; text-align: center; font-size: 0.78rem;">No active alerts. Click "+ New Smart Alert" above.</div>';
+      container.innerHTML = '<div style="padding: 1rem; color: var(--text-muted); text-align: center; font-size: 0.78rem;">No active alerts. Click "+ New Smart Alert" above.</div>';
       return;
     }
 
@@ -10830,7 +10895,7 @@
       else if (a.condition === 'SCRIPT_ALERT') condLabel = `Script Alert`;
 
       const repeatBadge = (a.repeat_mode || 'ONCE').toUpperCase() === 'REPEAT'
-        ? '<span style="font-size: 0.65rem; background: rgba(59,130,246,0.2); color: #60a5fa; padding: 1px 4px; border-radius: 3px; margin-left: 4px;">REPEAT</span>'
+        ? '<span style="font-size: 0.65rem; background: var(--color-accent-soft); color: var(--color-accent); padding: 1px 4px; border-radius: 3px; margin-left: 4px;">REPEAT</span>'
         : '';
 
       const countInfo = a.trigger_count > 0 ? `<span style="color: #f59e0b; font-size: 0.7rem; margin-left: 4px;">(${a.trigger_count}x)</span>` : '';
@@ -10844,7 +10909,7 @@
         <div style="flex: 1; overflow: hidden; padding-right: 6px;">
           <div class="wl-sym-title" style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
             <span>${escapeHtml(a.symbol)}</span>
-            <span style="color: #38bdf8; font-size: 0.75rem;">${escapeHtml(condLabel)}</span>
+            <span style="color: var(--color-accent); font-size: 0.75rem;">${escapeHtml(condLabel)}</span>
             ${repeatBadge}
             ${countInfo}
           </div>
@@ -11256,12 +11321,7 @@
       // Alt+S: Quick Symbol Search Modal (Ctrl+K is reserved for Command Palette)
       if (e.altKey && (e.key === 's' || e.key === 'S')) {
         e.preventDefault();
-        const searchModal = document.getElementById('dialog-symbol-search');
-        if (searchModal) {
-          searchModal.showModal();
-          document.getElementById('input-search-symbol').focus();
-          renderSearchResults('');
-        }
+        openSymbolSearchModal();
         return;
       }
 
@@ -11380,6 +11440,19 @@
   }
 
   let deferredInstallPrompt = null;
+  const PWA_DISMISS_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+  function isPwaBannerAllowed() {
+    if ((window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator?.standalone === true) {
+      return false;
+    }
+    try {
+      const dismissedAt = parseInt(localStorage.getItem('ocs.pwa_dismissed_at') || '0', 10);
+      return !Number.isFinite(dismissedAt) || (Date.now() - dismissedAt) > PWA_DISMISS_COOLDOWN_MS;
+    } catch (_) {
+      return true;
+    }
+  }
+
   function setupPwaInstallPrompt() {
     const banner = document.getElementById('pwa-install-banner');
     const btnInstall = document.getElementById('btn-pwa-install');
@@ -11388,7 +11461,7 @@
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
       deferredInstallPrompt = e;
-      if (banner && !sessionStorage.getItem('pwa_prompt_dismissed')) {
+      if (banner && isPwaBannerAllowed()) {
         banner.classList.remove('hidden');
       }
     });
@@ -11409,7 +11482,7 @@
     if (btnDismiss) {
       btnDismiss.addEventListener('click', () => {
         if (banner) banner.classList.add('hidden');
-        sessionStorage.setItem('pwa_prompt_dismissed', '1');
+        safeSetItem('ocs.pwa_dismissed_at', String(Date.now()));
       });
     }
 
@@ -11697,7 +11770,7 @@
         wrap.className = 'field-inline';
         wrap.style.fontSize = '0.75rem';
         wrap.innerHTML = `
-          <label style="color: #94a3b8;">${s.label}:</label>
+          <label style="color: var(--text-muted);">${s.label}:</label>
           <input type="number" id="strat-setting-${s.id}" class="form-input" style="width: 58px; padding: 2px 4px; font-size: 0.75rem;" value="${s.def}" min="${s.min || 1}" max="${s.max || 999}" step="${s.step || 1}">
         `;
         settingsBar.appendChild(wrap);
@@ -12093,7 +12166,7 @@
             const maxDdSign = maxDd > 0 ? `-${maxDd.toFixed(2)}` : `${maxDd.toFixed(2)}`;
 
             tr.innerHTML = `
-              <td style="color: #38bdf8; font-weight: 500;">${escapeHtml(paramStr)}</td>
+              <td style="color: var(--color-accent); font-weight: 500;">${escapeHtml(paramStr)}</td>
               <td style="color: ${npColor}; font-weight: 600;">${npSign}${row.netProfitPct.toFixed(2)}%</td>
               <td>${row.winRate.toFixed(1)}%</td>
               <td style="color: #ef4444;">${maxDdSign}%</td>

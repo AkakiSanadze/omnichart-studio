@@ -5,7 +5,6 @@
 const CACHE_NAME = 'omnichart-pwa-v53';
 const API_CACHE_NAME = 'omnichart-api-v53';
 const API_CACHE_MAX_ENTRIES = 80;
-
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -32,7 +31,10 @@ const NO_CACHE_API_PREFIXES = [
   '/api/backup',
   '/api/restore',
   '/api/push-send',
-  '/api/sync'
+  '/api/sync',
+  '/api/yahoo',
+  '/api/calendar',
+  '/api/push-'
 ];
 
 function shouldBypassApiCache(pathname) {
@@ -171,7 +173,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Market Data & API Endpoints (Bounded cache; exclude sensitive/volatile endpoints)
+  // 3. Market Data & API Endpoints (Bounded cache; exclude sensitive/volatile/proxy endpoints)
   if (url.pathname.startsWith('/api/')) {
     if (shouldBypassApiCache(url.pathname)) {
       event.respondWith(
