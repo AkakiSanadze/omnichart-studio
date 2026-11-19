@@ -1521,15 +1521,19 @@
             const resp = await _nativeFetch(yahooUrl);
             if (resp.ok) {
               const quotes = await resp.json();
-              quotes.forEach(q => {
-                yahooMap[q.symbol] = {
-                  price: q.price,
-                  changePct: q.changePercent,
-                  high24h: null,
-                  low24h: null,
-                  volume24h: null
-                };
-              });
+              if (Array.isArray(quotes)) {
+                quotes.forEach(q => {
+                  if (q && q.symbol) {
+                    yahooMap[q.symbol] = {
+                      price: q.price,
+                      changePct: q.changePercent,
+                      high24h: null,
+                      low24h: null,
+                      volume24h: null
+                    };
+                  }
+                });
+              }
             }
           } catch (e) {
             console.warn('Yahoo quote fetch error in static mode:', e);
@@ -1547,6 +1551,7 @@
           if (yahooMap[sym]) {
             return { ...item, ...yahooMap[sym] };
           }
+          const customKey = `ocs.dataset.${sym}`;
           const custom = safeGetJSON(customKey, null);
           if (Array.isArray(custom) && custom.length >= 2) {
             const lastC = custom[custom.length - 1].close;
@@ -5612,7 +5617,7 @@
       dockResizeHandle.addEventListener('dblclick', (e) => {
         e.stopPropagation();
         dock.style.height = '340px';
-        localStorage.removeItem('ocs_dock_height');
+        localStorage.removeItem('ocs.dock_height');
         state.panes.forEach(p => p && p.resize());
       });
 
@@ -5951,9 +5956,9 @@
         state.panes.forEach(p => p && p.resize());
       };
 
-      resizer.addEventListener('dblclick', () => {
+      sidebarResizeHandle.addEventListener('dblclick', () => {
         sidebar.style.width = '310px';
-        localStorage.setItem('ocs_sidebar_width', '310');
+        safeSetItem('ocs.sidebar_width', '310');
         state.panes.forEach(p => p && p.resize());
       });
 

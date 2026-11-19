@@ -55,7 +55,7 @@
       "dest": "/web/index.html"
     },
     {
-      "src": "/(?!api/)(.*)",
+      "src": "/(.*)",
       "dest": "/web/$1"
     }
   ]
