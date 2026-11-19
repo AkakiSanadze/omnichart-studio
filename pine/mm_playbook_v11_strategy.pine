@@ -1,0 +1,232 @@
+// This Pine Script™ v5 code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// Market Maker Playbook #11 — Statistical Backtest Strategy (TradingView Deep Backtesting)
+// DISCLAIMER: Empirical measurement & hypothesis-falsification strategy ONLY.
+// Not a profitable trading strategy; built to audit 1R locked-extreme fades against benchmarks.
+
+//@version=5
+strategy(
+    title                   = "MM Playbook #11 — Empirical Backtest Strategy",
+    shorttitle              = "MM_P11_Strat",
+    overlay                 = true,
+    initial_capital         = 100000,
+    default_qty_type        = strategy.cash,
+    default_qty_value       = 10000,
+    commission_type         = strategy.commission.percent,
+    commission_value        = 0.0,
+    process_orders_on_close = true,
+    calc_on_every_tick      = false,
+    pyramiding              = 0,
+    max_boxes_count         = 500,
+    max_lines_count         = 500,
+    max_labels_count        = 500
+)
+
+// ============================================================================
+// 1. INPUT PARAMETERS
+// ============================================================================
+grpCore   = "Core Measurement Settings"
+i_tz      = input.string("America/New_York", "Session Timezone (IANA, DST-Aware)", group=grpCore)
+i_lockMin = input.int(60, "Lock Duration (Minutes)", options=[30, 60, 90], group=grpCore)
+i_lockMode = input.string("confirm_bar", "20:00-13:00 Window Check", options=["confirm_bar", "extreme_bar"], group=grpCore)
+i_rollHr  = input.int(17, "Trading Day Start/End Hour (NY)", minval=0, maxval=23, group=grpCore)
+i_exclWknd = input.bool(true, "Exclude Weekends (Fri 17:00 - Sun 17:00 NY)", group=grpCore)
+i_exclPart = input.bool(true, "Exclude Incomplete Trading Days", group=grpCore)
+
+grpSess   = "Session Windows (NY HHMM)"
+i_asiaS   = input.int(2000, "Asia Start",    minval=0, maxval=2359, group=grpSess)
+i_asiaE   = input.int(2300, "Asia End",      minval=0, maxval=2359, group=grpSess)
+i_lonS    = input.int(200,  "London Start",  minval=0, maxval=2359, group=grpSess)
+i_lonE    = input.int(500,  "London End",    minval=0, maxval=2359, group=grpSess)
+i_nyS     = input.int(800,  "New York Start",minval=0, maxval=2359, group=grpSess)
+i_nyE     = input.int(1100, "New York End",  minval=0, maxval=2359, group=grpSess)
+i_lockWinS = input.int(2000, "Lock Eligibility Start", minval=0, maxval=2359, group=grpSess)
+i_lockWinE = input.int(1300, "Lock Eligibility End",   minval=0, maxval=2359, group=grpSess)
+
+grpSim    = "Simulation & Sizing (Measurement Only)"
+i_targetR = input.float(1.0, "Target Multiple (R)", minval=0.25, step=0.25, group=grpSim)
+i_ticks   = input.int(1, "Stop Buffer Outside Extreme (Ticks)", minval=1, group=grpSim)
+i_riskUsd = input.float(100.0, "Fixed Risk per Trade (USD)", minval=1.0, group=grpSim)
+
+grpVis    = "Visuals & Diagnostics"
+i_showSess  = input.bool(true, "Show Session Boxes", group=grpVis)
+i_showLocks = input.bool(true, "Show Locked High / Low Labels", group=grpVis)
+i_showStats = input.bool(true, "Show Diagnostic Stats Table", group=grpVis)
+
+// ============================================================================
+// 2. SESSION FILTER & NY DST HELPERS
+// ============================================================================
+f_inWindow(int hhmm, int startHHMM, int endHHMM) =>
+    startHHMM < endHHMM ? (hhmm >= startHHMM and hhmm < endHHMM) : (hhmm >= startHHMM or hhmm < endHHMM)
+
+f_nyDayContext(string tz, int rollHr) =>
+    int nyYr  = year(time, tz)
+    int nyMo  = month(time, tz)
+    int nyDy  = dayofmonth(time, tz)
+    int nyHr  = hour(time, tz)
+    int nyMin = minute(time, tz)
+    int nyDow = dayofweek(time, tz)
+    int hhmm  = nyHr * 100 + nyMin
+
+    int todayRollTs = timestamp(tz, nyYr, nyMo, nyDy, rollHr, 0)
+    int dayStartTs  = nyHr >= rollHr ? todayRollTs : todayRollTs - 86400000
+    int midTs       = dayStartTs + 43200000
+    int tdYr        = year(midTs, tz)
+    int tdMo        = month(midTs, tz)
+    int tdDy        = dayofmonth(midTs, tz)
+    int dayKey      = tdYr * 10000 + tdMo * 100 + tdDy
+    int dayEndTs    = timestamp(tz, tdYr, tdMo, tdDy, rollHr, 0)
+
+    bool isWkndExact = nyHr >= rollHr ? (nyDow == dayofweek.friday or nyDow == dayofweek.saturday) : (nyDow == dayofweek.saturday or nyDow == dayofweek.sunday)
+    [dayKey, isWkndExact, nyHr, hhmm, dayStartTs, dayEndTs]
+
+// ============================================================================
+// 3. STATE TRACKING
+// ============================================================================
+int tfSec     = timeframe.in_seconds()
+int lockBars  = math.max(1, int(math.round((i_lockMin * 60.0) / tfSec)))
+float tickBuf = syminfo.mintick * i_ticks
+
+var int   curDayKey      = -1
+var bool  curDayValid    = false
+var int   curDayExpBars  = 0
+var int   curDayBarCount = 0
+var float curDayHigh     = na
+var bool  curDayHighElig = false
+var float curDayLow      = na
+var bool  curDayLowElig  = false
+var int   barsSinceHigh  = 0
+var int   barsSinceLow   = 0
+var bool  highLockDone   = false
+var bool  lowLockDone    = false
+var int   totValidDays   = 0
+var int   totLockSignals = 0
+
+var box   asiaBox        = na
+var box   lonBox         = na
+var box   nyBox          = na
+var int   prevSessId     = 0
+
+[dayKey, isWknd, nyHr, nyHHMM, dayStartTs, dayEndTs] = f_nyDayContext(i_tz, i_rollHr)
+bool inAsia    = f_inWindow(nyHHMM, i_asiaS, i_asiaE)
+bool inLon     = f_inWindow(nyHHMM, i_lonS, i_lonE)
+bool inNY      = f_inWindow(nyHHMM, i_nyS, i_nyE)
+int  sessId    = inAsia ? 1 : inLon ? 2 : inNY ? 3 : 0
+bool inLockWin = f_inWindow(nyHHMM, i_lockWinS, i_lockWinE)
+
+// ============================================================================
+// 4. CAUSAL EXECUTION & ROLLOVER (BAR CLOSE ONLY)
+// ============================================================================
+if barstate.isconfirmed
+    // Close any open strategy position at 17:00 NY trading day boundary
+    if dayKey != curDayKey
+        if strategy.position_size != 0
+            strategy.close_all(comment="17:00 NY Exit")
+        if curDayKey != -1 and curDayValid
+            bool dayComplete = not i_exclPart or (curDayBarCount >= curDayExpBars)
+            if dayComplete
+                totValidDays += 1
+
+        curDayKey      := dayKey
+        curDayValid    := not (i_exclWknd and isWknd)
+        curDayExpBars  := math.max(1, int(math.round((dayEndTs - dayStartTs) / (tfSec * 1000.0))))
+        curDayBarCount := 0
+        curDayHigh     := high
+        curDayHighElig := inLockWin
+        curDayLow      := low
+        curDayLowElig  := inLockWin
+        barsSinceHigh  := 0
+        barsSinceLow   := 0
+        highLockDone   := false
+        lowLockDone    := false
+
+    if curDayValid
+        curDayBarCount += 1
+
+        // Session shading
+        if sessId != prevSessId
+            if sessId > 0 and i_showSess
+                color bxCol = sessId == 1 ? color.new(#38bdf8, 91) : sessId == 2 ? color.new(#a855f7, 91) : color.new(#f59e0b, 91)
+                color bdCol = sessId == 1 ? color.new(#38bdf8, 60) : sessId == 2 ? color.new(#a855f7, 60) : color.new(#f59e0b, 60)
+                box bNew = box.new(bar_index, high, bar_index, low, border_color=bdCol, bgcolor=bxCol, border_width=1)
+                if sessId == 1
+                    asiaBox := bNew
+                else if sessId == 2
+                    lonBox := bNew
+                else
+                    nyBox := bNew
+            prevSessId := sessId
+        else if sessId > 0 and i_showSess
+            box curB = sessId == 1 ? asiaBox : sessId == 2 ? lonBox : nyBox
+            if not na(curB)
+                box.set_right(curB, bar_index)
+                box.set_top(curB, math.max(box.get_top(curB), high))
+                box.set_bottom(curB, math.min(box.get_bottom(curB), low))
+
+        if curDayBarCount > 1
+            if high > curDayHigh
+                curDayHigh     := high
+                curDayHighElig := inLockWin
+                barsSinceHigh  := 0
+            else
+                barsSinceHigh += 1
+
+            if low < curDayLow
+                curDayLow      := low
+                curDayLowElig  := inLockWin
+                barsSinceLow   := 0
+            else
+                barsSinceLow += 1
+
+            bool hiElig = i_lockMode == "confirm_bar" ? inLockWin : curDayHighElig
+            bool loElig = i_lockMode == "confirm_bar" ? inLockWin : curDayLowElig
+
+            // First Locked High -> Short Entry (1-tick SL above high, 1R TP)
+            if not highLockDone and barsSinceHigh == lockBars and hiElig
+                highLockDone := true
+                float slH = curDayHigh + tickBuf
+                float rkH = slH - close
+                if rkH > 0 and strategy.position_size == 0
+                    totLockSignals += 1
+                    float tpH = close - rkH * i_targetR
+                    float qtyH = i_riskUsd / (rkH * syminfo.pointvalue)
+                    if i_showLocks
+                        label.new(bar_index, curDayHigh, "LOCK H", style=label.style_label_down, color=color.new(#ef4444, 10), textcolor=color.white, size=size.tiny)
+                    strategy.entry("LockShort", strategy.short, qty=qtyH, comment="Lock H (" + str.tostring(i_lockMin) + "m)")
+                    strategy.exit("ExitShort", from_entry="LockShort", stop=slH, limit=tpH, comment_loss="SL", comment_profit="TP " + str.tostring(i_targetR) + "R")
+                    alert("MM Lock High Short @ " + str.tostring(close), alert.freq_once_per_bar_close)
+
+            // First Locked Low -> Long Entry (1-tick SL below low, 1R TP)
+            if not lowLockDone and barsSinceLow == lockBars and loElig
+                lowLockDone := true
+                float slL = curDayLow - tickBuf
+                float rkL = close - slL
+                if rkL > 0 and strategy.position_size == 0
+                    totLockSignals += 1
+                    float tpL = close + rkL * i_targetR
+                    float qtyL = i_riskUsd / (rkL * syminfo.pointvalue)
+                    if i_showLocks
+                        label.new(bar_index, curDayLow, "LOCK L", style=label.style_label_up, color=color.new(#10b981, 10), textcolor=color.white, size=size.tiny)
+                    strategy.entry("LockLong", strategy.long, qty=qtyL, comment="Lock L (" + str.tostring(i_lockMin) + "m)")
+                    strategy.exit("ExitLong", from_entry="LockLong", stop=slL, limit=tpL, comment_loss="SL", comment_profit="TP " + str.tostring(i_targetR) + "R")
+                    alert("MM Lock Low Long @ " + str.tostring(close), alert.freq_once_per_bar_close)
+
+// ============================================================================
+// 5. DIAGNOSTIC SUMMARY TABLE
+// ============================================================================
+if barstate.islast and i_showStats
+    var table sTbl = table.new(position.top_right, 2, 7, bgcolor=color.new(#0f172a, 10), border_color=color.new(#334155, 20), border_width=1)
+    float wr = strategy.closedtrades > 0 ? (strategy.wintrades * 100.0 / strategy.closedtrades) : 0.0
+    table.cell(sTbl, 0, 0, "MM Playbook #11 Strategy", text_color=color.white, text_size=size.small, bgcolor=color.new(#1e293b, 0))
+    table.cell(sTbl, 1, 0, "Value", text_color=color.new(#94a3b8, 0), text_size=size.small, bgcolor=color.new(#1e293b, 0))
+    table.cell(sTbl, 0, 1, "Valid Trading Days", text_color=color.white, text_size=size.tiny)
+    table.cell(sTbl, 1, 1, str.tostring(totValidDays), text_color=color.new(#38bdf8, 0), text_size=size.tiny)
+    table.cell(sTbl, 0, 2, "Closed Trades", text_color=color.white, text_size=size.tiny)
+    table.cell(sTbl, 1, 2, str.tostring(strategy.closedtrades), text_color=color.white, text_size=size.tiny)
+    table.cell(sTbl, 0, 3, "Strategy Win Rate", text_color=color.white, text_size=size.tiny)
+    table.cell(sTbl, 1, 3, str.tostring(wr, "#.2") + "%", text_color=color.new(#10b981, 0), text_size=size.tiny)
+    table.cell(sTbl, 0, 4, "Net Profit (USD)", text_color=color.white, text_size=size.tiny)
+    table.cell(sTbl, 1, 4, str.tostring(strategy.netprofit, "#.##"), text_color=strategy.netprofit >= 0 ? color.new(#10b981, 0) : color.new(#ef4444, 0), text_size=size.tiny)
+    table.cell(sTbl, 0, 5, "Note: Netting Mode", text_color=color.new(#f59e0b, 0), text_size=size.tiny)
+    table.cell(sTbl, 1, 5, "No hedging (1 pos max)", text_color=color.new(#94a3b8, 0), text_size=size.tiny)
+    table.cell(sTbl, 0, 6, "MEASUREMENT ONLY", text_color=color.new(#ef4444, 0), text_size=size.tiny, bgcolor=color.new(#1e293b, 0))
+    table.cell(sTbl, 1, 6, "Use Deep Backtesting", text_color=color.new(#cbd5e1, 0), text_size=size.tiny, bgcolor=color.new(#1e293b, 0))

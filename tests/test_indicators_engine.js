@@ -1306,6 +1306,45 @@ console.log('Testing OmniChart Indicators Engine...');
   assert.strictEqual(IndicatorsEngine.getTfSeconds('2W'), 1209600, '2W seconds check');
   assert.strictEqual(IndicatorsEngine.getTfSeconds('1M'), 2592000, '1M seconds check');
 
+  // 5. MM Playbook #11 (Session Windows & Causal Locked High/Low)
+  {
+    const startUtc = Math.floor(Date.UTC(2025, 2, 9, 21, 0, 0) / 1000); // Sun 17:00 NY (EDT)
+    const mmCandles = [];
+    for (let i = 0; i < 96; i++) {
+      const p = 50000 + (i % 6) * 10;
+      mmCandles.push({
+        time: startUtc + i * 900,
+        open: p,
+        high: p + 25,
+        low: p - 25,
+        close: p + 5,
+        volume: 100
+      });
+    }
+    // Create a clean high at bar 16 (21:00 NY, Asia window) that locks at bar 20 (60m = 4 bars)
+    mmCandles[16].high = 51000;
+    mmCandles[16].close = 50850;
+    for (let j = 17; j < 96; j++) {
+      mmCandles[j].high = 50700;
+      mmCandles[j].low = 50400;
+      mmCandles[j].close = 50600;
+    }
+
+    const mmFull = IndicatorsEngine.calculateMMSessionLock(mmCandles, { lockMinutes: 60, targetR: 1.0, tickBuffer: 0.01 });
+    assert.strictEqual(mmFull.success, true, 'MM Playbook #11 should succeed');
+    assert.strictEqual(mmFull.stats.validDays, 1, 'Should detect 1 complete NY trading day');
+    assert(mmFull.sessions.some(s => s.name === 'Asia') && mmFull.sessions.some(s => s.name === 'London') && mmFull.sessions.some(s => s.name === 'NewYork'), 'Should classify Asia, London, and NewYork sessions');
+    const hiLock = mmFull.locks.find(l => l.type === 'HIGH');
+    assert(hiLock, 'Should detect Locked High');
+    assert.strictEqual(hiLock.bar, 20, 'Locked High must confirm causally at bar 20 (16 + 4)');
+
+    // Zero-lookahead causality check: slicing candles at bar 25 must produce identical lock bar 20
+    const mmSlice = IndicatorsEngine.calculateMMSessionLock(mmCandles.slice(0, 26), { lockMinutes: 60, targetR: 1.0, tickBuffer: 0.01 });
+    const sliceHiLock = mmSlice.locks.find(l => l.type === 'HIGH');
+    assert(sliceHiLock && sliceHiLock.bar === hiLock.bar && sliceHiLock.price === hiLock.price, 'Lock detection must have zero lookahead');
+    console.log('✔ MM Playbook #11 causal session/lock & zero-lookahead tests passed');
+  }
+
   console.log('✔ Script Sandbox, Async Runner, SAR, Short-Array & TF Seconds tests passed');
   console.log('\nAll Indicator, Math, Security & 19 Custom Indicators test suites passed successfully! 🎉');
 })().catch((err) => {

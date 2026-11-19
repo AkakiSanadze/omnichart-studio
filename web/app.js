@@ -6198,6 +6198,7 @@
       { id: 'ind-mc-a', type: 'MC_A', overlay: true, params: { showRibbon: true, showHud: true } },
       { id: 'ind-mc-sr', type: 'MC_SR', overlay: true, params: { pivotLen: 8, showHud: true } },
       { id: 'ind-mc-dbsi', type: 'MC_DBSI', overlay: true, params: { showHud: true } },
+      { id: 'ind-mm-session-lock', type: 'MM_SESSION_LOCK', overlay: true, params: { lockMinutes: 60, targetR: 1.0, tickBuffer: 0.01, timezone: 'America/New_York', lockWindowMode: 'confirm_bar', showSessions: true, showTradeLines: true, showHud: true } },
 
       // Sub-pane Oscillators (16)
       { id: 'ind-rsi', type: 'RSI', overlay: false, params: { length: 14, color: '#f7931a', overbought: 70, oversold: 30 } },
@@ -6309,6 +6310,7 @@
         MC_A: '#06b6d4',
         MC_SR: '#facc15',
         MC_DBSI: '#10b981',
+        MM_SESSION_LOCK: '#38bdf8',
         MC_B: '#38bdf8',
         HALVING_PROFIT: '#f97316',
         MTF_EMA: '#f59e0b',
@@ -6334,6 +6336,7 @@
         MC_A: 'Market Cipher A',
         MC_SR: 'Market Cipher SR',
         MC_DBSI: 'Market Cipher DBSI',
+        MM_SESSION_LOCK: `MM Playbook #11 (${p.lockMinutes || 60}m)`,
         MC_B: 'Market Cipher B',
         HALVING_PROFIT: 'Halving Cycle Profit',
         ADAPT_EFV: 'Adaptive EFV',
@@ -7153,6 +7156,13 @@
                 indColumns.push({ label: `Halving ${pl.name || 'Cycle'}`, values: pl.series });
               });
             }
+          } else if (type === 'MM_SESSION_LOCK') {
+            const res = IndicatorsEngine.calculateMMSessionLock(candles, params);
+            if (res && res.success) {
+              const lockArr = new Array(candles.length).fill(null);
+              (res.locks || []).forEach(lk => { lockArr[lk.bar] = lk.type === 'HIGH' ? 1 : -1; });
+              indColumns.push({ label: `MM Playbook Lock (${params.lockMinutes || 60}m)`, values: lockArr });
+            }
           } else if (type === 'SENTIMENT_EXTREME') {
             const res = IndicatorsEngine.calculateSentimentExtreme(candles, params, activePane._futuresMetrics);
             if (res && res.plots) {
@@ -7315,7 +7325,7 @@
       const activePane = state.panes[state.activeSlotIndex];
       const alertTf = (tfSelect && tfSelect.value) ? tfSelect.value : (activePane?.options?.interval || '4h');
       const isPriceCross = condition === 'PRICE_CROSS' || condition === 'CROSS_ABOVE' || condition === 'CROSS_BELOW' || condition === 'DRAWING_CROSS';
-      const isIndicator = condition.startsWith('RSI_') || condition.startsWith('EMA_') || condition.startsWith('MACD_') || condition.startsWith('SUPERTREND_') || condition.startsWith('APEX_') || condition === 'BLOODBATH_BUY' || condition === 'TATTOO_SELL';
+      const isIndicator = condition.startsWith('RSI_') || condition.startsWith('EMA_') || condition.startsWith('MACD_') || condition.startsWith('SUPERTREND_') || condition.startsWith('APEX_') || condition.startsWith('MM_') || condition === 'BLOODBATH_BUY' || condition === 'TATTOO_SELL';
       const alertType = isPriceCross ? (condition === 'DRAWING_CROSS' ? 'DRAWING' : 'PRICE') : (isIndicator ? 'INDICATOR' : 'SCRIPT');
 
       if (isPriceCross && (!targetPrice || targetPrice <= 0)) {
@@ -8309,6 +8319,48 @@
           <input type="number" id="ind-set-halv-dca" class="form-input" min="50" max="300" value="${p.dcaWeeks || 135}">
         </div>
       `;
+    } else if (type === 'MM_SESSION_LOCK') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Lock Duration (Minutes)</label>
+          <select id="ind-set-mm-lock" class="form-select">
+            <option value="30" ${Number(p.lockMinutes) === 30 ? 'selected' : ''}>30 Minutes</option>
+            <option value="60" ${!p.lockMinutes || Number(p.lockMinutes) === 60 ? 'selected' : ''}>60 Minutes (Default)</option>
+            <option value="90" ${Number(p.lockMinutes) === 90 ? 'selected' : ''}>90 Minutes</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>20:00–13:00 NY Window Check</label>
+          <select id="ind-set-mm-mode" class="form-select">
+            <option value="confirm_bar" ${p.lockWindowMode !== 'extreme_bar' ? 'selected' : ''}>Lock Confirmation Bar</option>
+            <option value="extreme_bar" ${p.lockWindowMode === 'extreme_bar' ? 'selected' : ''}>Extreme Bar</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Target Multiple (R)</label>
+          <input type="number" id="ind-set-mm-r" class="form-input" min="0.25" max="10" step="0.25" value="${p.targetR || 1.0}">
+        </div>
+        <div class="field">
+          <label>Stop Buffer Outside Extreme (Price Units)</label>
+          <input type="number" id="ind-set-mm-tick" class="form-input" min="0.0001" step="0.01" value="${p.tickBuffer || 0.01}">
+        </div>
+        <div class="field">
+          <label>Session Timezone (IANA)</label>
+          <input type="text" id="ind-set-mm-tz" class="form-input" value="${escapeHtml(p.timezone || 'America/New_York')}">
+        </div>
+        <div class="field" style="display: flex; align-items: center; gap: 8px;">
+          <input type="checkbox" id="ind-set-mm-sess" ${p.showSessions !== false ? 'checked' : ''}>
+          <label for="ind-set-mm-sess" style="margin:0;">Show Session Boxes (Asia / London / NY)</label>
+        </div>
+        <div class="field" style="display: flex; align-items: center; gap: 8px;">
+          <input type="checkbox" id="ind-set-mm-lines" ${p.showTradeLines !== false ? 'checked' : ''}>
+          <label for="ind-set-mm-lines" style="margin:0;">Show Simulated SL / TP Lines</label>
+        </div>
+        <div class="field" style="display: flex; align-items: center; gap: 8px;">
+          <input type="checkbox" id="ind-set-mm-hud" ${p.showHud !== false ? 'checked' : ''}>
+          <label for="ind-set-mm-hud" style="margin:0;">Show Measurement Stats HUD</label>
+        </div>
+      `;
     } else if (type === 'SENTIMENT_EXTREME') {
       fieldsHtml += `
         <div class="field">
@@ -8972,6 +9024,20 @@
         if (!isNaN(st)) p.profitStartWeeks = st;
         if (!isNaN(en)) p.profitEndWeeks = en;
         if (!isNaN(dca)) p.dcaWeeks = dca;
+      } else if (type === 'MM_SESSION_LOCK') {
+        const lm = parseInt(dialog.querySelector('#ind-set-mm-lock')?.value, 10);
+        const md = dialog.querySelector('#ind-set-mm-mode')?.value;
+        const tr = parseFloat(dialog.querySelector('#ind-set-mm-r')?.value);
+        const tk = parseFloat(dialog.querySelector('#ind-set-mm-tick')?.value);
+        const tz = (dialog.querySelector('#ind-set-mm-tz')?.value || '').trim();
+        p.lockMinutes = [30, 60, 90].includes(lm) ? lm : 60;
+        p.lockWindowMode = md === 'extreme_bar' ? 'extreme_bar' : 'confirm_bar';
+        if (!isNaN(tr) && tr >= 0.25) p.targetR = tr;
+        if (!isNaN(tk) && tk > 0) p.tickBuffer = tk;
+        if (tz) p.timezone = tz;
+        p.showSessions = !!dialog.querySelector('#ind-set-mm-sess')?.checked;
+        p.showTradeLines = !!dialog.querySelector('#ind-set-mm-lines')?.checked;
+        p.showHud = !!dialog.querySelector('#ind-set-mm-hud')?.checked;
       } else if (type === 'SENTIMENT_EXTREME') {
         const l = parseInt(dialog.querySelector('#ind-set-se-len')?.value);
         const rsiL = parseInt(dialog.querySelector('#ind-set-se-rsi')?.value);
@@ -10896,6 +10962,10 @@
       else if (a.condition === 'APEX_EXIT') condLabel = `⚡ Apex ✕ EXIT${tfTag}`;
       else if (a.condition === 'BLOODBATH_BUY') condLabel = `🩸 Bloodbath Buy${tfTag}`;
       else if (a.condition === 'TATTOO_SELL') condLabel = `💀 Tattoo Sell${tfTag}`;
+      else if (a.condition === 'MM_LOCK_HIGH') condLabel = `🔒 MM Lock High${tfTag}`;
+      else if (a.condition === 'MM_LOCK_LOW') condLabel = `🔒 MM Lock Low${tfTag}`;
+      else if (a.condition === 'MM_TP_HIT') condLabel = `🔒 MM 1R Target Hit${tfTag}`;
+      else if (a.condition === 'MM_SL_HIT') condLabel = `🔒 MM Stop Hit${tfTag}`;
       else if (a.condition === 'DRAWING_CROSS') condLabel = `Drawing Cross $${formatAssetPrice(targetP)}`;
       else if (a.condition === 'SCRIPT_ALERT') condLabel = `Script Alert`;
 
@@ -11134,6 +11204,25 @@
             const lastVal = se.sentiment[se.sentiment.length - 1];
             triggered = true;
             triggerDesc = `💀 Tattoo Euphoria Climax! სენტიმენტი: ${lastVal !== null ? lastVal.toFixed(1) : '>= 85'}`;
+          }
+        } else if (condUpper.startsWith('MM_') && typeof IndicatorsEngine.calculateMMSessionLock === 'function') {
+          const mm = IndicatorsEngine.calculateMMSessionLock(candles, Object.assign({}, cfg.indParams || {}));
+          if (mm && mm.success && mm.stats) {
+            const lastBar = candles.length - 1;
+            const st = mm.stats;
+            if (condUpper === 'MM_LOCK_HIGH' && st.lastLockBar === lastBar && st.lastLockType === 'HIGH') {
+              triggered = true;
+              triggerDesc = `🔒 MM Locked High (${mm.params.lockMinutes}m) confirmed`;
+            } else if (condUpper === 'MM_LOCK_LOW' && st.lastLockBar === lastBar && st.lastLockType === 'LOW') {
+              triggered = true;
+              triggerDesc = `🔒 MM Locked Low (${mm.params.lockMinutes}m) confirmed`;
+            } else if (condUpper === 'MM_TP_HIT' && st.lastTradeExitBar === lastBar && st.lastTradeOutcome === 'TP') {
+              triggered = true;
+              triggerDesc = `🔒 MM ${mm.params.targetR}R Target Hit`;
+            } else if (condUpper === 'MM_SL_HIT' && st.lastTradeExitBar === lastBar && st.lastTradeOutcome === 'SL') {
+              triggered = true;
+              triggerDesc = `🔒 MM Stop Loss Hit`;
+            }
           }
         } else if (condUpper === 'SCRIPT_ALERT') {
           if (pane && pane._lastScriptResult && Array.isArray(pane._lastScriptResult.alertConditions)) {
@@ -12321,7 +12410,7 @@
     if (typeof cond !== 'string') return false;
     return cond.startsWith('APEX_') || cond.startsWith('RSI_') ||
       cond.startsWith('EMA_') || cond.startsWith('MACD_') ||
-      cond.startsWith('SUPERTREND_') || cond === 'BLOODBATH_BUY' || cond === 'TATTOO_SELL';
+      cond.startsWith('SUPERTREND_') || cond.startsWith('MM_') || cond === 'BLOODBATH_BUY' || cond === 'TATTOO_SELL';
   }
 
   let _bgAlertsPolling = false;

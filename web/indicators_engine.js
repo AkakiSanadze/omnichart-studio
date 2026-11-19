@@ -6508,6 +6508,488 @@ const IndicatorsEngine = (function () {
     };
   }
 
+  // =========================================================================
+  // MARKET MAKER PLAYBOOK #11 — SESSION WINDOWS & LOCKED EXTREMES (CAUSAL)
+  // Empirical measurement tool (no lookahead, DST-aware America/New_York).
+  // =========================================================================
+  function calculateMMSessionLock(candles, params = {}) {
+    if (!candles || candles.length < 4) {
+      return { success: false, error: 'Need at least 4 candles' };
+    }
+    const lockMinutes = [30, 60, 90].includes(Number(params.lockMinutes)) ? Number(params.lockMinutes) : 60;
+    const targetR = Math.max(0.25, Number(params.targetR) || 1.0);
+    const tickBuffer = Math.max(1e-8, Number(params.tickBuffer) || 0.01);
+    const timezone = String(params.timezone || 'America/New_York');
+    const lockWindowMode = params.lockWindowMode === 'extreme_bar' ? 'extreme_bar' : 'confirm_bar';
+    const rolloverHour = Number.isFinite(Number(params.rolloverHour)) ? Number(params.rolloverHour) : 17;
+    const seed = Number.isFinite(Number(params.seed)) ? Number(params.seed) : 42;
+
+    // Infer timeframe in seconds from median candle step
+    const diffs = [];
+    for (let i = 1; i < Math.min(candles.length, 60); i++) {
+      const dt = Number(candles[i].time) - Number(candles[i - 1].time);
+      if (dt > 0) diffs.push(dt);
+    }
+    diffs.sort((a, b) => a - b);
+    const tfSec = diffs.length ? diffs[Math.floor(diffs.length / 2)] : 900;
+    const tfMin = Math.max(1, Math.round(tfSec / 60));
+    const lockBars = Math.max(1, Math.round(lockMinutes / tfMin));
+    const b30 = Math.max(1, Math.round(30 / tfMin));
+    const b60 = Math.max(1, Math.round(60 / tfMin));
+    const b90 = Math.max(1, Math.round(90 / tfMin));
+
+    let dtf;
+    try {
+      dtf = new Intl.DateTimeFormat('en-US', {
+        timeZone: timezone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        weekday: 'short',
+        hourCycle: 'h23'
+      });
+    } catch (_) {
+      dtf = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/New_York',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        weekday: 'short',
+        hourCycle: 'h23'
+      });
+    }
+
+    const wdMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    function getNyMeta(epochSec) {
+      const parts = dtf.formatToParts(new Date(epochSec * 1000));
+      let yr = 0, mo = 0, dy = 0, hr = 0, mn = 0, wd = 0;
+      for (let k = 0; k < parts.length; k++) {
+        const pt = parts[k];
+        if (pt.type === 'year') yr = parseInt(pt.value, 10);
+        else if (pt.type === 'month') mo = parseInt(pt.value, 10);
+        else if (pt.type === 'day') dy = parseInt(pt.value, 10);
+        else if (pt.type === 'hour') hr = parseInt(pt.value, 10) % 24;
+        else if (pt.type === 'minute') mn = parseInt(pt.value, 10);
+        else if (pt.type === 'weekday') wd = wdMap[pt.value] ?? 0;
+      }
+      // Compute trading day calendar date (17:00 NY -> 17:00 NY)
+      const utcBase = new Date(Date.UTC(yr, mo - 1, dy));
+      if (hr >= rolloverHour) utcBase.setUTCDate(utcBase.getUTCDate() + 1);
+      const tYr = utcBase.getUTCFullYear();
+      const tMo = utcBase.getUTCMonth() + 1;
+      const tDy = utcBase.getUTCDate();
+      const tWd = utcBase.getUTCDay();
+      const dayKey = `${tYr}-${String(tMo).padStart(2, '0')}-${String(tDy).padStart(2, '0')}`;
+      const isWeekend = (tWd === 0 || tWd === 6);
+      const hhmm = hr * 100 + mn;
+      return { dayKey, isWeekend, hr, hhmm };
+    }
+
+    function inWindow(hhmm, start, end) {
+      return start < end ? (hhmm >= start && hhmm < end) : (hhmm >= start || hhmm < end);
+    }
+
+    function classifySession(hhmm) {
+      if (inWindow(hhmm, 2000, 2300)) return 'Asia';
+      if (inWindow(hhmm, 200, 500)) return 'London';
+      if (inWindow(hhmm, 800, 1100)) return 'NewYork';
+      return null;
+    }
+
+    // Group bars by NY trading day
+    const dayOrder = [];
+    const dayMap = new Map();
+    const barMeta = new Array(candles.length);
+    const sessions = [];
+    let activeSess = null;
+
+    for (let i = 0; i < candles.length; i++) {
+      const c = candles[i];
+      const meta = getNyMeta(Number(c.time));
+      const sess = classifySession(meta.hhmm);
+      const inLockWin = inWindow(meta.hhmm, 2000, 1300);
+      barMeta[i] = { ...meta, sess, inLockWin };
+
+      if (!meta.isWeekend) {
+        if (!dayMap.has(meta.dayKey)) {
+          dayMap.set(meta.dayKey, []);
+          dayOrder.push(meta.dayKey);
+        }
+        dayMap.get(meta.dayKey).push(i);
+
+        if (sess) {
+          if (!activeSess || activeSess.name !== sess || activeSess.dayKey !== meta.dayKey || activeSess.endBar !== i - 1) {
+            activeSess = {
+              name: sess,
+              dayKey: meta.dayKey,
+              startBar: i,
+              endBar: i,
+              high: c.high,
+              low: c.low
+            };
+            sessions.push(activeSess);
+          } else {
+            activeSess.endBar = i;
+            if (c.high > activeSess.high) activeSess.high = c.high;
+            if (c.low < activeSess.low) activeSess.low = c.low;
+          }
+        }
+      }
+    }
+
+    // Determine complete vs partial trading days (allow 23h/25h DST days; exclude short boundary days)
+    const minCompleteBars = Math.max(4, Math.floor((23 * 3600) / tfSec));
+    const locks = [];
+    const trades = [];
+    const nowaitTrades = [];
+    const randomTrades = [];
+    const hourlyTotal = new Array(24).fill(0);
+    const sessionExtremes = { Asia: 0, London: 0, NewYork: 0 };
+    let validDays = 0;
+    let excludedDays = 0;
+    let extInWin = 0;
+    let totalVol = 0;
+    let winVol = 0;
+    const surv = {
+      30: { total: 0, survived: 0 },
+      60: { total: 0, survived: 0 },
+      90: { total: 0, survived: 0 }
+    };
+
+    let rngState = Math.max(1, Math.abs(Math.floor(seed)));
+    function nextRand() {
+      rngState = Math.abs((rngState * 1103515245 + 12345) % 2147483647);
+      return rngState / 2147483647;
+    }
+
+    function simTrade(indices, posInDay, dir, slPrice) {
+      const entryBarIdx = indices[posInDay];
+      const entryPrice = candles[entryBarIdx].close;
+      const risk = dir === 'short' ? (slPrice - entryPrice) : (entryPrice - slPrice);
+      if (!(risk > 0)) return null;
+      const tpPrice = dir === 'short' ? (entryPrice - risk * targetR) : (entryPrice + risk * targetR);
+
+      let outcome = 'TIME_EXIT';
+      let exitBarIdx = indices[indices.length - 1];
+      let exitPrice = candles[exitBarIdx].close;
+
+      for (let j = posInDay + 1; j < indices.length; j++) {
+        const bi = indices[j];
+        const b = candles[bi];
+        const slHit = dir === 'short' ? (b.high >= slPrice) : (b.low <= slPrice);
+        const tpHit = dir === 'short' ? (b.low <= tpPrice) : (b.high >= tpPrice);
+        if (slHit) {
+          outcome = 'SL';
+          exitPrice = slPrice;
+          exitBarIdx = bi;
+          break;
+        }
+        if (tpHit) {
+          outcome = 'TP';
+          exitPrice = tpPrice;
+          exitBarIdx = bi;
+          break;
+        }
+      }
+
+      const rMult = outcome === 'TP'
+        ? targetR
+        : (outcome === 'SL'
+          ? -1.0
+          : ((dir === 'short' ? (entryPrice - exitPrice) : (exitPrice - entryPrice)) / risk));
+
+      return {
+        dir,
+        entryBar: entryBarIdx,
+        exitBar: exitBarIdx,
+        entryPrice,
+        slPrice,
+        tpPrice,
+        exitPrice,
+        risk,
+        outcome,
+        rMult
+      };
+    }
+
+    // Causal per-day analysis (also emits visual locks/trades on the current partial day,
+    // while keeping summary stats strictly on completed days)
+    for (let dIdx = 0; dIdx < dayOrder.length; dIdx++) {
+      const key = dayOrder[dIdx];
+      const indices = dayMap.get(key);
+      if (!indices || indices.length < 2) {
+        excludedDays++;
+        continue;
+      }
+      // Verify contiguous spacing
+      let contiguous = true;
+      for (let k = 1; k < indices.length; k++) {
+        if (candles[indices[k]].time - candles[indices[k - 1]].time !== tfSec) {
+          contiguous = false;
+          break;
+        }
+      }
+      const isComplete = contiguous && indices.length >= minCompleteBars;
+      if (isComplete) {
+        validDays++;
+        let hiPos = 0;
+        let loPos = 0;
+        for (let k = 0; k < indices.length; k++) {
+          const bi = indices[k];
+          const c = candles[bi];
+          const vol = Number(c.volume || 0);
+          totalVol += vol;
+          if (barMeta[bi].sess) winVol += vol;
+          if (c.high > candles[indices[hiPos]].high) hiPos = k;
+          if (c.low < candles[indices[loPos]].low) loPos = k;
+        }
+        const hiMeta = barMeta[indices[hiPos]];
+        const loMeta = barMeta[indices[loPos]];
+        hourlyTotal[hiMeta.hr]++;
+        hourlyTotal[loMeta.hr]++;
+        if (hiMeta.sess) {
+          extInWin++;
+          sessionExtremes[hiMeta.sess]++;
+        }
+        if (loMeta.sess) {
+          extInWin++;
+          sessionExtremes[loMeta.sess]++;
+        }
+      } else {
+        excludedDays++;
+      }
+
+      // Causal lock tracker inside this day
+      let runHigh = candles[indices[0]].high;
+      let runHighPos = 0;
+      let barsSinceHigh = 0;
+      let hiLockDone = false;
+
+      let runLow = candles[indices[0]].low;
+      let runLowPos = 0;
+      let barsSinceLow = 0;
+      let loLockDone = false;
+
+      let nwHiDone = false;
+      let nwLoDone = false;
+
+      const sTrack = {
+        30: { hiDone: false, hiPx: 0, hiBroke: false, loDone: false, loPx: 0, loBroke: false },
+        60: { hiDone: false, hiPx: 0, hiBroke: false, loDone: false, loPx: 0, loBroke: false },
+        90: { hiDone: false, hiPx: 0, hiBroke: false, loDone: false, loPx: 0, loBroke: false }
+      };
+      const survBars = { 30: b30, 60: b60, 90: b90 };
+      const dayLockedTrades = [];
+
+      for (let k = 1; k < indices.length; k++) {
+        const bi = indices[k];
+        const b = candles[bi];
+        const m = barMeta[bi];
+
+        for (const hz of [30, 60, 90]) {
+          const st = sTrack[hz];
+          if (st.hiDone && !st.hiBroke && b.high > st.hiPx) st.hiBroke = true;
+          if (st.loDone && !st.loBroke && b.low < st.loPx) st.loBroke = true;
+        }
+
+        if (b.high > runHigh) {
+          runHigh = b.high;
+          runHighPos = k;
+          barsSinceHigh = 0;
+          if (isComplete && !nwHiDone && m.inLockWin && k < indices.length - 1) {
+            nwHiDone = true;
+            const tr = simTrade(indices, k, 'short', b.high + tickBuffer);
+            if (tr) nowaitTrades.push(tr);
+          }
+        } else {
+          barsSinceHigh++;
+        }
+
+        if (b.low < runLow) {
+          runLow = b.low;
+          runLowPos = k;
+          barsSinceLow = 0;
+          if (isComplete && !nwLoDone && m.inLockWin && k < indices.length - 1) {
+            nwLoDone = true;
+            const tr = simTrade(indices, k, 'long', b.low - tickBuffer);
+            if (tr) nowaitTrades.push(tr);
+          }
+        } else {
+          barsSinceLow++;
+        }
+
+        const hiElig = lockWindowMode === 'confirm_bar' ? m.inLockWin : barMeta[indices[runHighPos]].inLockWin;
+        const loElig = lockWindowMode === 'confirm_bar' ? m.inLockWin : barMeta[indices[runLowPos]].inLockWin;
+
+        if (isComplete) {
+          for (const hz of [30, 60, 90]) {
+            const st = sTrack[hz];
+            if (!st.hiDone && barsSinceHigh === survBars[hz] && hiElig) {
+              st.hiDone = true;
+              st.hiPx = runHigh;
+            }
+            if (!st.loDone && barsSinceLow === survBars[hz] && loElig) {
+              st.loDone = true;
+              st.loPx = runLow;
+            }
+          }
+        }
+
+        if (!hiLockDone && barsSinceHigh === lockBars && hiElig) {
+          hiLockDone = true;
+          locks.push({
+            type: 'HIGH',
+            bar: bi,
+            extremeBar: indices[runHighPos],
+            price: runHigh,
+            inWindow: !!m.sess,
+            session: m.sess || 'Outside',
+            dayKey: key
+          });
+          if (k < indices.length - 1) {
+            const tr = simTrade(indices, k, 'short', runHigh + tickBuffer);
+            if (tr) {
+              tr.inWindow = !!m.sess;
+              tr.isCompleteDay = isComplete;
+              trades.push(tr);
+              if (isComplete) dayLockedTrades.push(tr);
+            }
+          }
+        }
+
+        if (!loLockDone && barsSinceLow === lockBars && loElig) {
+          loLockDone = true;
+          locks.push({
+            type: 'LOW',
+            bar: bi,
+            extremeBar: indices[runLowPos],
+            price: runLow,
+            inWindow: !!m.sess,
+            session: m.sess || 'Outside',
+            dayKey: key
+          });
+          if (k < indices.length - 1) {
+            const tr = simTrade(indices, k, 'long', runLow - tickBuffer);
+            if (tr) {
+              tr.inWindow = !!m.sess;
+              tr.isCompleteDay = isComplete;
+              trades.push(tr);
+              if (isComplete) dayLockedTrades.push(tr);
+            }
+          }
+        }
+      }
+
+      if (isComplete) {
+        for (const hz of [30, 60, 90]) {
+          const st = sTrack[hz];
+          if (st.hiDone) {
+            surv[hz].total++;
+            if (!st.hiBroke) surv[hz].survived++;
+          }
+          if (st.loDone) {
+            surv[hz].total++;
+            if (!st.loBroke) surv[hz].survived++;
+          }
+        }
+        const eligPos = [];
+        for (let k = 1; k < indices.length - 1; k++) {
+          if (barMeta[indices[k]].inLockWin) eligPos.push(k);
+        }
+        if (eligPos.length > 0 && dayLockedTrades.length > 0) {
+          for (let ltIdx = 0; ltIdx < dayLockedTrades.length; ltIdx++) {
+            const lt = dayLockedTrades[ltIdx];
+            const rp = eligPos[Math.floor(nextRand() * eligPos.length)];
+            const rDir = nextRand() >= 0.5 ? 'long' : 'short';
+            const rEntry = candles[indices[rp]].close;
+            const rSl = rDir === 'long' ? (rEntry - lt.risk) : (rEntry + lt.risk);
+            const rTr = simTrade(indices, rp, rDir, rSl);
+            if (rTr) randomTrades.push(rTr);
+          }
+        }
+      }
+    }
+
+    function summarize(list) {
+      const n = list.length;
+      if (!n) return { count: 0, wins: 0, winRatePct: 0, meanR: 0 };
+      let wins = 0;
+      let sumR = 0;
+      for (let i = 0; i < n; i++) {
+        if (list[i].outcome === 'TP') wins++;
+        sumR += list[i].rMult;
+      }
+      return {
+        count: n,
+        wins,
+        winRatePct: Math.round((wins / n) * 1000) / 10,
+        meanR: Math.round((sumR / n) * 1000) / 1000
+      };
+    }
+
+    const completeTrades = trades.filter(t => t.isCompleteDay);
+    const insideTrades = completeTrades.filter(t => t.inWindow);
+    const outsideTrades = completeTrades.filter(t => !t.inWindow);
+    const lockedStats = summarize(completeTrades);
+    const randomStats = summarize(randomTrades);
+    const nowaitStats = summarize(nowaitTrades);
+    const insideStats = summarize(insideTrades);
+    const outsideStats = summarize(outsideTrades);
+
+    const winHours = [20, 21, 22, 2, 3, 4, 8, 9, 10];
+    const sortedHrs = Array.from({ length: 24 }, (_, h) => h).sort((a, b) => (hourlyTotal[b] - hourlyTotal[a]) || (a - b));
+    const hrRanks = {};
+    sortedHrs.forEach((h, idx) => { hrRanks[h] = idx + 1; });
+    const avgWindowRank24 = Math.round((winHours.reduce((s, h) => s + hrRanks[h], 0) / winHours.length) * 10) / 10;
+
+    const totalExt = validDays * 2;
+    const extInWinPct = totalExt > 0 ? Math.round((extInWin / totalExt) * 1000) / 10 : 0;
+    const volInWinPct = totalVol > 0 ? Math.round((winVol / totalVol) * 1000) / 10 : 0;
+
+    const lastIdx = candles.length - 1;
+    const lastLock = locks.length ? locks[locks.length - 1] : null;
+    const lastTrade = trades.length ? trades[trades.length - 1] : null;
+
+    return {
+      success: true,
+      overlay: true,
+      params: { lockMinutes, targetR, tickBuffer, timezone, lockWindowMode },
+      sessions,
+      locks,
+      trades,
+      hourlyTotal,
+      stats: {
+        validDays,
+        excludedDays,
+        totalExtremes: totalExt,
+        extremesInWindows: extInWin,
+        extremesInWindowsPct: extInWinPct,
+        sessionExtremes,
+        windowVolumePct: volInWinPct,
+        avgWindowRank24,
+        locked: lockedStats,
+        random: randomStats,
+        nowait: nowaitStats,
+        inside: insideStats,
+        outside: outsideStats,
+        survival: {
+          30: surv[30].total ? Math.round((surv[30].survived / surv[30].total) * 1000) / 10 : 0,
+          60: surv[60].total ? Math.round((surv[60].survived / surv[60].total) * 1000) / 10 : 0,
+          90: surv[90].total ? Math.round((surv[90].survived / surv[90].total) * 1000) / 10 : 0
+        },
+        lastLockBar: lastLock ? lastLock.bar : -1,
+        lastLockType: lastLock ? lastLock.type : null,
+        lastTradeExitBar: lastTrade ? lastTrade.exitBar : -1,
+        lastTradeOutcome: lastTrade ? lastTrade.outcome : null,
+        curBarIdx: lastIdx
+      }
+    };
+  }
+
   return {
     sma,
     ema,
@@ -6569,6 +7051,7 @@ const IndicatorsEngine = (function () {
     calculateMarketCipherB,
     calculateMarketCipherSR,
     calculateMarketCipherDBSI,
+    calculateMMSessionLock,
     // Crypto Derivatives Financial Metrics
     calculateFundingRate,
     calculateOpenInterest,

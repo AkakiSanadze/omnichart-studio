@@ -658,6 +658,11 @@ def cmd_chart(args: argparse.Namespace):
             },
             "MC_SR": {"pivotLen": 8, "showHud": True},
             "MC_DBSI": {"showHud": True},
+            "MM_SESSION_LOCK": {
+                "lockMinutes": 60, "targetR": 1.0, "tickBuffer": 0.01,
+                "timezone": "America/New_York", "lockWindowMode": "confirm_bar",
+                "showSessions": True, "showTradeLines": True, "showHud": True,
+            },
             "KDJ": {
                 "period": 9, "signal": 3, "overbought": 80, "oversold": 20,
                 "kColor": "#f97316", "dColor": "#84cc16", "jColor": "#d946ef", "showBg": True,
@@ -1025,6 +1030,38 @@ def cmd_ai(args: argparse.Namespace):
                 print(f"\n📐 Drew {drawn_count} AI levels onto {sym} chart!")
 
 
+def cmd_research(args: argparse.Namespace):
+    if args.research_action == "mm-playbook":
+        from backend.mm_playbook_validator import (
+            fetch_historical_klines,
+            analyze_mm_playbook,
+            build_validation_comparison,
+            format_markdown_report,
+            _parse_date_to_ts,
+        )
+        start_ts = _parse_date_to_ts(args.start)
+        end_ts = _parse_date_to_ts(args.end)
+        symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
+        results = {}
+        for sym in symbols:
+            candles = fetch_historical_klines(
+                sym, tf=args.tf, start_ts=start_ts, end_ts=end_ts,
+                years=args.years, refresh=args.refresh,
+            )
+            results[sym] = analyze_mm_playbook(
+                candles, symbol=sym, tf=args.tf, lock_minutes=args.lock_minutes,
+                target_r=args.target_r, lock_window_mode=args.lock_window_mode,
+                seed=args.seed,
+            )
+        btc_res = results.get("BTCUSDT") or next(iter(results.values()))
+        eth_res = results.get("ETHUSDT")
+        comparison = build_validation_comparison(btc_res, eth_res) if "BTCUSDT" in results else []
+        if args.json:
+            print(json.dumps({"results": results, "validation_comparison": comparison}, indent=2))
+        else:
+            print(format_markdown_report(results, comparison))
+
+
 def main():
     parser = argparse.ArgumentParser(description="OmniChart Studio - Hermes Agent CLI")
     subparsers = parser.add_subparsers(dest="command", help="Command namespace")
@@ -1058,7 +1095,7 @@ def main():
     p_c_style.add_argument("--pane", type=int, default=None, help="Pane slot index (defaults to all panes)")
 
     p_c_ind = sub_chart.add_parser("indicator", help="Toggle technical indicator on active pane")
-    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, KDJ, MACD, SUPERTREND, APEX_CYCLE, LIQUIDITY_MAP, EMA21_DIV, SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE, MC_A, MC_B, MC_SR, MC_DBSI, SENTIMENT_EXTREME, BB, GAUSSIAN, VOLUME)")
+    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, KDJ, MACD, SUPERTREND, APEX_CYCLE, MM_SESSION_LOCK, LIQUIDITY_MAP, EMA21_DIV, SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE, MC_A, MC_B, MC_SR, MC_DBSI, SENTIMENT_EXTREME, BB, GAUSSIAN, VOLUME)")
     ind_grp = p_c_ind.add_mutually_exclusive_group()
     ind_grp.add_argument("--on", action="store_true", help="Turn on (default)")
     ind_grp.add_argument("--off", action="store_true", help="Turn off")
@@ -1147,6 +1184,22 @@ def main():
     p_ai_an.add_argument("--browser", action="store_true", help="Trigger analysis inside live browser UI")
     p_ai_an.add_argument("--api-key", help="Venice API Key")
 
+    # 7. research
+    p_res = subparsers.add_parser("research", help="Empirical & statistical research backtesters")
+    sub_res = p_res.add_subparsers(dest="research_action", help="Research action")
+    p_mm = sub_res.add_parser("mm-playbook", help="Market Maker Playbook #11 3-year statistical validator")
+    p_mm.add_argument("--symbols", default="BTCUSDT,ETHUSDT", help="Comma-separated symbols")
+    p_mm.add_argument("--tf", default="15m", choices=["15m", "1h"])
+    p_mm.add_argument("--years", type=float, default=3.0)
+    p_mm.add_argument("--start", default=None, help="UTC start date YYYY-MM-DD")
+    p_mm.add_argument("--end", default=None, help="UTC end date YYYY-MM-DD")
+    p_mm.add_argument("--lock-minutes", type=int, default=60, choices=[30, 60, 90])
+    p_mm.add_argument("--target-r", type=float, default=1.0)
+    p_mm.add_argument("--lock-window-mode", default="confirm_bar", choices=["confirm_bar", "extreme_bar"])
+    p_mm.add_argument("--seed", type=int, default=42)
+    p_mm.add_argument("--refresh", action="store_true")
+    p_mm.add_argument("--json", action="store_true")
+
     args = parser.parse_args()
 
     if not args.command:
@@ -1177,6 +1230,11 @@ def main():
             p_ai.print_help()
             sys.exit(2)
         cmd_ai(args)
+    elif args.command == "research":
+        if not args.research_action:
+            p_res.print_help()
+            sys.exit(2)
+        cmd_research(args)
 
 
 if __name__ == "__main__":

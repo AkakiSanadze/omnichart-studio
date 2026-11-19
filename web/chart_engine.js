@@ -2622,8 +2622,201 @@ class ChartPane {
         }
       } else if (ind.type === 'MC_B' && ind.params?.showOnMainChart !== false) {
         this._drawMarketCipherBMainBadges(candles, visRange, priceRange, areaH, ind);
+      } else if (ind.type === 'MM_SESSION_LOCK') {
+        let mm = cache.overlays.get(indKey);
+        if (!mm) {
+          mm = IndicatorsEngine.calculateMMSessionLock(candles, params);
+          cache.overlays.set(indKey, mm);
+        }
+        if (mm && mm.success) {
+          this._drawMMSessionLockOverlay(mm, candles, visRange, priceRange, areaH, params);
+        }
       }
     }
+  }
+
+  _drawMMSessionLockOverlay(mm, candles, visRange, priceRange, areaH, params = {}) {
+    if (!mm || !mm.success || !candles || candles.length === 0) return;
+    const ctx = this.ctx;
+    const isLight = this.options.theme === 'light';
+    const chartW = this.width - this.priceAxisWidth;
+    const showSessions = params.showSessions !== false;
+    const showTradeLines = params.showTradeLines !== false;
+    const showHud = params.showHud !== false;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, chartW, areaH);
+    ctx.clip();
+
+    // 1. Session Windows (Asia 20-23, London 02-05, NY 08-11)
+    if (showSessions && Array.isArray(mm.sessions)) {
+      const sessPalette = {
+        Asia: { fill: 'rgba(56, 189, 248, 0.08)', stroke: 'rgba(56, 189, 248, 0.42)', text: '#38bdf8', label: 'ASIA' },
+        London: { fill: 'rgba(168, 85, 247, 0.08)', stroke: 'rgba(168, 85, 247, 0.42)', text: '#a855f7', label: 'LONDON' },
+        NewYork: { fill: 'rgba(245, 158, 11, 0.09)', stroke: 'rgba(245, 158, 11, 0.45)', text: '#f59e0b', label: 'NY' }
+      };
+      for (let i = 0; i < mm.sessions.length; i++) {
+        const s = mm.sessions[i];
+        if (s.endBar < visRange.start || s.startBar > visRange.end) continue;
+        const pal = sessPalette[s.name];
+        if (!pal) continue;
+        const x1 = Math.max(0, this.barIndexToX(s.startBar) - this.barWidth * 0.45);
+        const x2 = Math.min(chartW, this.barIndexToX(s.endBar) + this.barWidth * 0.45);
+        const yTop = this.priceToY(s.high, priceRange, areaH);
+        const yBot = this.priceToY(s.low, priceRange, areaH);
+        const w = Math.max(2, x2 - x1);
+        const h = Math.max(2, yBot - yTop);
+        ctx.fillStyle = pal.fill;
+        ctx.fillRect(x1, yTop, w, h);
+        ctx.strokeStyle = pal.stroke;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x1, yTop, w, h);
+        if (w >= 24) {
+          ctx.font = 'bold 9px Inter, system-ui, sans-serif';
+          ctx.fillStyle = pal.text;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText(pal.label, x1 + 3, Math.max(11, yTop - 2));
+        }
+      }
+    }
+
+    // 2. Trade SL / TP / Entry Lines & Outcome Markers
+    if (showTradeLines && Array.isArray(mm.trades)) {
+      for (let i = 0; i < mm.trades.length; i++) {
+        const tr = mm.trades[i];
+        if (tr.exitBar < visRange.start || tr.entryBar > visRange.end) continue;
+        const x1 = this.barIndexToX(tr.entryBar);
+        const x2 = this.barIndexToX(tr.exitBar);
+        const yEn = this.priceToY(tr.entryPrice, priceRange, areaH);
+        const ySl = this.priceToY(tr.slPrice, priceRange, areaH);
+        const yTp = this.priceToY(tr.tpPrice, priceRange, areaH);
+
+        ctx.save();
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(239, 68, 68, 0.75)';
+        ctx.beginPath(); ctx.moveTo(x1, ySl); ctx.lineTo(x2, ySl); ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(16, 185, 129, 0.75)';
+        ctx.beginPath(); ctx.moveTo(x1, yTp); ctx.lineTo(x2, yTp); ctx.stroke();
+
+        ctx.setLineDash([2, 2]);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.65)';
+        ctx.beginPath(); ctx.moveTo(x1, yEn); ctx.lineTo(x2, yEn); ctx.stroke();
+        ctx.restore();
+
+        const exX = x2;
+        const exY = this.priceToY(tr.exitPrice, priceRange, areaH);
+        const pillBg = tr.outcome === 'TP' ? '#10b981' : (tr.outcome === 'SL' ? '#ef4444' : '#64748b');
+        const pillTxt = tr.outcome === 'TP' ? `+${mm.params.targetR}R` : (tr.outcome === 'SL' ? '-1R' : `${tr.rMult >= 0 ? '+' : ''}${tr.rMult.toFixed(2)}R`);
+        ctx.font = 'bold 9px Inter, system-ui, sans-serif';
+        const tw = ctx.measureText(pillTxt).width + 8;
+        ctx.fillStyle = pillBg;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') ctx.roundRect(exX - tw / 2, exY - 8, tw, 15, 3);
+        else ctx.rect(exX - tw / 2, exY - 8, tw, 15);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(pillTxt, exX, exY - 0.5);
+      }
+    }
+
+    // 3. Locked High / Locked Low Badges
+    if (Array.isArray(mm.locks)) {
+      for (let i = 0; i < mm.locks.length; i++) {
+        const lk = mm.locks[i];
+        if (lk.bar < visRange.start - 2 || lk.bar > visRange.end + 2) continue;
+        const x = this.barIndexToX(lk.bar);
+        const y = this.priceToY(lk.price, priceRange, areaH);
+        const isHi = lk.type === 'HIGH';
+        const txt = isHi ? `🔒 H (${mm.params.lockMinutes}m)` : `🔒 L (${mm.params.lockMinutes}m)`;
+        ctx.font = 'bold 9px Inter, system-ui, sans-serif';
+        const bw = ctx.measureText(txt).width + 10;
+        const by = isHi ? Math.max(12, y - 20) : Math.min(areaH - 20, y + 6);
+        ctx.fillStyle = isHi ? (isLight ? '#fee2e2' : '#450a0a') : (isLight ? '#d1fae5' : '#064e3b');
+        ctx.strokeStyle = isHi ? '#ef4444' : '#10b981';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') ctx.roundRect(x - bw / 2, by, bw, 15, 4);
+        else ctx.rect(x - bw / 2, by, bw, 15);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = isHi ? (isLight ? '#991b1b' : '#fca5a5') : (isLight ? '#065f46' : '#6ee7b7');
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(txt, x, by + 7.5);
+      }
+    }
+
+    // 4. Compact Empirical Measurement HUD (Top-Right, stacked neatly)
+    if (showHud && mm.stats && chartW >= 340 && areaH >= 180) {
+      const st = mm.stats;
+      const hasApexHud = (this.indicators || []).some(i => i && i.enabled && !i.hidden && i.type === 'APEX_CYCLE' && i.params?.showStatsHud !== false);
+      const hasLiqHud = (this.indicators || []).some(i => i && i.enabled && !i.hidden && i.type === 'LIQUIDITY_MAP' && i.params?.showHud !== false);
+      const topOffset = 12 + (hasApexHud ? 104 : 0) + (hasLiqHud ? 110 : 0);
+      const hudW = 304;
+      const hudH = 152;
+      const maxProfW = hasLiqHud ? Math.min(68, Math.max(46, Math.round(chartW * 0.08))) : 0;
+      const hudX = Math.max(10, chartW - hudW - maxProfW - 14);
+      const hudY = Math.min(areaH - hudH - 10, topOffset);
+
+      if (hudY >= 8) {
+        ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.93)' : 'rgba(11, 15, 25, 0.90)';
+        ctx.strokeStyle = isLight ? 'rgba(56, 189, 248, 0.45)' : 'rgba(56, 189, 248, 0.35)';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') ctx.roundRect(hudX, hudY, hudW, hudH, 6);
+        else ctx.rect(hudX, hudY, hudW, hudH);
+        ctx.fill();
+        ctx.stroke();
+
+        const titleCol = isLight ? '#0f172a' : '#f1f5f9';
+        const mutedCol = isLight ? '#475569' : '#94a3b8';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.font = 'bold 10.5px Inter, system-ui, sans-serif';
+        ctx.fillStyle = titleCol;
+        ctx.fillText(`MM Playbook #11 (${mm.params.lockMinutes}m Lock)`, hudX + 10, hudY + 8);
+
+        ctx.textAlign = 'right';
+        ctx.font = 'bold 9px Inter, system-ui, sans-serif';
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillText('MEASUREMENT ONLY', hudX + hudW - 10, hudY + 9);
+
+        ctx.textAlign = 'left';
+        ctx.font = '10px Inter, system-ui, sans-serif';
+        ctx.fillStyle = mutedCol;
+        ctx.fillText(`Days: ${st.validDays} (Excl ${st.excludedDays}) • WinExt: ${st.extremesInWindowsPct}% vs 37.5%`, hudX + 10, hudY + 25);
+        ctx.fillText(`Vol Share: ${st.windowVolumePct}% • 24h Rank: ${st.avgWindowRank24}/24`, hudX + 10, hudY + 40);
+        ctx.fillStyle = '#10b981';
+        ctx.fillText(`Locked (${st.locked.count}): WR ${st.locked.winRatePct}% (${st.locked.meanR >= 0 ? '+' : ''}${st.locked.meanR}R)`, hudX + 10, hudY + 55);
+        ctx.fillStyle = mutedCol;
+        ctx.fillText(`Bench: Rand ${st.random.winRatePct}% | NoWait ${st.nowait.winRatePct}%`, hudX + 10, hudY + 70);
+        ctx.fillStyle = '#a855f7';
+        ctx.fillText(`Surv 17:00 NY: 30m ${st.survival[30]}% | 60m ${st.survival[60]}% | 90m ${st.survival[90]}%`, hudX + 10, hudY + 85);
+        ctx.fillStyle = mutedCol;
+        ctx.fillText(`In-Win WR ${st.inside.winRatePct}% (n=${st.inside.count}) vs Out ${st.outside.winRatePct}% (n=${st.outside.count})`, hudX + 10, hudY + 100);
+
+        // Mini 24-hour NY distribution bars
+        const hrs = mm.hourlyTotal || [];
+        const maxHr = Math.max(1, ...hrs);
+        const barBaseY = hudY + hudH - 12;
+        const barMaxH = 22;
+        const barW = (hudW - 24) / 24;
+        const winSet = new Set([20, 21, 22, 2, 3, 4, 8, 9, 10]);
+        for (let h = 0; h < 24; h++) {
+          const bh = Math.max(2, Math.round((hrs[h] / maxHr) * barMaxH));
+          ctx.fillStyle = winSet.has(h) ? '#f59e0b' : 'rgba(56, 189, 248, 0.55)';
+          ctx.fillRect(hudX + 12 + h * barW, barBaseY - bh, Math.max(2, barW - 2), bh);
+        }
+      }
+    }
+
+    ctx.restore();
   }
 
   _drawSentimentExtremeOverlay(candles, visRange, priceRange, areaH, ind) {
@@ -7386,7 +7579,8 @@ class ChartPane {
           (ind.type === 'MTF_RADAR' ? '#f59e0b' :
           (ind.type === 'MC_A' ? '#06b6d4' :
           (ind.type === 'MC_SR' ? '#facc15' :
-          (ind.type === 'MC_DBSI' ? '#10b981' : '#3b82f6'))))))))
+          (ind.type === 'MC_DBSI' ? '#10b981' :
+          (ind.type === 'MM_SESSION_LOCK' ? '#38bdf8' : '#3b82f6')))))))))
         );
         let label = '';
         let valText = '';
@@ -7416,6 +7610,8 @@ class ChartPane {
           label = `📏 Market Cipher SR`;
         } else if (ind.type === 'MC_DBSI') {
           label = `⚡ Market Cipher DBSI`;
+        } else if (ind.type === 'MM_SESSION_LOCK') {
+          label = `🔒 MM Playbook #11 (${params.lockMinutes || 60}m)`;
         } else if (ind.type === 'APEX_CYCLE') {
           const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}`;
           const apexSeries = cache.overlays.get(indKey);
@@ -7476,6 +7672,10 @@ class ChartPane {
             series = IndicatorsEngine.calculateMarketCipherDBSI(candles, params);
             cache.overlays.set(indKey, series);
           }
+          if (!series && ind.type === 'MM_SESSION_LOCK') {
+            series = IndicatorsEngine.calculateMMSessionLock(candles, params);
+            cache.overlays.set(indKey, series);
+          }
           if (!series && ind.type === 'SAR') {
             series = IndicatorsEngine.parabolicSar(candles, params.step || 0.02, params.maxStep || 0.20);
             cache.overlays.set(indKey, series);
@@ -7521,6 +7721,9 @@ class ChartPane {
             const s = series.bearScore[hoverIdx];
             const dom = series.dominantSide[hoverIdx];
             valText = `: Bull ${b} vs Bear ${s} (${dom})`;
+          } else if (ind.type === 'MM_SESSION_LOCK' && series && series.success && series.stats) {
+            const st = series.stats;
+            valText = `: Days ${st.validDays} | WinExt ${st.extremesInWindowsPct}% | Lock WR ${st.locked.winRatePct}% vs Rand ${st.random.winRatePct}%`;
           } else if (ind.type === 'SMC_PRO' && series && series.success && series.summary) {
             const sm = series.summary;
             valText = `: OB ${sm.bullObsCount}↑/${sm.bearObsCount}↓ • FVG ${sm.bullFvgsCount}↑/${sm.bearFvgsCount}↓`;

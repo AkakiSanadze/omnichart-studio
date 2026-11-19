@@ -1662,6 +1662,18 @@
               <span class="ind-tag tag-overlay">Overlay</span>
             </label>
 
+            <!-- Market Maker Playbook #11 (Session Windows & Locked Extremes) -->
+            <label class="ind-card" data-category="overlay custom" data-name="market maker playbook 11 session windows locked high low ny asia london statistics backtest სესიები ლოკი">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-mm-session-lock">
+                <div>
+                  <div class="ind-name">🔒 MM Playbook #11 — Session &amp; Locked Extremes <span class="color-dot" style="background: #38bdf8;"></span></div>
+                  <div class="ind-desc">Asia/London/NY (DST-aware) სესიები, Locked High/Low და 1R ბენჩმარკ სტატისტიკა (საზომი ინსტრუმენტი)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-overlay">Overlay</span>
+            </label>
+
             <!-- EMA 21/55 Signal -->
             <label class="ind-card" data-category="overlay" data-name="ema 21 55 signal ema cross სიგნალი buy sell ისრები">
               <div class="ind-card-left">
@@ -2114,6 +2126,10 @@
             <option value="APEX_EXIT">⚡ Apex Cycle — პოზიციიდან გამოსვლა (✕ EXIT)</option>
             <option value="BLOODBATH_BUY">🩸 Bloodbath Capitulation — შესვლის სიგნალი (≤ 15)</option>
             <option value="TATTOO_SELL">💀 Tattoo Euphoria — გამოსვლის სიგნალი (≥ 85)</option>
+            <option value="MM_LOCK_HIGH">🔒 MM Playbook #11 — Locked High დადასტურდა</option>
+            <option value="MM_LOCK_LOW">🔒 MM Playbook #11 — Locked Low დადასტურდა</option>
+            <option value="MM_TP_HIT">🔒 MM Playbook #11 — 1R სამიზნე შესრულდა</option>
+            <option value="MM_SL_HIT">🔒 MM Playbook #11 — სტოპი დაირტყა</option>
             <option value="SCRIPT_ALERT">Pine სკრიპტის alertcondition()</option>
           </select>
         </div>
