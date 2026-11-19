@@ -6742,6 +6742,12 @@
         name: '🏆 Macro',
         builtin: true,
         mappingIds: ['ind-gaussian', 'ind-macd', 'ind-stoch-rsi', 'ind-halving-profit', 'ind-volume']
+      },
+      {
+        id: 'builtin_mm_playbook',
+        name: '🔒 MM #11',
+        builtin: true,
+        mappingIds: ['ind-mm-session-lock', 'ind-volume']
       }
     ];
 
