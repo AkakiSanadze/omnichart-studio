@@ -775,6 +775,68 @@ class TestOmniChartStudio(unittest.TestCase):
         self.assertEqual(restored["CUSTOMSORTUSDT"]["sort_order"], 42)
         self.assertEqual(restored["CUSTOMNEXTUSDT"]["sort_order"], 43)
 
+    # 21. API Common Helpers (CORS, SSRF Allowlist, Error Statuses)
+    def test_api_common_cors_and_push_ssrf_allowlist(self):
+        from api._common import build_cors_headers, is_allowed_push_endpoint
+
+        # Default localhost origins allowed when restricted=True
+        hdrs_local = dict(build_cors_headers({"HTTP_ORIGIN": "http://127.0.0.1:8788"}, "POST, OPTIONS", restricted=True))
+        self.assertEqual(hdrs_local["Access-Control-Allow-Origin"], "http://127.0.0.1:8788")
+        hdrs_evil = dict(build_cors_headers({"HTTP_ORIGIN": "https://evil.example.com"}, "POST, OPTIONS", restricted=True))
+        self.assertNotEqual(hdrs_evil["Access-Control-Allow-Origin"], "https://evil.example.com")
+
+        # Push endpoint SSRF allowlist
+        self.assertTrue(is_allowed_push_endpoint("https://fcm.googleapis.com/fcm/send/abc"))
+        self.assertTrue(is_allowed_push_endpoint("https://updates.push.services.mozilla.com/wpush/v2/xyz"))
+        self.assertTrue(is_allowed_push_endpoint("https://wns2-bl2p.notify.windows.com/w/?token=1"))
+        self.assertFalse(is_allowed_push_endpoint("http://127.0.0.1:8788/internal"))
+        self.assertFalse(is_allowed_push_endpoint("https://169.254.169.254/latest/meta-data"))
+        self.assertFalse(is_allowed_push_endpoint("https://evil.example.com/push"))
+
+    # 22. Server Error Handling (HTTP 400 on Invalid Input)
+    def test_server_http_validation_errors(self):
+        import threading
+        import urllib.request
+        import urllib.error
+        from http.server import ThreadingHTTPServer
+        import backend.database as db_mod
+        from backend.server import StudioRequestHandler
+
+        orig_db_path = db_mod.DB_PATH
+        db_mod.DB_PATH = self.tmp_db
+        server = ThreadingHTTPServer(("127.0.0.1", 0), StudioRequestHandler)
+        port = server.server_port
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            # Malformed JSON must return HTTP 400 with error key
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/alerts",
+                data=b"{not-valid-json",
+                headers={"Content-Type": "application/json", "Host": f"127.0.0.1:{port}"},
+                method="POST"
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req, timeout=3)
+            self.assertEqual(ctx.exception.code, 400)
+            body = json.loads(ctx.exception.read().decode("utf-8"))
+            self.assertIn("error", body)
+
+            # Invalid alert payload (empty symbol)
+            req2 = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/alerts",
+                data=json.dumps({"symbol": "", "condition": "CROSS_ABOVE"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Host": f"127.0.0.1:{port}"},
+                method="POST"
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                urllib.request.urlopen(req2, timeout=3)
+            self.assertEqual(ctx2.exception.code, 400)
+        finally:
+            server.shutdown()
+            server.server_close()
+            db_mod.DB_PATH = orig_db_path
+
 
 if __name__ == "__main__":
     unittest.main()

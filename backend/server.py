@@ -6,9 +6,9 @@ Runs on http://127.0.0.1:8788
 
 import json
 import logging
-import mimetypes
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -19,8 +19,14 @@ from urllib.parse import parse_qs, urlparse
 
 SYMBOL_REGEX = re.compile(r"^[A-Za-z0-9._=\-^]{1,20}$")
 
+
 def is_valid_symbol(symbol: str) -> bool:
-    return bool(symbol and SYMBOL_REGEX.match(symbol.strip()))
+    return bool(isinstance(symbol, str) and symbol.strip() and SYMBOL_REGEX.match(symbol.strip()))
+
+
+class PayloadTooLargeError(ValueError):
+    """Raised when an incoming HTTP body exceeds the 10MB server limit."""
+
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
@@ -34,8 +40,7 @@ from backend.database import (
     update_paper_trade_levels, close_paper_trade, update_paper_trade_journal,
     get_alerts, add_alert, mark_alert_triggered, delete_alert,
     get_watchlist, add_watchlist_symbol, remove_watchlist_symbol, reorder_watchlist,
-    save_custom_dataset, get_custom_dataset,
-    export_full_backup, import_full_backup, _UNSET
+    save_custom_dataset, export_full_backup, import_full_backup, _UNSET
 )
 from backend.market_data import (
     get_klines, get_orderbook_walls, get_watchlist_tickers, parse_imported_candles,
@@ -43,7 +48,7 @@ from backend.market_data import (
 )
 import importlib
 from api.calendar import _fetch_calendar
-from api.sync import _handle_sync_request
+from api.sync import _handle_sync_data
 from api.yahoo import (
     get_quotes_batch as yf_get_quotes,
     get_klines_data as yf_get_klines,
@@ -59,20 +64,31 @@ except Exception:
 
 try:
     _push_send_mod = importlib.import_module("api.push-send")
-    _handle_push_send = getattr(_push_send_mod, "_handle_push_send", None)
+    _handle_push_send_data = getattr(_push_send_mod, "_handle_push_send_data", None)
 except Exception:
-    _handle_push_send = None
+    _handle_push_send_data = None
 
 logger = logging.getLogger("OmniChartServer")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
-PORT = 8788
+try:
+    PORT = int(os.environ.get("OMNICHART_PORT") or 8788)
+except (TypeError, ValueError):
+    PORT = 8788
 WEB_DIR = os.path.join(BASE_DIR, "web")
 
 # --- Live Hermes Agent Command Bridge State ---
 _AGENT_LOCK = threading.Lock()
 _AGENT_CMD_QUEUE = []
+_AGENT_CMD_TTL_MS = 60_000
 _AGENT_LIVE_STATE = {}
+
+
+def _allowed_local_netlocs(srv_port: int) -> set:
+    return {
+        f"127.0.0.1:{srv_port}", f"localhost:{srv_port}", f"[::1]:{srv_port}",
+        "127.0.0.1", "localhost", "[::1]",
+    }
 _AGENT_CMD_COUNTER = 0
 
 
@@ -93,12 +109,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         if not host:
             return False
         srv_port = getattr(getattr(self, "server", None), "server_port", PORT)
-        allowed = {
-            f"127.0.0.1:{srv_port}", f"localhost:{srv_port}", "127.0.0.1", "localhost",
-            f"[::1]:{srv_port}", "[::1]",
-            f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"
-        }
-        return host in allowed
+        return host in _allowed_local_netlocs(srv_port)
 
     def _is_safe_origin(self) -> bool:
         origin = self.headers.get("Origin")
@@ -116,27 +127,30 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             parsed = urlparse(origin)
             netloc = parsed.netloc.lower()
             srv_port = getattr(getattr(self, "server", None), "server_port", PORT)
-            allowed = {
-                f"127.0.0.1:{srv_port}", f"localhost:{srv_port}", "127.0.0.1", "localhost",
-                f"[::1]:{srv_port}", "[::1]",
-                f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"
-            }
-            return netloc in allowed
+            return netloc in _allowed_local_netlocs(srv_port)
         except Exception:
             return False
 
-    def _send_json(self, data, status=HTTPStatus.OK):
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
+    def _send_cors_headers(self):
         origin = self.headers.get("Origin")
         if origin and self._is_safe_origin():
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+            self.send_header("Vary", "Origin")
+
+    def _send_json(self, data, status=HTTPStatus.OK, extra_headers=None):
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(int(status))
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self._send_cors_headers()
+        if extra_headers:
+            for k, v in extra_headers:
+                self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def _read_json_body(self) -> dict:
         content_len_header = self.headers.get("Content-Length")
@@ -146,14 +160,23 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             content_len = int(content_len_header)
         except ValueError:
             raise ValueError("Invalid Content-Length header")
-        if content_len < 0 or content_len > 10 * 1024 * 1024:
-            raise ValueError("Content-Length exceeds permitted bounds (max 10MB)")
+        if content_len < 0:
+            raise ValueError("Invalid Content-Length header")
+        if content_len > 10 * 1024 * 1024:
+            raise PayloadTooLargeError("Content-Length exceeds permitted bounds (max 10MB)")
         if content_len == 0:
             return {}
         raw = self.rfile.read(content_len).decode("utf-8")
         if not raw.strip():
             return {}
-        return json.loads(raw)
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError("JSON body must be an object")
+        return parsed
+
+    def list_directory(self, path):
+        self.send_error(HTTPStatus.FORBIDDEN, "Directory listing disabled")
+        return None
 
     def guess_type(self, path):
         p = urlparse(self.path).path if hasattr(self, "path") else str(path)
@@ -181,12 +204,11 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             return
         self.send_response(HTTPStatus.NO_CONTENT)
-        origin = self.headers.get("Origin")
-        if origin and self._is_safe_origin():
-            self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        self._send_cors_headers()
         self.end_headers()
+
+    def do_HEAD(self):
+        return self.do_GET()
 
     def do_GET(self):
         if not self._is_safe_host():
@@ -202,14 +224,17 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             # API Routes
             if path == "/api/status":
                 srv_port = getattr(getattr(self, "server", None), "server_port", PORT)
-                return self._send_json({"status": "running", "name": "OmniChart Studio", "port": srv_port})
+                return self._send_json(
+                    {"status": "running", "name": "OmniChart Studio", "mode": "local_sqlite", "port": srv_port},
+                    extra_headers=[("Cache-Control", "no-store")],
+                )
 
             elif path == "/api/klines":
                 symbol = qs.get("symbol", ["BTCUSDT"])[0].upper().strip()
                 if not is_valid_symbol(symbol):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 interval = qs.get("interval", ["1h"])[0]
-                limit = int(qs.get("limit", ["500"])[0])
+                limit = max(1, min(1000, int(qs.get("limit", ["500"])[0])))
                 end_time = qs.get("endTime", [None])[0]
                 res = get_klines(symbol=symbol, interval=interval, limit=limit, end_time=end_time)
                 return self._send_json(res)
@@ -218,7 +243,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 symbol = qs.get("symbol", ["BTCUSDT"])[0].upper().strip()
                 if not is_valid_symbol(symbol):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
-                limit = int(qs.get("limit", ["100"])[0])
+                limit = max(1, min(1000, int(qs.get("limit", ["100"])[0])))
                 res = get_orderbook_walls(symbol=symbol, limit=limit)
                 return self._send_json(res)
 
@@ -268,7 +293,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
             elif path == "/api/backup":
                 res = export_full_backup()
-                return self._send_json(res)
+                return self._send_json(res, extra_headers=[("Cache-Control", "no-store")])
 
             elif path == "/api/futures":
                 symbol = qs.get("symbol", ["BTCUSDT"])[0].upper().strip()
@@ -276,15 +301,16 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 metric = qs.get("metric", ["all"])[0].lower().strip()
                 interval = qs.get("interval", ["1h"])[0].strip()
-                limit = int(qs.get("limit", [100])[0])
+                limit = max(10, min(500, int(qs.get("limit", [100])[0])))
                 res = get_futures_metrics(symbol=symbol, metric=metric, interval=interval, limit=limit)
                 return self._send_json(res)
 
             elif path == "/api/agent/poll":
+                now_ms = int(time.time() * 1000)
                 with _AGENT_LOCK:
-                    cmds = list(_AGENT_CMD_QUEUE)
+                    cmds = [c for c in _AGENT_CMD_QUEUE if (now_ms - c.get("timestamp", 0)) <= _AGENT_CMD_TTL_MS]
                     _AGENT_CMD_QUEUE.clear()
-                return self._send_json({"ok": True, "commands": cmds})
+                return self._send_json({"ok": True, "commands": cmds}, extra_headers=[("Cache-Control", "no-store")])
 
             elif path == "/api/agent/state":
                 with _AGENT_LOCK:
@@ -303,27 +329,26 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 })
 
             elif path == "/api/calendar":
-                body, status = _fetch_calendar()
-                if isinstance(body, bytes):
-                    self.send_response(status)
-                    self.send_header("Content-Type", "application/json; charset=utf-8")
-                    self.send_header("Content-Length", str(len(body)))
-                    origin = self.headers.get("Origin")
-                    if origin and self._is_safe_origin():
-                        self.send_header("Access-Control-Allow-Origin", origin)
-                    self.end_headers()
+                body, status, is_stale = _fetch_calendar(return_stale=True)
+                cache_ctrl = "no-store" if status != 200 else ("public, max-age=60" if is_stale else "public, max-age=600")
+                self.send_response(int(status))
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", cache_ctrl)
+                self._send_cors_headers()
+                self.end_headers()
+                if self.command != "HEAD":
                     self.wfile.write(body)
-                    return
-                return self._send_json(body, status=HTTPStatus(status))
+                return
 
             elif path == "/api/push-vapid":
                 if _get_vapid_data:
                     data, status = _get_vapid_data()
-                    return self._send_json(data, status=HTTPStatus(status))
+                    return self._send_json(data, status=int(status), extra_headers=[("Cache-Control", "no-store")])
                 key = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
                 if not key:
-                    return self._send_json({"error": "VAPID not configured"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-                return self._send_json({"publicKey": key})
+                    return self._send_json({"error": "VAPID not configured"}, status=HTTPStatus.INTERNAL_SERVER_ERROR, extra_headers=[("Cache-Control", "no-store")])
+                return self._send_json({"publicKey": key}, extra_headers=[("Cache-Control", "no-store")])
 
             elif path == "/api/yahoo":
                 if "quote" in qs:
@@ -342,13 +367,26 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     range_param = qs.get("range", [None])[0]
                     if range_param and range_param.strip().lower() not in YF_ALLOWED_RANGES:
                         return self._send_json({"error": "Invalid range parameter"}, status=HTTPStatus.BAD_REQUEST)
-                    data = yf_get_klines(symbol, interval=interval, range_param=range_param)
+                    raw_p2 = qs.get("period2", [None])[0]
+                    period2 = None
+                    if raw_p2 is not None and raw_p2.strip() != "":
+                        period2 = int(raw_p2)
+                        if period2 <= 0:
+                            raise ValueError("period2 must be positive")
+                    data = yf_get_klines(symbol, interval=interval, range_param=range_param, period2=period2)
                     return self._send_json(data)
                 return self._send_json({"error": "Missing symbol or quote query parameter"}, status=HTTPStatus.BAD_REQUEST)
 
+            elif path.startswith("/api/"):
+                return self._send_json({"error": f"Endpoint not found: {path}"}, status=HTTPStatus.NOT_FOUND)
+
             # Static Files (index.html, styles.css, js files)
+            if self.command == "HEAD":
+                return super().do_HEAD()
             return super().do_GET()
 
+        except (ValueError, TypeError) as e:
+            return self._send_json({"error": str(e)}, status=HTTPStatus.BAD_REQUEST)
         except Exception as e:
             logger.error(f"Error handling GET {path}: {e}", exc_info=True)
             return self._send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -375,9 +413,13 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"success": ok, "id": ws_id})
 
             elif path == "/api/drawings":
-                sym = (body.get("symbol") or "BTCUSDT").upper().strip()
+                raw_sym = body.get("symbol")
+                if raw_sym is not None and not isinstance(raw_sym, str):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
+                sym = (raw_sym or "BTCUSDT").upper().strip()
                 if not is_valid_symbol(sym):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
+                body["symbol"] = sym
                 saved = save_drawing(body)
                 return self._send_json(saved)
 
@@ -386,44 +428,53 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json(saved)
 
             elif path in ("/api/trades", "/api/trades/open"):
-                sym = (body.get("symbol") or "BTCUSDT").upper().strip()
+                raw_sym = body.get("symbol")
+                if raw_sym is not None and not isinstance(raw_sym, str):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
+                sym = (raw_sym or "BTCUSDT").upper().strip()
                 if not is_valid_symbol(sym):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
+                body["symbol"] = sym
                 trade = open_paper_trade(body)
                 return self._send_json(trade)
 
             elif path == "/api/trades/update_levels":
-                trade_id = body.get("id")
-                entry_p = body.get("entryPrice", _UNSET)
-                sl_p = body.get("slPrice", _UNSET)
-                tp_p = body.get("tpPrice", _UNSET)
+                trade_id = int(body.get("id"))
+                entry_p = body["entryPrice"] if "entryPrice" in body else (body["entry_price"] if "entry_price" in body else _UNSET)
+                sl_p = body["slPrice"] if "slPrice" in body else (body["sl_price"] if "sl_price" in body else _UNSET)
+                tp_p = body["tpPrice"] if "tpPrice" in body else (body["tp_price"] if "tp_price" in body else _UNSET)
                 ok = update_paper_trade_levels(trade_id, entry_price=entry_p, sl_price=sl_p, tp_price=tp_p)
                 return self._send_json({"success": ok})
 
             elif path == "/api/trades/close":
                 trade_id = int(body.get("id"))
-                exit_p = float(body.get("exitPrice"))
+                raw_exit = body.get("exitPrice") if "exitPrice" in body else body.get("exit_price")
+                exit_p = float(raw_exit)
                 reason = body.get("reason", "Manual Close")
                 res = close_paper_trade(trade_id, exit_p, reason)
                 return self._send_json(res)
 
             elif path == "/api/trades/activate":
                 trade_id = int(body.get("id"))
-                fill_p = body.get("fillPrice")
+                fill_p = body.get("fillPrice") if "fillPrice" in body else body.get("fill_price")
                 ok = activate_pending_trade(trade_id, fill_price=fill_p)
                 return self._send_json({"success": ok, "id": trade_id})
 
             elif path == "/api/trades/journal":
                 trade_id = int(body.get("id"))
-                setup_tag = body.get("setupTag", "")
-                notes = body.get("notes", "")
+                setup_tag = body["setupTag"] if "setupTag" in body else (body["setup_tag"] if "setup_tag" in body else _UNSET)
+                notes = body["notes"] if "notes" in body else _UNSET
                 res = update_paper_trade_journal(trade_id, setup_tag=setup_tag, notes=notes)
                 return self._send_json(res)
 
             elif path == "/api/alerts":
-                sym = (body.get("symbol") or "BTCUSDT").upper().strip()
+                raw_sym = body.get("symbol", "BTCUSDT") if "symbol" not in body else body.get("symbol")
+                if not isinstance(raw_sym, str):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
+                sym = raw_sym.upper().strip()
                 if not is_valid_symbol(sym):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
+                body["symbol"] = sym
                 alert = add_alert(body)
                 return self._send_json(alert)
 
@@ -433,10 +484,13 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"success": ok})
 
             elif path == "/api/watchlist":
-                symbol = (body.get("symbol") or "").upper().strip()
+                raw_sym = body.get("symbol")
+                if not isinstance(raw_sym, str):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
+                symbol = raw_sym.upper().strip()
                 if not is_valid_symbol(symbol):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
-                name = body.get("displayName")
+                name = body.get("displayName") if "displayName" in body else body.get("display_name")
                 cat = body.get("category", "CRYPTO")
                 source = body.get("source", "BINANCE")
                 item = add_watchlist_symbol(symbol, name, cat, source)
@@ -451,11 +505,15 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
             elif path == "/api/datasets/import":
                 raw_data = body.get("data")
-                symbol = body.get("symbol", "CUSTOM_SYM").upper().strip()
+                raw_sym = body.get("symbol")
+                if raw_sym is not None and not isinstance(raw_sym, str):
+                    return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
+                symbol = (raw_sym or "CUSTOM_SYM").upper().strip()
                 if not is_valid_symbol(symbol):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
-                interval = body.get("interval", "1d").strip()
-                disp_name = (body.get("displayName") or symbol).strip()[:50]
+                raw_int = body.get("interval")
+                interval = (raw_int if isinstance(raw_int, str) and raw_int.strip() else "1d").strip()
+                disp_name = (str(body.get("displayName") or symbol)).strip()[:50]
                 candles = parse_imported_candles(raw_data)
                 res = save_custom_dataset(symbol, interval, candles, display_name=disp_name)
                 return self._send_json(res)
@@ -465,31 +523,32 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json(res)
 
             elif path == "/api/sync":
-                payload_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
-                res, status = _handle_sync_request(payload_bytes)
-                return self._send_json(res, status=HTTPStatus(status))
+                res, status = _handle_sync_data(body)
+                return self._send_json(res, status=int(status), extra_headers=[("Cache-Control", "no-store")])
 
             elif path == "/api/push-send":
-                if not _handle_push_send:
+                if not _handle_push_send_data:
                     return self._send_json({"ok": False, "error": "push-send module unavailable"}, status=HTTPStatus.NOT_IMPLEMENTED)
-                payload_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
-                res, status = _handle_push_send(payload_bytes)
-                return self._send_json(res, status=HTTPStatus(status))
+                res, status = _handle_push_send_data(body)
+                return self._send_json(res, status=int(status), extra_headers=[("Cache-Control", "no-store")])
 
             elif path == "/api/agent/command":
                 global _AGENT_CMD_COUNTER
                 action = body.get("action")
                 if not action:
                     return self._send_json({"error": "Missing action field"}, status=HTTPStatus.BAD_REQUEST)
+                now_ms = int(time.time() * 1000)
                 with _AGENT_LOCK:
                     _AGENT_CMD_COUNTER += 1
-                    cmd_id = f"cmd_{_AGENT_CMD_COUNTER}_{int(time.time()*1000)}"
+                    cmd_id = f"cmd_{_AGENT_CMD_COUNTER}_{now_ms}"
                     cmd_item = {
                         "id": cmd_id,
                         "action": action,
                         "params": body.get("params", {}),
-                        "timestamp": int(time.time() * 1000)
+                        "timestamp": now_ms
                     }
+                    # Prune expired commands and enforce max queue cap
+                    _AGENT_CMD_QUEUE[:] = [c for c in _AGENT_CMD_QUEUE if (now_ms - c.get("timestamp", 0)) <= _AGENT_CMD_TTL_MS]
                     _AGENT_CMD_QUEUE.append(cmd_item)
                     if len(_AGENT_CMD_QUEUE) > 100:
                         _AGENT_CMD_QUEUE.pop(0)
@@ -504,6 +563,10 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
             return self._send_json({"error": f"Endpoint not found: {path}"}, status=HTTPStatus.NOT_FOUND)
 
+        except PayloadTooLargeError as e:
+            return self._send_json({"error": str(e)}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        except (ValueError, TypeError, json.JSONDecodeError) as e:
+            return self._send_json({"error": str(e)}, status=HTTPStatus.BAD_REQUEST)
         except Exception as e:
             logger.error(f"Error handling POST {path}: {e}", exc_info=True)
             return self._send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -520,13 +583,18 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
         try:
             if path == "/api/workspaces":
-                ws_id = int(qs.get("id", [0])[0])
+                raw_id = qs.get("id", [None])[0]
+                if not raw_id:
+                    return self._send_json({"error": "Missing id parameter"}, status=HTTPStatus.BAD_REQUEST)
+                ws_id = int(raw_id)
                 ok = delete_workspace(ws_id)
                 return self._send_json({"success": ok, "id": ws_id})
 
             elif path == "/api/drawings":
                 drawing_id = qs.get("id", [None])[0]
                 symbol = qs.get("symbol", [None])[0]
+                if not drawing_id and not symbol:
+                    return self._send_json({"error": "Missing id or symbol parameter"}, status=HTTPStatus.BAD_REQUEST)
                 if symbol:
                     symbol = symbol.upper().strip()
                     if not is_valid_symbol(symbol):
@@ -535,17 +603,26 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"deleted": deleted})
 
             elif path == "/api/trades":
-                trade_id = int(qs.get("id", [0])[0])
+                raw_id = qs.get("id", [None])[0]
+                if not raw_id:
+                    return self._send_json({"error": "Missing id parameter"}, status=HTTPStatus.BAD_REQUEST)
+                trade_id = int(raw_id)
                 ok = delete_paper_trade(trade_id)
                 return self._send_json({"success": ok, "id": trade_id})
 
             elif path == "/api/scripts":
-                script_id = int(qs.get("id", [0])[0])
+                raw_id = qs.get("id", [None])[0]
+                if not raw_id:
+                    return self._send_json({"error": "Missing id parameter"}, status=HTTPStatus.BAD_REQUEST)
+                script_id = int(raw_id)
                 ok = delete_custom_script(script_id)
                 return self._send_json({"success": ok})
 
             elif path == "/api/alerts":
-                alert_id = int(qs.get("id", [0])[0])
+                raw_id = qs.get("id", [None])[0]
+                if not raw_id:
+                    return self._send_json({"error": "Missing id parameter"}, status=HTTPStatus.BAD_REQUEST)
+                alert_id = int(raw_id)
                 ok = delete_alert(alert_id)
                 return self._send_json({"success": ok})
 
@@ -558,6 +635,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
             return self._send_json({"error": "Not Found"}, status=HTTPStatus.NOT_FOUND)
 
+        except (ValueError, TypeError) as e:
+            return self._send_json({"error": str(e)}, status=HTTPStatus.BAD_REQUEST)
         except Exception as e:
             logger.error(f"Error handling DELETE {path}: {e}", exc_info=True)
             return self._send_json({"error": str(e)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -568,16 +647,27 @@ def run_server(port=PORT):
     os.makedirs(WEB_DIR, exist_ok=True)
     server_address = ("127.0.0.1", port)
     httpd = ThreadedHTTPServer(server_address, StudioRequestHandler)
-    print(f"\n=======================================================")
+
+    def _handle_sigterm(signum, frame):
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    try:
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+    except Exception:
+        pass
+
+    print("\n=======================================================")
     print(f"🚀 OmniChart Studio Server Running on http://127.0.0.1:{port}")
-    print(f"100% Private & Local TradingView Analogue")
-    print(f"Zero Cloud / Zero Auth Required")
-    print(f"=======================================================\n")
+    print("100% Private & Local TradingView Analogue")
+    print("Zero Cloud / Zero Auth Required")
+    print("=======================================================\n")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down server gracefully...")
         httpd.shutdown()
+    finally:
+        httpd.server_close()
 
 
 if __name__ == "__main__":

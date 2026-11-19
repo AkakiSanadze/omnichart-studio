@@ -1,28 +1,23 @@
 """
-Vercel Serverless Function: Web Push Notification Dispatcher
-Validates GitHub PAT auth and dispatches web push messages to target subscriptions.
+Vercel Serverless Function: Web Push Dispatcher
+POST only; requires pywebpush (listed in requirements.txt).
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
-import ssl
-import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler
 
-_CACHED_SSL_CTX = None
-
-
-def _get_ssl_context():
-    global _CACHED_SSL_CTX
-    if _CACHED_SSL_CTX is not None:
-        return _CACHED_SSL_CTX
-    try:
-        import certifi
-        _CACHED_SSL_CTX = ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        _CACHED_SSL_CTX = ssl.create_default_context()
-    return _CACHED_SSL_CTX
+from api._common import (
+    PayloadTooLargeError,
+    _get_ssl_context,
+    build_cors_headers,
+    is_allowed_push_endpoint,
+    read_wsgi_body,
+    wsgi_json_response,
+    wsgi_method_not_allowed,
+    wsgi_options_response,
+)
 
 try:
     import pywebpush
@@ -43,19 +38,33 @@ def _validate_github_token(token: str) -> bool:
     gh_req = urllib.request.Request("https://api.github.com/user", headers=gh_headers, method="GET")
     try:
         with urllib.request.urlopen(gh_req, timeout=15, context=_get_ssl_context()) as gh_resp:
-            return gh_resp.status == 200
+            if gh_resp.status != 200:
+                return False
+            allowed_raw = os.environ.get("PUSH_ALLOWED_GITHUB_USERS", "").strip()
+            if not allowed_raw:
+                return True
+            allowed_users = {u.strip().lower() for u in allowed_raw.split(",") if u.strip()}
+            if not allowed_users:
+                return True
+            user_data = json.loads(gh_resp.read().decode("utf-8"))
+            login = str(user_data.get("login") or "").strip().lower()
+            return bool(login and login in allowed_users)
     except Exception:
         return False
 
 
-def _handle_push_send(body_bytes: bytes):
+def _sanitize_push_url(raw_url) -> str:
+    if not isinstance(raw_url, str):
+        return "/"
+    u = raw_url.strip()
+    if u.startswith("/") and not u.startswith("//") and len(u) <= 512:
+        return u
+    return "/"
+
+
+def _handle_push_send_data(req_data: dict):
     if pywebpush is None:
         return {"ok": False, "error": "pywebpush missing"}, 500
-
-    try:
-        req_data = json.loads(body_bytes.decode("utf-8"))
-    except Exception:
-        return {"ok": False, "error": "Invalid JSON body"}, 400
 
     if not isinstance(req_data, dict):
         return {"ok": False, "error": "Body must be a JSON object"}, 400
@@ -67,27 +76,24 @@ def _handle_push_send(body_bytes: bytes):
     if not _validate_github_token(token):
         return {"ok": False, "error": "არასწორი ტოკენი"}, 401
 
-    vapid_private_key = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
+    vapid_private_key = os.environ.get("VAPID_PRIVATE_KEY", "").strip().replace("\\n", "\n")
     if not vapid_private_key:
         return {"ok": False, "error": "VAPID not configured"}, 500
 
     vapid_contact = os.environ.get("VAPID_CONTACT", "mailto:admin@example.com").strip() or "mailto:admin@example.com"
-    vapid_claims = {"sub": vapid_contact}
 
     subscriptions = req_data.get("subscriptions")
     if not isinstance(subscriptions, list):
         subscriptions = []
     subscriptions = subscriptions[:100]
 
-    title = req_data.get("title") or "OmniChart Studio"
-    body_text = req_data.get("body") or ""
-    url = req_data.get("url") or "/"
+    title = str(req_data.get("title") or "OmniChart Studio")[:160]
+    body_text = str(req_data.get("body") or "")[:500]
+    url = _sanitize_push_url(req_data.get("url"))
 
     payload_str = json.dumps({"title": title, "body": body_text, "url": url}, ensure_ascii=False)
 
-    sent = 0
-    expired = []
-
+    valid_targets = []
     for sub in subscriptions:
         endpoint = None
         sub_info = sub
@@ -100,114 +106,89 @@ def _handle_push_send(body_bytes: bytes):
                     sub_info = parsed
                     endpoint = parsed.get("endpoint")
             except Exception:
-                pass
+                sub_info = None
 
-        if not sub_info or not endpoint or not str(endpoint).startswith("https://"):
-            continue
+        if isinstance(sub_info, dict) and endpoint and is_allowed_push_endpoint(str(endpoint)):
+            valid_targets.append((str(endpoint).strip(), sub_info))
 
+    def _send_one(item):
+        ep, s_info = item
         try:
             pywebpush.webpush(
-                subscription_info=sub_info,
+                subscription_info=s_info,
                 data=payload_str,
                 vapid_private_key=vapid_private_key,
-                vapid_claims=vapid_claims,
+                vapid_claims={"sub": vapid_contact},
+                timeout=4,
             )
-            sent += 1
-        except WebPushException as ex:
-            status_code = getattr(getattr(ex, "response", None), "status_code", None)
-            if status_code in (404, 410) or "410" in str(ex) or "404" in str(ex):
-                if endpoint and endpoint not in expired:
-                    expired.append(endpoint)
+            return ("sent", ep)
         except Exception as ex:
             status_code = getattr(getattr(ex, "response", None), "status_code", None)
-            if status_code in (404, 410) or "410" in str(ex) or "404" in str(ex):
-                if endpoint and endpoint not in expired:
-                    expired.append(endpoint)
+            if status_code in (404, 410):
+                return ("expired", ep)
+            return ("failed", ep)
 
-    return {"ok": True, "sent": sent, "expired": expired}, 200
+    sent = 0
+    failed = 0
+    expired = []
+
+    if valid_targets:
+        workers = min(8, len(valid_targets))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            for outcome, ep in executor.map(_send_one, valid_targets):
+                if outcome == "sent":
+                    sent += 1
+                elif outcome == "expired":
+                    if ep not in expired:
+                        expired.append(ep)
+                else:
+                    failed += 1
+
+    return {"ok": True, "sent": sent, "failed": failed, "expired": expired}, 200
 
 
-class handler(BaseHTTPRequestHandler):
-    def do_OPTIONS(self):
-        self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.end_headers()
-
-    def do_POST(self):
-        try:
-            content_length = int(self.headers.get("Content-Length", 0))
-        except (ValueError, TypeError):
-            content_length = 0
-        if content_length > 10 * 1024 * 1024:
-            self.send_response(413)
-            self.end_headers()
-            self.wfile.write(b'{"ok": false, "error": "Payload too large"}')
-            return
-        body = self.rfile.read(content_length) if content_length > 0 else b""
-        res_data, status_code = _handle_push_send(body)
-        res_bytes = json.dumps(res_data, ensure_ascii=False).encode("utf-8")
-
-        self.send_response(status_code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(res_bytes)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.end_headers()
-        self.wfile.write(res_bytes)
-
-    def do_GET(self):
-        res_bytes = json.dumps({"ok": False, "error": "Method Not Allowed"}).encode("utf-8")
-        self.send_response(405)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(res_bytes)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.end_headers()
-        self.wfile.write(res_bytes)
-
-    def log_message(self, format, *args):
-        pass
+def _handle_push_send(body_bytes: bytes):
+    try:
+        req_data = json.loads(body_bytes.decode("utf-8"))
+    except Exception:
+        return {"ok": False, "error": "Invalid JSON body"}, 400
+    return _handle_push_send_data(req_data)
 
 
 def app(environ, start_response):
-    method = environ.get("REQUEST_METHOD", "GET")
-    cors_headers = [
-        ("Content-Type", "application/json; charset=utf-8"),
-        ("Access-Control-Allow-Origin", "*"),
-        ("Access-Control-Allow-Methods", "POST, OPTIONS"),
-        ("Access-Control-Allow-Headers", "Content-Type, Authorization"),
-    ]
+    method = environ.get("REQUEST_METHOD", "GET").upper()
+    cors_headers = build_cors_headers(environ, "POST, OPTIONS", restricted=True)
+
     if method == "OPTIONS":
-        start_response("200 OK", cors_headers)
-        return [b""]
+        return wsgi_options_response(start_response, cors_headers)
 
     if method != "POST":
-        res_bytes = json.dumps({"ok": False, "error": "Method Not Allowed"}).encode("utf-8")
-        cors_headers.append(("Content-Length", str(len(res_bytes))))
-        start_response("405 Method Not Allowed", cors_headers)
-        return [res_bytes]
+        return wsgi_method_not_allowed(start_response, "POST, OPTIONS", cors_headers)
 
     try:
-        content_length = int(environ.get("CONTENT_LENGTH", 0))
-    except (ValueError, TypeError):
-        content_length = 0
+        body = read_wsgi_body(environ)
+    except PayloadTooLargeError:
+        return wsgi_json_response(
+            start_response,
+            413,
+            {"ok": False, "error": "Payload too large"},
+            cors_headers=cors_headers,
+            extra_headers=[("Cache-Control", "no-store")],
+        )
+    except ValueError as e:
+        return wsgi_json_response(
+            start_response,
+            400,
+            {"ok": False, "error": str(e)},
+            cors_headers=cors_headers,
+            extra_headers=[("Cache-Control", "no-store")],
+        )
 
-    body = environ.get("wsgi.input").read(content_length) if content_length > 0 else b""
     res_data, status_code = _handle_push_send(body)
-    res_bytes = json.dumps(res_data, ensure_ascii=False).encode("utf-8")
-
-    status_str = f"{status_code} OK" if status_code == 200 else f"{status_code} Error"
-    if status_code == 400:
-        status_str = "400 Bad Request"
-    elif status_code == 401:
-        status_str = "401 Unauthorized"
-    elif status_code == 404:
-        status_str = "404 Not Found"
-    elif status_code == 500:
-        status_str = "500 Internal Server Error"
-
-    cors_headers.append(("Content-Length", str(len(res_bytes))))
-    start_response(status_str, cors_headers)
-    return [res_bytes]
+    return wsgi_json_response(
+        start_response,
+        status_code,
+        res_data,
+        cors_headers=cors_headers,
+        extra_headers=[("Cache-Control", "no-store")],
+    )

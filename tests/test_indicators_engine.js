@@ -1262,4 +1262,53 @@ console.log('Testing OmniChart Indicators Engine...');
   console.log(`✔ EMA21_DIV RSI & quickselect cutoff regression test passed (curRsi=${res.summary.curRsi})`);
 }
 
-console.log('\nAll Indicator, Math, Security & 19 Custom Indicators test suites passed successfully! 🎉');
+// =========================================================================
+// Test Suite: Script Sandbox Isolation, Async Runner, SAR & TF Seconds
+// =========================================================================
+(async () => {
+  const sampleCandles = Array.from({ length: 40 }, (_, i) => ({
+    time: 1700000000 + i * 3600,
+    open: 100 + i * 0.4,
+    high: 102 + i * 0.4,
+    low: 99 + i * 0.4,
+    close: 101 + i * 0.4,
+    volume: 500 + i * 15
+  }));
+
+  // 1. Caller candles must stay untouched even if script tries to mutate them
+  const origClose0 = sampleCandles[0].close;
+  const mutRes = IndicatorsEngine.runCustomScript(`
+    candles[0].close = 999999;
+    plot(close, { name: 'Close', color: '#3b82f6' });
+  `, sampleCandles, { overlay: true });
+  assert.strictEqual(mutRes.success, true, 'Script reading close should succeed');
+  assert.strictEqual(sampleCandles[0].close, origClose0, 'Caller candle objects must not be mutated');
+
+  // 2. Async Worker runner (falls back cleanly in Node)
+  assert.strictEqual(typeof IndicatorsEngine.runCustomScriptAsync, 'function', 'runCustomScriptAsync must exist');
+  const asyncRes = await IndicatorsEngine.runCustomScriptAsync(`
+    const fast = ema(close, 5);
+    plot(fast, { name: 'FastEMA', color: '#10b981' });
+  `, sampleCandles, { overlay: true });
+  assert.strictEqual(asyncRes.success, true, 'Async runner should succeed');
+  assert.strictEqual(asyncRes.plots.length, 1, 'Async runner should return 1 plot');
+
+  // 3. Parabolic SAR & Short-Array Indicator Safety
+  const sarArr = IndicatorsEngine.parabolicSar(sampleCandles, 0.02, 0.2);
+  assert.strictEqual(sarArr.length, sampleCandles.length, 'SAR length matches candles');
+  assert(sarArr.every(v => v === null || (Number.isFinite(v.sar) && typeof v.isBull === 'boolean')), 'SAR must produce finite {sar, isBull} objects');
+  const shortRsi = IndicatorsEngine.rsi([100, 101, 102], 14);
+  assert.strictEqual(shortRsi.length, 3, 'Short RSI keeps input length');
+  assert(shortRsi.every(v => v === null), 'Short RSI below period returns null');
+
+  // 4. Timeframe duration helpers
+  assert.strictEqual(IndicatorsEngine.getTfSeconds('3D'), 259200, '3D seconds check');
+  assert.strictEqual(IndicatorsEngine.getTfSeconds('2W'), 1209600, '2W seconds check');
+  assert.strictEqual(IndicatorsEngine.getTfSeconds('1M'), 2592000, '1M seconds check');
+
+  console.log('✔ Script Sandbox, Async Runner, SAR, Short-Array & TF Seconds tests passed');
+  console.log('\nAll Indicator, Math, Security & 19 Custom Indicators test suites passed successfully! 🎉');
+})().catch((err) => {
+  console.error('Async test suite failed:', err);
+  process.exit(1);
+});

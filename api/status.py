@@ -4,9 +4,14 @@ Returns the server status and deployment environment.
 Zero external dependencies (Python stdlib only).
 """
 
-import json
 import time
-from http.server import BaseHTTPRequestHandler
+
+from api._common import (
+    build_cors_headers,
+    wsgi_json_response,
+    wsgi_method_not_allowed,
+    wsgi_options_response,
+)
 
 
 def _get_status_payload():
@@ -16,44 +21,24 @@ def _get_status_payload():
         "mode": "cloud_serverless",
         "platform": "vercel",
         "timestamp": int(time.time()),
-        "yahoo_proxy": "/api/yahoo"
+        "yahoo_proxy": "/api/yahoo",
     }
 
 
-class handler(BaseHTTPRequestHandler):
-    def do_OPTIONS(self):
-        self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.end_headers()
-
-    def do_GET(self):
-        body = json.dumps(_get_status_payload(), ensure_ascii=False).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, format, *args):
-        pass
-
-
 def app(environ, start_response):
-    method = environ.get("REQUEST_METHOD", "GET")
-    headers = [
-        ("Content-Type", "application/json; charset=utf-8"),
-        ("Access-Control-Allow-Origin", "*"),
-        ("Access-Control-Allow-Methods", "GET, OPTIONS"),
-        ("Access-Control-Allow-Headers", "Content-Type, Authorization")
-    ]
-    if method == "OPTIONS":
-        start_response("200 OK", headers)
-        return [b""]
+    method = environ.get("REQUEST_METHOD", "GET").upper()
+    cors_headers = build_cors_headers(environ, "GET, HEAD, OPTIONS")
 
-    body = json.dumps(_get_status_payload(), ensure_ascii=False).encode("utf-8")
-    headers.append(("Content-Length", str(len(body))))
-    start_response("200 OK", headers)
-    return [body]
+    if method == "OPTIONS":
+        return wsgi_options_response(start_response, cors_headers)
+
+    if method not in ("GET", "HEAD"):
+        return wsgi_method_not_allowed(start_response, "GET, HEAD, OPTIONS", cors_headers)
+
+    return wsgi_json_response(
+        start_response,
+        200,
+        _get_status_payload() if method == "GET" else b"",
+        cors_headers=cors_headers,
+        extra_headers=[("Cache-Control", "no-store")],
+    )

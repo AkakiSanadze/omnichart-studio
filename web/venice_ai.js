@@ -168,12 +168,48 @@
     }
   ];
 
+  function safeStorageGet(storage, key, fallback = '') {
+    try {
+      const val = storage && storage.getItem(key);
+      return val !== null && val !== undefined ? val : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function safeStorageSet(storage, key, val) {
+    try {
+      if (storage) storage.setItem(key, val);
+    } catch (_) {}
+  }
+
+  function safeStorageRemove(storage, key) {
+    try {
+      if (storage) storage.removeItem(key);
+    } catch (_) {}
+  }
+
+  function safeSetItem(key, val) {
+    safeStorageSet(window.localStorage, key, val);
+  }
+
+  function safeGetJSON(key, fallback) {
+    try {
+      const raw = window.localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
   const OmniVeniceAI = {
     app: null,
     models: [...FALLBACK_MODELS],
     activeAbortController: null,
     isStreaming: false,
     _initialized: false,
+    _modelsFetchedOnce: false,
+    _analysisSeq: 0,
 
     init(app) {
       if (app) this.app = app;
@@ -182,34 +218,33 @@
       this.setupUI();
       this.loadSavedSettings();
       this.renderModelsDropdown();
-      this.fetchModels(false);
     },
 
     // --- 1. API Key & Security Management ---
     getApiKey() {
-      const mode = localStorage.getItem(STORAGE_KEY_MODE) || 'local';
+      const mode = safeStorageGet(window.localStorage, STORAGE_KEY_MODE, 'local');
       if (mode === 'session') {
-        return (sessionStorage.getItem(STORAGE_KEY_SESSION) || '').trim();
+        return safeStorageGet(window.sessionStorage, STORAGE_KEY_SESSION, '').trim();
       }
-      return (localStorage.getItem(STORAGE_KEY_LOCAL) || '').trim();
+      return safeStorageGet(window.localStorage, STORAGE_KEY_LOCAL, '').trim();
     },
 
     saveApiKey(key, mode = 'local') {
       const cleanKey = (key || '').trim();
       safeSetItem(STORAGE_KEY_MODE, mode);
       if (mode === 'session') {
-        sessionStorage.setItem(STORAGE_KEY_SESSION, cleanKey);
-        localStorage.removeItem(STORAGE_KEY_LOCAL);
+        safeStorageSet(window.sessionStorage, STORAGE_KEY_SESSION, cleanKey);
+        safeStorageRemove(window.localStorage, STORAGE_KEY_LOCAL);
       } else {
         safeSetItem(STORAGE_KEY_LOCAL, cleanKey);
-        sessionStorage.removeItem(STORAGE_KEY_SESSION);
+        safeStorageRemove(window.sessionStorage, STORAGE_KEY_SESSION);
       }
       this.updateKeyStatusUI();
     },
 
     clearApiKey() {
-      localStorage.removeItem(STORAGE_KEY_LOCAL);
-      sessionStorage.removeItem(STORAGE_KEY_SESSION);
+      safeStorageRemove(window.localStorage, STORAGE_KEY_LOCAL);
+      safeStorageRemove(window.sessionStorage, STORAGE_KEY_SESSION);
       const input = document.getElementById('venice-api-key-input');
       if (input) input.value = '';
       this.updateKeyStatusUI();
@@ -222,7 +257,7 @@
       const statusEl = document.getElementById('venice-key-status');
       const input = document.getElementById('venice-api-key-input');
       const key = this.getApiKey();
-      const mode = localStorage.getItem(STORAGE_KEY_MODE) || 'local';
+      const mode = safeStorageGet(window.localStorage, STORAGE_KEY_MODE, 'local');
 
       if (!statusEl) return;
 
@@ -240,7 +275,6 @@
 
     // --- 2. Live Models Fetching ---
     async fetchModels(showToasts = true) {
-      const select = document.getElementById('venice-model-select');
       const refreshBtn = document.getElementById('btn-refresh-venice-models');
 
       if (refreshBtn) refreshBtn.disabled = true;
@@ -292,11 +326,16 @@
               this.app.showToast(`ჩაიტვირთა ${this.models.length} მოდელი Venice.ai-დან`, 'success');
             }
           }
+        } else if (showToasts && this.app?.showToast) {
+          this.app.showToast(`Venice.ai მოდელების ჩატვირთვა ვერ მოხერხდა (HTTP ${resp.status})`, 'warn');
         }
       } catch (err) {
         console.warn('Venice.ai models fetch failed, using fallback list:', err);
         if (!this.models || this.models.length === 0) {
           this.models = [...FALLBACK_MODELS];
+        }
+        if (showToasts && this.app?.showToast) {
+          this.app.showToast(`მოდელების ჩატვირთვა ვერ მოხერხდა (${err?.message || 'Network error'})`, 'warn');
         }
       } finally {
         if (refreshBtn) refreshBtn.disabled = false;
@@ -370,17 +409,35 @@
       }
     },
 
+    formatPx(val) {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return '--';
+      if (this.app && typeof this.app.formatPrice === 'function') {
+        return this.app.formatPrice(n);
+      }
+      const abs = Math.abs(n);
+      if (abs >= 1000) return n.toFixed(2);
+      if (abs >= 1) return n.toFixed(3);
+      if (abs >= 0.01) return n.toFixed(4);
+      return n.toFixed(6);
+    },
+
     // --- 3. Full Context Builder ---
     buildChartContext() {
-      const activePane = this.app?.state?.panes[this.app?.state?.activeSlotIndex];
-      if (!activePane || !activePane.candles || activePane.candles.length === 0) {
+      const activePane = this.app?.state?.panes?.[this.app?.state?.activeSlotIndex];
+      const rawCandles = activePane && typeof activePane.getActiveCandles === 'function'
+        ? activePane.getActiveCandles()
+        : (activePane?.candles || []);
+      if (!activePane || !Array.isArray(rawCandles) || rawCandles.length === 0) {
         return {
           text: 'ჩარტის მონაცემები მიუწვდომელია.',
-          screenshot: null
+          screenshot: null,
+          symbol: activePane?.options?.symbol || 'BTCUSDT',
+          curPrice: 0
         };
       }
 
-      const candles = activePane.candles;
+      const candles = rawCandles;
       const lastCandle = candles[candles.length - 1];
       const prevCandle = candles.length > 1 ? candles[candles.length - 2] : lastCandle;
       const symbol = activePane.options.symbol || 'BTCUSDT';
@@ -388,17 +445,21 @@
       const chartType = activePane.options.chartType || 'candles';
 
       // Price and 24h/recent change
-      const curPrice = lastCandle.close;
-      const chgSincePrev = prevCandle.close ? ((curPrice - prevCandle.close) / prevCandle.close * 100) : 0;
+      const curPrice = Number(lastCandle.close);
+      const prevClose = Number(prevCandle.close);
+      const chgSincePrev = (Number.isFinite(prevClose) && prevClose !== 0 && Number.isFinite(curPrice))
+        ? ((curPrice - prevClose) / prevClose * 100)
+        : 0;
 
       // High / Low of last 50 candles
       const sample = candles.slice(-50);
-      let high50 = -Infinity, low50 = Infinity, totalVol50 = 0;
+      let high50 = -Infinity, low50 = Infinity;
       sample.forEach(c => {
-        if (c.high > high50) high50 = c.high;
-        if (c.low < low50) low50 = c.low;
-        totalVol50 += (c.volume || 0);
+        if (Number.isFinite(c.high) && c.high > high50) high50 = c.high;
+        if (Number.isFinite(c.low) && c.low < low50) low50 = c.low;
       });
+      if (!Number.isFinite(high50)) high50 = curPrice;
+      if (!Number.isFinite(low50)) low50 = curPrice;
 
       // Indicators Evaluation
       const indicatorsSummary = [];
@@ -406,104 +467,115 @@
       const closes = candles.map(c => c.close);
 
       inds.forEach(ind => {
-        if (!ind.enabled) return;
-        const type = ind.type;
+        if (!ind || ind.enabled === false) return;
+        const type = (ind.type || '').toUpperCase();
+        const ip = ind.params || {};
 
         try {
           if (type === 'RSI' && typeof IndicatorsEngine !== 'undefined') {
             const rsiFn = IndicatorsEngine.rsi || IndicatorsEngine.calculateRSI;
             if (rsiFn) {
-              const rsiArr = rsiFn.call(IndicatorsEngine, closes, ind.params?.length || 14);
+              const rsiLen = ip.period || ip.length || 14;
+              const rsiArr = rsiFn.call(IndicatorsEngine, closes, rsiLen);
               const lastRsi = rsiArr[rsiArr.length - 1];
-              if (lastRsi !== null && lastRsi !== undefined) {
-                indicatorsSummary.push(`RSI(14): ${lastRsi.toFixed(1)} ${lastRsi >= 70 ? '⚠️ Overbought' : lastRsi <= 30 ? '🟢 Oversold' : ''}`);
+              if (Number.isFinite(lastRsi)) {
+                indicatorsSummary.push(`RSI(${rsiLen}): ${lastRsi.toFixed(1)} ${lastRsi >= 70 ? '⚠️ Overbought' : lastRsi <= 30 ? '🟢 Oversold' : ''}`);
               }
             }
           } else if (type === 'MACD' && typeof IndicatorsEngine !== 'undefined') {
             const macdFn = IndicatorsEngine.macd || IndicatorsEngine.calculateMACD;
             if (macdFn) {
-              const m = macdFn.call(IndicatorsEngine, closes, ind.params?.fast || 12, ind.params?.slow || 26, ind.params?.signal || 9);
+              const m = macdFn.call(IndicatorsEngine, closes, ip.fast || 12, ip.slow || 26, ip.signal || 9);
               const lastM = m.macd[m.macd.length - 1];
               const lastS = m.signal[m.signal.length - 1];
               const histArr = m.hist || m.histogram;
               const lastH = histArr ? histArr[histArr.length - 1] : 0;
-              if (lastM !== undefined && lastS !== undefined) {
-                indicatorsSummary.push(`MACD: line=${lastM.toFixed(2)}, signal=${lastS.toFixed(2)}, hist=${lastH?.toFixed(2)} (${lastH >= 0 ? '🟢 Bullish' : '🔴 Bearish'})`);
+              if (Number.isFinite(lastM) && Number.isFinite(lastS)) {
+                const histVal = Number.isFinite(lastH) ? lastH : 0;
+                indicatorsSummary.push(`MACD: line=${this.formatPx(lastM)}, signal=${this.formatPx(lastS)}, hist=${this.formatPx(histVal)} (${histVal >= 0 ? '🟢 Bullish' : '🔴 Bearish'})`);
               }
             }
           } else if (type === 'EMA' && typeof IndicatorsEngine !== 'undefined') {
             const emaFn = IndicatorsEngine.ema || IndicatorsEngine.calculateEMA;
             if (emaFn) {
-              const len = ind.params?.length || 20;
+              const len = ip.period || ip.length || 20;
               const emaArr = emaFn.call(IndicatorsEngine, closes, len);
               const lastEma = emaArr[emaArr.length - 1];
-              if (lastEma) indicatorsSummary.push(`EMA(${len}): $${lastEma.toFixed(2)} (${curPrice >= lastEma ? 'Above' : 'Below'})`);
+              if (Number.isFinite(lastEma)) indicatorsSummary.push(`EMA(${len}): $${this.formatPx(lastEma)} (${curPrice >= lastEma ? 'Above' : 'Below'})`);
             }
           } else if (type === 'SMA' && typeof IndicatorsEngine !== 'undefined') {
             const smaFn = IndicatorsEngine.sma || IndicatorsEngine.calculateSMA;
             if (smaFn) {
-              const len = ind.params?.length || 20;
+              const len = ip.period || ip.length || 20;
               const smaArr = smaFn.call(IndicatorsEngine, closes, len);
               const lastSma = smaArr[smaArr.length - 1];
-              if (lastSma) indicatorsSummary.push(`SMA(${len}): $${lastSma.toFixed(2)} (${curPrice >= lastSma ? 'Above' : 'Below'})`);
+              if (Number.isFinite(lastSma)) indicatorsSummary.push(`SMA(${len}): $${this.formatPx(lastSma)} (${curPrice >= lastSma ? 'Above' : 'Below'})`);
             }
           } else if (type === 'SUPERTREND' && typeof IndicatorsEngine !== 'undefined') {
             const stFn = IndicatorsEngine.supertrend || IndicatorsEngine.calculateSuperTrend;
             if (stFn) {
-              const st = stFn.call(IndicatorsEngine, candles, ind.params?.atrPeriod || 10, ind.params?.factor || 3.0);
+              const st = stFn.call(IndicatorsEngine, candles, ip.atrPeriod || ip.period || 10, ip.factor || ip.mult || 3.0);
               const stArr = st.supertrend || st.trend;
               const lastSt = stArr ? stArr[stArr.length - 1] : null;
               const lastDir = st.direction ? st.direction[st.direction.length - 1] : 1;
-              if (lastSt) indicatorsSummary.push(`SuperTrend: $${lastSt.toFixed(2)} (${lastDir === 1 ? '🟢 Bull' : '🔴 Bear'})`);
+              if (Number.isFinite(lastSt)) indicatorsSummary.push(`SuperTrend: $${this.formatPx(lastSt)} (${lastDir === 1 ? '🟢 Bull' : '🔴 Bear'})`);
             }
           } else if (type === 'SENTIMENT_EXTREME' && typeof IndicatorsEngine !== 'undefined') {
             const sentFn = IndicatorsEngine.calculateSentimentExtreme;
             if (sentFn) {
-              const sent = sentFn.call(IndicatorsEngine, candles);
+              const sent = sentFn.call(IndicatorsEngine, candles, ip, activePane._futuresMetrics);
               const sentArr = (sent && (sent.sentiment || (sent.plots && sent.plots[0]?.series))) || [];
               const lastScore = sentArr.length > 0 ? sentArr[sentArr.length - 1] : undefined;
-              if (lastScore !== undefined && lastScore !== null) {
+              if (Number.isFinite(lastScore)) {
                 indicatorsSummary.push(`Bloodbath & Tattoo Sentiment Index: ${lastScore.toFixed(1)}/100 (${lastScore <= 15 ? '🩸 EXTREME PANIC / BLOODBATH BUY' : lastScore >= 85 ? '💀 EUPHORIA / TATTOO SELL' : 'Neutral Zone'})`);
               }
             }
           } else if (type === 'BB' && typeof IndicatorsEngine !== 'undefined') {
             const bbFn = IndicatorsEngine.bollingerBands || IndicatorsEngine.calculateBollingerBands;
             if (bbFn) {
-              const bb = bbFn.call(IndicatorsEngine, closes, ind.params?.length || 20, ind.params?.mult || 2.0);
+              const len = ip.period || ip.length || 20;
+              const mult = ip.mult || 2.0;
+              const bb = bbFn.call(IndicatorsEngine, closes, len, mult);
               const u = bb.upper[bb.upper.length - 1];
               const m = bb.middle[bb.middle.length - 1];
               const l = bb.lower[bb.lower.length - 1];
-              if (u && l) indicatorsSummary.push(`Bollinger Bands(20,2): Upper=$${u.toFixed(2)}, Mid=$${m.toFixed(2)}, Lower=$${l.toFixed(2)}`);
+              if (Number.isFinite(u) && Number.isFinite(m) && Number.isFinite(l)) {
+                indicatorsSummary.push(`Bollinger Bands(${len},${mult}): Upper=$${this.formatPx(u)}, Mid=$${this.formatPx(m)}, Lower=$${this.formatPx(l)}`);
+              }
             }
           } else if (type === 'GAUSSIAN' && typeof IndicatorsEngine !== 'undefined') {
             const gcFn = IndicatorsEngine.gaussianChannel || IndicatorsEngine.calculateGaussianChannel;
             if (gcFn) {
-              const g = gcFn.call(IndicatorsEngine, candles, ind.params?.period || 144, ind.params?.poles || 4, ind.params?.mult || 1.414);
+              const per = ip.period || 144;
+              const pol = ip.poles || 4;
+              const g = gcFn.call(IndicatorsEngine, candles, per, pol, ip.mult || 1.414);
               const top = g.upper[g.upper.length - 1];
               const mid = g.middle ? g.middle[g.middle.length - 1] : (g.filtered ? g.filtered[g.filtered.length - 1] : null);
               const bot = g.lower[g.lower.length - 1];
               const dir = g.direction ? g.direction[g.direction.length - 1] : 1;
-              if (top && bot) indicatorsSummary.push(`Gaussian Channel(144, 4): Top=$${top.toFixed(2)}, Mid=$${mid ? mid.toFixed(2) : '-'}, Bot=$${bot.toFixed(2)} (${dir === 1 ? '🟢 Bullish' : '🔴 Bearish'})`);
+              if (Number.isFinite(top) && Number.isFinite(bot)) {
+                indicatorsSummary.push(`Gaussian Channel(${per}, ${pol}): Top=$${this.formatPx(top)}, Mid=${Number.isFinite(mid) ? '$' + this.formatPx(mid) : '-'}, Bot=$${this.formatPx(bot)} (${dir === 1 ? '🟢 Bullish' : '🔴 Bearish'})`);
+              }
             }
           } else if (type === 'STOCH_RSI' && typeof IndicatorsEngine !== 'undefined') {
             const srsiFn = IndicatorsEngine.stochRsi;
             if (srsiFn) {
-              const srsi = srsiFn.call(IndicatorsEngine, closes, ind.params?.rsiPeriod || 14, ind.params?.stochPeriod || 14, ind.params?.kSmooth || 3, ind.params?.dSmooth || 3);
+              const srsi = srsiFn.call(IndicatorsEngine, closes, ip.rsiPeriod || 14, ip.stochPeriod || 14, ip.kSmooth || 3, ip.dSmooth || 3);
               const lastK = srsi.k[srsi.k.length - 1];
               const lastD = srsi.d[srsi.d.length - 1];
-              if (lastK !== undefined && lastK !== null) {
-                const dStr = (lastD !== undefined && lastD !== null) ? lastD.toFixed(1) : '--';
+              if (Number.isFinite(lastK)) {
+                const dStr = Number.isFinite(lastD) ? lastD.toFixed(1) : '--';
                 indicatorsSummary.push(`Stoch RSI: K=${lastK.toFixed(1)}, D=${dStr}`);
               }
             }
           } else if (type === 'KDJ' && typeof IndicatorsEngine !== 'undefined' && IndicatorsEngine.kdj) {
-            const period = ind.params?.period || ind.params?.length || 9;
-            const signal = ind.params?.signal || ind.params?.smooth || 3;
+            const period = ip.period || ip.length || 9;
+            const signal = ip.signal || ip.smooth || 3;
             const res = IndicatorsEngine.kdj(candles, period, signal);
             const lastK = res.k[res.k.length - 1];
             const lastD = res.d[res.d.length - 1];
             const lastJ = res.j[res.j.length - 1];
-            if (lastK !== undefined && lastK !== null && lastD !== null && lastJ !== null) {
+            if (Number.isFinite(lastK) && Number.isFinite(lastD) && Number.isFinite(lastJ)) {
               indicatorsSummary.push(`KDJ(${period},${signal}): K=${lastK.toFixed(1)}, D=${lastD.toFixed(1)}, J=${lastJ.toFixed(1)} (${lastJ > lastD ? '🟢 Bullish J>D' : '🔴 Bearish J<=D'})`);
             }
           }
@@ -512,52 +584,67 @@
         }
       });
 
-      // Orderbook Depth Summary
+      // Orderbook Depth & Whale Wall Summary
       let obSummary = 'არ არის ხელმისაწვდომი';
       if (activePane.orderbook && (activePane.orderbook.bids || activePane.orderbook.asks)) {
         const bids = activePane.orderbook.bids || [];
         const asks = activePane.orderbook.asks || [];
-        const fmtEntry = (e) => Array.isArray(e) ? `$${e[0]} (${e[1]})` : `$${e.price} (${e.qty})`;
-        const topBids = bids.slice(0, 4).map(fmtEntry).join(', ');
-        const topAsks = asks.slice(0, 4).map(fmtEntry).join(', ');
-        obSummary = `Bids: ${topBids} | Asks: ${topAsks}`;
+        const parseLvl = (e) => Array.isArray(e)
+          ? { p: Number(e[0]), q: Number(e[1]) }
+          : { p: Number(e.price), q: Number(e.qty) };
+        const bidLvls = bids.map(parseLvl).filter(l => Number.isFinite(l.p) && Number.isFinite(l.q));
+        const askLvls = asks.map(parseLvl).filter(l => Number.isFinite(l.p) && Number.isFinite(l.q));
+        const bidVol = bidLvls.reduce((acc, l) => acc + l.p * l.q, 0);
+        const askVol = askLvls.reduce((acc, l) => acc + l.p * l.q, 0);
+        const imb = (bidVol + askVol) > 0 ? ((bidVol - askVol) / (bidVol + askVol) * 100).toFixed(1) : '0.0';
+        const fmtEntry = (l) => `$${this.formatPx(l.p)} (${l.q.toFixed(2)})`;
+        const topBidWalls = bidLvls.slice().sort((a, b) => (b.p * b.q) - (a.p * a.q)).slice(0, 3).map(fmtEntry).join(', ');
+        const topAskWalls = askLvls.slice().sort((a, b) => (b.p * b.q) - (a.p * a.q)).slice(0, 3).map(fmtEntry).join(', ');
+        const bestBid = bidLvls[0] ? `$${this.formatPx(bidLvls[0].p)}` : '--';
+        const bestAsk = askLvls[0] ? `$${this.formatPx(askLvls[0].p)}` : '--';
+        obSummary = `Best Bid=${bestBid} / Ask=${bestAsk} | Imbalance=${imb}% | Top Bid Walls: [${topBidWalls || '--'}] | Top Ask Walls: [${topAskWalls || '--'}]`;
       }
 
       // Drawings on Chart
       const drawings = (activePane.drawings || []).map(d => {
-        const pts = (d.points || []).map(p => `$${p.price?.toFixed(2)}`).join(' -> ');
+        const pts = (d.points || []).filter(pt => pt && Number.isFinite(pt.price)).map(pt => `$${this.formatPx(pt.price)}`).join(' -> ');
         const drwType = String(d.type || d.toolType || 'DRAWING').toUpperCase();
-        return `[${drwType}] ${d.label || ''} ${pts}`;
+        const lbl = d.style?.label || d.label || '';
+        return `[${drwType}] ${lbl} ${pts}`.trim();
       });
 
       // Recent 10 Candles
       const recentCandles = candles.slice(-10).map(c => {
-        const dt = new Date(c.time * 1000).toISOString().replace('T', ' ').slice(5, 16);
-        return `  ${dt}: O=${c.open.toFixed(2)} H=${c.high.toFixed(2)} L=${c.low.toFixed(2)} C=${c.close.toFixed(2)} Vol=${Math.round(c.volume || 0)}`;
+        const dt = new Date((c.time || 0) * 1000).toISOString().replace('T', ' ').slice(5, 16);
+        return `  ${dt}: O=${this.formatPx(c.open)} H=${this.formatPx(c.high)} L=${this.formatPx(c.low)} C=${this.formatPx(c.close)} Vol=${Math.round(c.volume || 0)}`;
       }).join('\n');
 
-      // Paper Trading Stats
-      const openTrades = (this.app?.state?.openTrades || []).filter(t => t.symbol === symbol);
-      const openTradesStr = openTrades.length > 0
-        ? openTrades.map(t => {
-            const ep = t.entry_price ?? t.entryPrice ?? '--';
-            const sl = t.sl_price ?? t.slPrice ?? '--';
-            const tp = t.tp_price ?? t.tpPrice ?? '--';
-            return `${t.side} Entry=$${ep} SL=${sl} TP=${tp}`;
-          }).join(', ')
-        : 'ღია პოზიცია არ არის';
+      // Full Paper Trading Portfolio Summary
+      const allOpenTrades = this.app?.state?.openTrades || [];
+      const symTrades = allOpenTrades.filter(t => t.symbol === symbol);
+      const otherTrades = allOpenTrades.filter(t => t.symbol !== symbol);
+      const fmtTrade = (t) => {
+        const ep = t.entry_price ?? t.entryPrice ?? '--';
+        const sl = t.sl_price ?? t.slPrice ?? '--';
+        const tp = t.tp_price ?? t.tpPrice ?? '--';
+        return `${t.symbol} ${t.side} $${t.size_usd || 1000} Entry=$${ep} SL=${sl} TP=${tp}`;
+      };
+      const openTradesStr = symTrades.length > 0 ? symTrades.map(fmtTrade).join(', ') : 'ღია პოზიცია არ არის';
+      const portfolioExtras = otherTrades.length > 0
+        ? ` | სხვა ღია პოზიციები (${otherTrades.length}): ${otherTrades.slice(0, 5).map(fmtTrade).join('; ')}`
+        : '';
 
       // Build formatted text block
       const contextText = `=== OMNICHART STUDIO LIVE CONTEXT ===
 - აქტიური სიმბოლო: ${symbol} (მხოლოდ ამ სიმბოლოს ფასები და დონეები გააანალიზე!)
-- მიმდინარე ზუსტი საბაზრო ფასი: $${curPrice} (ბოლო სანთლის ცვლილება: ${chgSincePrev >= 0 ? '+' : ''}${chgSincePrev.toFixed(2)}%)
-- ბოლო 50 სანთლის დიაპაზონი: Min=$${low50.toFixed(2)} | Max=$${high50.toFixed(2)}
-- ტაიმფრეიმი: ${interval} | სტილი: ${chartType}
+- მიმდინარე ზუსტი საბაზრო ფასი: $${this.formatPx(curPrice)} (ბოლო სანთლის ცვლილება: ${chgSincePrev >= 0 ? '+' : ''}${chgSincePrev.toFixed(2)}%)
+- ბოლო 50 სანთლის დიაპაზონი: Min=$${this.formatPx(low50)} | Max=$${this.formatPx(high50)}
+- ტაიმფრეიმი: ${interval} | სტილი: ${chartType}${activePane.replayMode ? ' [BAR REPLAY]' : ''}
 - ჩართული ინდიკატორები:
 ${indicatorsSummary.length > 0 ? indicatorsSummary.map(s => '  • ' + s).join('\n') : '  • ჩართული ინდიკატორები არ არის'}
 - Orderbook Depth: ${obSummary}
 - ჩარტის აქტიური ნახაზები: ${drawings.length > 0 ? drawings.join('; ') : 'არ არის'}
-- მიმდინარე Paper ტრეიდები (${symbol}): ${openTradesStr}
+- მიმდინარე Paper ტრეიდები (${symbol}): ${openTradesStr}${portfolioExtras}
 - ბოლო 10 სანთლის OHLCV:
 ${recentCandles}
 ======================================`;
@@ -618,7 +705,12 @@ ${recentCandles}
       }
 
       const promptInput = document.getElementById('ai-prompt-input');
-      const userPrompt = (customPromptText || promptInput?.value || '').trim();
+      let resolvedPrompt = customPromptText;
+      if (!resolvedPrompt && options && options.promptId) {
+        const bp = BUILTIN_PROMPTS.find(b => b.id === options.promptId);
+        if (bp) resolvedPrompt = bp.prompt;
+      }
+      const userPrompt = (resolvedPrompt || promptInput?.value || '').trim();
       if (!userPrompt) {
         if (this.app?.showToast) {
           this.app.showToast('გთხოვთ, აირჩიოთ პრომპტი ან ჩაწეროთ შეკითხვა', 'warn');
@@ -627,14 +719,28 @@ ${recentCandles}
       }
 
       const select = document.getElementById('venice-model-select');
-      let modelId = select?.value || localStorage.getItem(STORAGE_KEY_MODEL) || 'gemini-3-8-flash';
+      let modelId = (options && options.model) || select?.value || safeStorageGet(window.localStorage, STORAGE_KEY_MODEL, 'gemini-3-8-flash');
       if (!modelId || modelId === '') {
         modelId = 'gemini-3-8-flash';
       }
+      if (select && options && options.model && select.value !== options.model) {
+        if (Array.from(select.options).some(o => o.value === options.model)) {
+          select.value = options.model;
+          this.updateModelBadges();
+        }
+      }
       safeSetItem(STORAGE_KEY_MODEL, modelId);
 
-      const enableWebSearch = !!document.getElementById('ai-enable-websearch')?.checked;
-      const enableReasoning = !!document.getElementById('ai-enable-reasoning')?.checked;
+      const enableWebSearch = options && options.webSearch !== undefined ? !!options.webSearch : !!document.getElementById('ai-enable-websearch')?.checked;
+      const enableReasoning = options && options.reasoning !== undefined ? !!options.reasoning : !!document.getElementById('ai-enable-reasoning')?.checked;
+
+      // Abort previous run BEFORE creating the new AbortController to avoid racing state resets
+      if (this.activeAbortController) {
+        this.activeAbortController.abort();
+      }
+      const myAbortController = new AbortController();
+      this.activeAbortController = myAbortController;
+      const analysisSeq = ++this._analysisSeq;
 
       // Prepare UI for streaming
       this.isStreaming = true;
@@ -657,12 +763,6 @@ ${recentCandles}
       }
 
       const streamTextEl = document.getElementById('ai-stream-text');
-
-      // Abort previous run if active
-      if (this.activeAbortController) {
-        this.activeAbortController.abort();
-      }
-      this.activeAbortController = new AbortController();
 
       try {
         const { text: contextText, screenshot, symbol, curPrice } = this.buildChartContext();
@@ -743,7 +843,7 @@ ${recentCandles}
             'Authorization': `Bearer ${apiKey}`
           },
           body: JSON.stringify(requestBody),
-          signal: this.activeAbortController.signal
+          signal: myAbortController.signal
         });
 
         if (!resp.ok) {
@@ -759,51 +859,87 @@ ${recentCandles}
         }
 
         let fullContent = '';
-        let renderRafPending = false;
+        let fullReasoning = '';
+        let renderTimer = null;
+        let lastRenderMs = 0;
+
+        const buildCompositeMarkdown = () => {
+          const thinkSection = fullReasoning
+            ? `<details class="ai-reasoning-details"><summary>🧠 აზროვნების პროცესი (Reasoning)</summary><div class="ai-reasoning-text">${this.renderMarkdown(fullReasoning)}</div></details>\n`
+            : '';
+          return thinkSection + this.renderMarkdown(fullContent);
+        };
+
+        const flushStreamRender = () => {
+          if (analysisSeq !== this._analysisSeq || !streamTextEl) return;
+          streamTextEl.innerHTML = buildCompositeMarkdown();
+          if (responseContainer) responseContainer.scrollTop = responseContainer.scrollHeight;
+          streamTextEl.scrollTop = streamTextEl.scrollHeight;
+          lastRenderMs = performance.now();
+        };
+
+        const scheduleStreamRender = () => {
+          const elapsed = performance.now() - lastRenderMs;
+          if (elapsed >= 75) {
+            if (renderTimer) {
+              clearTimeout(renderTimer);
+              renderTimer = null;
+            }
+            requestAnimationFrame(flushStreamRender);
+          } else if (!renderTimer) {
+            renderTimer = setTimeout(() => {
+              renderTimer = null;
+              requestAnimationFrame(flushStreamRender);
+            }, 75 - elapsed);
+          }
+        };
+
+        const processSseLine = (rawLine) => {
+          const trimmed = rawLine.trim();
+          if (!trimmed || !trimmed.startsWith('data:')) return;
+          if (trimmed === 'data: [DONE]') return;
+          try {
+            const data = JSON.parse(trimmed.slice(5).trim());
+            const delta = data.choices?.[0]?.delta || {};
+            const rTok = delta.reasoning_content || '';
+            const token = delta.content || '';
+            if (rTok) fullReasoning += rTok;
+            if (token) fullContent += token;
+            if (rTok || token) scheduleStreamRender();
+          } catch (e) {
+            // ignore parse errors for partial chunks
+          }
+        };
+
         const reader = resp.body.getReader();
         const decoder = new TextDecoder('utf-8');
         let buffer = '';
 
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop(); // keep partial line
-
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed || !trimmed.startsWith('data:')) continue;
-            if (trimmed === 'data: [DONE]') continue;
-
-            try {
-              const data = JSON.parse(trimmed.slice(5).trim());
-              const token = data.choices?.[0]?.delta?.content || '';
-              if (token) {
-                fullContent += token;
-                if (streamTextEl && !renderRafPending) {
-                  renderRafPending = true;
-                  requestAnimationFrame(() => {
-                    renderRafPending = false;
-                    if (streamTextEl) {
-                      streamTextEl.innerHTML = this.renderMarkdown(fullContent);
-                      streamTextEl.scrollTop = streamTextEl.scrollHeight;
-                    }
-                  });
-                }
-              }
-            } catch (e) {
-              // ignore parse errors for partial chunks
+          if (analysisSeq !== this._analysisSeq) break;
+          if (value) {
+            buffer += decoder.decode(value, { stream: !done });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+            for (const line of lines) {
+              processSseLine(line);
             }
+          }
+          if (done) {
+            if (buffer.trim()) processSseLine(buffer);
+            break;
           }
         }
 
-        // Finished streaming
-        if (streamTextEl) {
-          streamTextEl.innerHTML = this.renderMarkdown(fullContent);
-          streamTextEl.scrollTop = streamTextEl.scrollHeight;
+        if (renderTimer) {
+          clearTimeout(renderTimer);
+          renderTimer = null;
         }
+        if (analysisSeq !== this._analysisSeq) return;
+
+        // Finished streaming
+        flushStreamRender();
         const streamStatus = document.querySelector('.ai-stream-status');
         if (streamStatus) streamStatus.textContent = 'ანალიზი დასრულებულია ✅';
 
@@ -812,6 +948,7 @@ ${recentCandles}
         if (this.app?.playAudioPing) this.app.playAudioPing('order');
 
       } catch (err) {
+        if (analysisSeq !== this._analysisSeq) return;
         if (err.name === 'AbortError') {
           if (streamTextEl) streamTextEl.innerHTML += '<p style="color:#f59e0b;"><em>[ანალიზი შეჩერდა მომხმარებლის მიერ]</em></p>';
         } else {
@@ -824,9 +961,13 @@ ${recentCandles}
           }
         }
       } finally {
-        this.isStreaming = false;
-        this.updateRunButtonState(false);
-        this.activeAbortController = null;
+        if (analysisSeq === this._analysisSeq) {
+          this.isStreaming = false;
+          this.updateRunButtonState(false);
+          if (this.activeAbortController === myAbortController) {
+            this.activeAbortController = null;
+          }
+        }
       }
     },
 
@@ -859,18 +1000,20 @@ ${recentCandles}
       actionsBar.innerHTML = '';
 
       let actionsObj = null;
-      const match = content.match(/<omnichart-actions>([\s\S]*?)<\/omnichart-actions>/);
-      if (match && match[1]) {
+      const matches = Array.from(content.matchAll(/<omnichart-actions>([\s\S]*?)<\/omnichart-actions>/g));
+      const lastMatch = matches.length > 0 ? matches[matches.length - 1] : null;
+      if (lastMatch && lastMatch[1]) {
         try {
-          actionsObj = JSON.parse(match[1].trim());
+          actionsObj = JSON.parse(lastMatch[1].trim());
         } catch (e) {
           console.warn('Failed to parse <omnichart-actions> JSON:', e);
         }
       }
 
-      // Check for code blocks
-      const codeMatch = content.match(/```(?:javascript|js)\n([\s\S]*?)```/);
-      const extractedCode = (actionsObj?.scriptCode || (codeMatch ? codeMatch[1] : '')).trim();
+      // Check for code blocks (use last fenced block if multiple)
+      const codeMatches = Array.from(content.matchAll(/```(?:javascript|js)\n([\s\S]*?)```/g));
+      const lastCodeMatch = codeMatches.length > 0 ? codeMatches[codeMatches.length - 1] : null;
+      const extractedCode = String(actionsObj?.scriptCode || (lastCodeMatch ? lastCodeMatch[1] : '')).trim();
 
       const actionButtons = [];
 
@@ -899,8 +1042,9 @@ ${recentCandles}
       if (actionsObj && actionsObj.tradeSetup && actionsObj.tradeSetup.entryPrice) {
         const btnTrade = document.createElement('button');
         btnTrade.className = 'btn btn-accent btn-sm btn-actionable';
-        const side = actionsObj.tradeSetup.side || 'BUY';
-        btnTrade.innerHTML = `⚡ გადაიტანე Paper Trade-ში (${side} @ $${actionsObj.tradeSetup.entryPrice})`;
+        const rawSide = String(actionsObj.tradeSetup.side || 'BUY').toUpperCase();
+        const sideLabel = rawSide === 'SHORT' ? 'SELL' : (rawSide === 'LONG' ? 'BUY' : rawSide);
+        btnTrade.textContent = `⚡ გადაიტანე Paper Trade-ში (${sideLabel} @ $${actionsObj.tradeSetup.entryPrice})`;
         btnTrade.title = 'Entry, SL და TP დონეების გადატანა Paper Trading-ის ფორმაში';
         btnTrade.addEventListener('click', () => {
           this.applyTradeSetup(actionsObj.tradeSetup);
@@ -931,15 +1075,20 @@ ${recentCandles}
     },
 
     applyLevelsToChart(levels) {
-      const activePane = this.app?.state?.panes[this.app?.state?.activeSlotIndex];
+      const panes = this.app?.state?.panes || [];
+      const activePane = panes[this.app?.state?.activeSlotIndex];
       if (!activePane) return;
 
       const symbol = (activePane.options.symbol || 'BTCUSDT').toUpperCase();
-      const candles = activePane.candles || [];
+      const matchingPanes = panes.filter(p => p && p.options && (p.options.symbol || '').toUpperCase() === symbol);
+      const targetPanes = matchingPanes.length > 0 ? matchingPanes : [activePane];
+
+      const candles = (typeof activePane.getActiveCandles === 'function' ? activePane.getActiveCandles() : activePane.candles) || [];
       const curPrice = candles.length > 0 ? candles[candles.length - 1].close : 0;
       let addedCount = 0;
       let invalidCount = 0;
 
+      const newDrawings = [];
       levels.forEach((lvl, idx) => {
         const price = parseFloat(lvl.price);
         if (!price || isNaN(price)) return;
@@ -952,22 +1101,25 @@ ${recentCandles}
         }
 
         const color = lvl.color || (lvl.label?.toLowerCase().includes('support') ? '#10b981' : '#ef4444');
+        const labelText = lvl.label || 'AI Level';
         const drawing = {
           id: `ai_lvl_${Date.now()}_${idx}`,
           toolType: 'horizontal',
           type: 'horizontal',
           symbol: symbol,
           color: color,
+          isAiLevel: true,
           style: {
             color: color,
             lineWidth: 2.0,
-            dashed: false
+            dashed: false,
+            label: labelText
           },
-          label: lvl.label || 'AI Level',
+          label: labelText,
           points: [{ barIndex: Math.max(0, candles.length - 1), time: Math.floor(Date.now() / 1000), price: price }]
         };
 
-        activePane.drawings.push(drawing);
+        newDrawings.push(drawing);
         addedCount++;
 
         // Save drawing via API
@@ -982,12 +1134,18 @@ ${recentCandles}
 
       if (invalidCount > 0 && addedCount === 0) {
         if (this.app?.showToast) {
-          this.app.showToast(`⚠️ AI დონეები ($${levels[0]?.price}) არ შეესაბამება ${symbol}-ის მიმდინარე ფასს ($${curPrice}). გთხოვთ ხელახლა გაუშვათ ანალიზი.`, 'warning', 5000);
+          this.app.showToast(`⚠️ AI დონეები ($${levels[0]?.price}) არ შეესაბამება ${symbol}-ის მიმდინარე ფასს ($${this.formatPx(curPrice)}). გთხოვთ ხელახლა გაუშვათ ანალიზი.`, 'warn', 5000);
         }
         return;
       }
 
-      activePane.render();
+      if (addedCount === 0) return;
+
+      targetPanes.forEach(p => {
+        if (typeof p.pushDrawingSnapshot === 'function') p.pushDrawingSnapshot();
+        p.drawings.push(...newDrawings.map(d => JSON.parse(JSON.stringify(d))));
+        p.render();
+      });
       if (this.app?.playAudioPing) this.app.playAudioPing('order');
       if (this.app?.showToast) {
         this.app.showToast(`ჩარტზე დაემატა ${addedCount} AI დონე (${symbol})`, 'success');
@@ -995,32 +1153,47 @@ ${recentCandles}
     },
 
     clearAiLevelsFromChart() {
-      const activePane = this.app?.state?.panes[this.app?.state?.activeSlotIndex];
+      const panes = this.app?.state?.panes || [];
+      const activePane = panes[this.app?.state?.activeSlotIndex];
       if (!activePane) return;
       const symbol = (activePane.options.symbol || 'BTCUSDT').toUpperCase();
+      const matchingPanes = panes.filter(p => p && p.options && (p.options.symbol || '').toUpperCase() === symbol);
+      const targetPanes = matchingPanes.length > 0 ? matchingPanes : [activePane];
 
-      const toRemove = [];
-      activePane.drawings = (activePane.drawings || []).filter(d => {
-        const isAi = (d.id && String(d.id).startsWith('ai_lvl_')) || d.isAiLevel === true;
-        if (isAi) {
-          toRemove.push(d);
-          return false;
+      const removedIds = new Set();
+      let removedCount = 0;
+
+      targetPanes.forEach(p => {
+        const hasAi = (p.drawings || []).some(d => (d.id && String(d.id).startsWith('ai_lvl_')) || d.isAiLevel === true);
+        if (hasAi && typeof p.pushDrawingSnapshot === 'function') {
+          p.pushDrawingSnapshot();
         }
-        return true;
+        p.drawings = (p.drawings || []).filter(d => {
+          const isAi = (d.id && String(d.id).startsWith('ai_lvl_')) || d.isAiLevel === true;
+          if (isAi) {
+            if (d.id) removedIds.add(String(d.id));
+            if (p === activePane) removedCount++;
+            return false;
+          }
+          return true;
+        });
+        if (p.selectedDrawing && ((p.selectedDrawing.id && removedIds.has(String(p.selectedDrawing.id))) || p.selectedDrawing.isAiLevel === true)) {
+          p.selectedDrawing = null;
+        }
+        p.render();
       });
 
-      if (toRemove.length > 0) {
+      if (removedIds.size > 0) {
         const fetcher = (this.app && this.app.apiFetch) || (typeof window.apiFetch === 'function' ? window.apiFetch : null);
         if (fetcher) {
-          toRemove.forEach(d => {
-            fetcher(`/api/drawings?id=${encodeURIComponent(d.id)}`, { method: 'DELETE' }).catch(() => {});
+          removedIds.forEach(id => {
+            fetcher(`/api/drawings?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
           });
         }
       }
 
-      activePane.render();
       if (this.app?.showToast) {
-        this.app.showToast(`ჩარტიდან წაიშალა ${toRemove.length} AI დონე (${symbol})`, 'info', 2500);
+        this.app.showToast(`ჩარტიდან წაიშალა ${removedCount || removedIds.size} AI დონე (${symbol})`, 'info', 2500);
       }
     },
 
@@ -1035,14 +1208,16 @@ ${recentCandles}
         document.querySelectorAll('.dock-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-paper-trading'));
       }
 
-      // 2. Fill inputs
+      // 2. Fill inputs (normalize side & orderType, and clear omitted SL/TP/entry)
       const activePane = this.app?.state?.panes[this.app?.state?.activeSlotIndex];
       const symInput = document.getElementById('order-symbol');
       if (symInput && activePane) symInput.value = activePane.options.symbol;
 
       const sideBuy = document.getElementById('btn-side-buy');
       const sideSell = document.getElementById('btn-side-sell');
-      if (setup.side === 'SELL') {
+      const rawSide = String(setup.side || 'BUY').toUpperCase().trim();
+      const normSide = (rawSide === 'SHORT' || rawSide === 'SELL') ? 'SELL' : 'BUY';
+      if (normSide === 'SELL') {
         if (sideSell) sideSell.click();
         else {
           sideSell?.classList.add('active-sell');
@@ -1057,16 +1232,19 @@ ${recentCandles}
       }
 
       const typeSelect = document.getElementById('order-type');
-      if (typeSelect && setup.orderType) typeSelect.value = setup.orderType;
+      if (typeSelect) {
+        const ot = String(setup.orderType || 'LIMIT').toUpperCase().trim();
+        if (ot === 'MARKET' || ot === 'LIMIT') typeSelect.value = ot;
+      }
 
       const entryInput = document.getElementById('order-entry-price');
-      if (entryInput && setup.entryPrice) entryInput.value = setup.entryPrice;
+      if (entryInput) entryInput.value = setup.entryPrice ? setup.entryPrice : '';
 
       const slInput = document.getElementById('order-sl-price');
-      if (slInput && setup.slPrice) slInput.value = setup.slPrice;
+      if (slInput) slInput.value = setup.slPrice ? setup.slPrice : '';
 
       const tpInput = document.getElementById('order-tp-price');
-      if (tpInput && setup.tpPrice) tpInput.value = setup.tpPrice;
+      if (tpInput) tpInput.value = setup.tpPrice ? setup.tpPrice : '';
 
       if (this.app?.showToast) {
         this.app.showToast('ტრეიდის პარამეტრები გადატანილია Paper Trading ტერმინალში', 'info');
@@ -1088,19 +1266,25 @@ ${recentCandles}
         editor.value = code;
       }
 
+      const checkOverlay = document.getElementById('check-script-overlay');
+      if (checkOverlay) {
+        const lower = String(code || '').toLowerCase();
+        const isExplicitSubpane = /overlay\s*[:=]\s*false/.test(lower) ||
+          (!(/overlay\s*[:=]\s*true/.test(lower)) && /\b(rsi|macd|stoch|cci|obv|atr|hline\s*\(\s*(30|50|70|80|20)\b)/.test(lower) && !/\b(ema|sma|hma|bb|bollinger|supertrend)\b/.test(lower));
+        checkOverlay.checked = !isExplicitSubpane;
+      }
+
       const nameInput = document.getElementById('input-script-name');
       if (nameInput) {
         nameInput.value = `Venice AI Indicator (${new Date().toLocaleTimeString()})`;
       }
 
-      // Trigger run
+      // Trigger run (btn-run-script shows the execution toast once finished)
       const btnRun = document.getElementById('btn-run-script');
       if (btnRun) {
         setTimeout(() => btnRun.click(), 100);
-      }
-
-      if (this.app?.showToast) {
-        this.app.showToast('AI სკრიპტი ჩაიტვირთა და გაეშვა Script Studio-ში', 'success');
+      } else if (this.app?.showToast) {
+        this.app.showToast('AI სკრიპტი ჩაიტვირთა Script Studio-ში', 'success');
       }
     },
 
@@ -1324,23 +1508,24 @@ ${recentCandles}
         const exactTime = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' + dt.toLocaleDateString();
         const sym = item.symbol || 'MARKET';
         const tf = item.interval || '1h';
-        const priceStr = item.price ? `$${parseFloat(item.price).toFixed(2)}` : '';
+        const priceStr = item.price ? `$${this.formatPx(item.price)}` : '';
         const promptSnippet = (item.prompt || '').trim().slice(0, 120);
+        const safeId = this.escapeHtml(String(item.id || ''));
 
         card.innerHTML = `
           <div class="ai-history-card-top">
             <div style="display: flex; align-items: center; gap: 6px;">
               <span class="ai-history-badge-sym">${this.escapeHtml(sym)}</span>
               <span class="ai-history-badge-tf">${this.escapeHtml(tf)}</span>
-              ${priceStr ? `<span class="ai-history-badge-price">${priceStr}</span>` : ''}
+              ${priceStr ? `<span class="ai-history-badge-price">${this.escapeHtml(priceStr)}</span>` : ''}
               <span class="ai-history-model-tag">🤖 ${this.escapeHtml(item.model || 'AI')}</span>
             </div>
-            <span class="ai-history-time" title="${exactTime}">⏱ ${relTime}</span>
+            <span class="ai-history-time" title="${this.escapeHtml(exactTime)}">⏱ ${this.escapeHtml(relTime)}</span>
           </div>
           <div class="ai-history-prompt-preview">${this.escapeHtml(promptSnippet)}${promptSnippet.length >= 120 ? '...' : ''}</div>
           <div class="ai-history-card-actions">
-            <button type="button" class="btn btn-primary btn-xs btn-restore-hist" data-id="${item.id}">👁 ნახვა / აღდგენა</button>
-            <button type="button" class="btn btn-ghost btn-xs btn-delete-hist" data-id="${item.id}" title="წაშლა">🗑</button>
+            <button type="button" class="btn btn-primary btn-xs btn-restore-hist" data-id="${safeId}">👁 ნახვა / აღდგენა</button>
+            <button type="button" class="btn btn-ghost btn-xs btn-delete-hist" data-id="${safeId}" title="წაშლა">🗑</button>
           </div>
         `;
 
@@ -1415,18 +1600,44 @@ ${recentCandles}
         });
       }
 
-      // Keyboard shortcut Alt+A to toggle AI Studio
+      // Keyboard shortcut Alt+A to toggle AI Studio (ignore typing in inputs or open modals)
       window.addEventListener('keydown', (e) => {
-        if (e.altKey && (e.key === 'a' || e.key === 'A')) {
+        if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'a' || e.key === 'A')) {
+          const ae = document.activeElement;
+          const isInput = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable);
+          if (isInput || document.querySelector('dialog[open]')) return;
           e.preventDefault();
           this.openTab();
         }
       });
 
-      // 2. Save API key button
+      // 2. Save API key button & form submit handler
+      const formVeniceKey = document.getElementById('form-venice-key');
       const btnSaveKey = document.getElementById('btn-save-venice-key');
       const inputKey = document.getElementById('venice-api-key-input');
       const selectMode = document.getElementById('venice-storage-mode');
+
+      if (formVeniceKey) {
+        formVeniceKey.addEventListener('submit', (e) => {
+          e.preventDefault();
+          if (btnSaveKey) btnSaveKey.click();
+        });
+      }
+
+      if (selectMode) {
+        selectMode.addEventListener('change', () => {
+          const nextMode = selectMode.value === 'session' ? 'session' : 'local';
+          const curKey = this.getApiKey();
+          if (curKey) {
+            this.saveApiKey(curKey, nextMode);
+            if (this.app?.showToast) {
+              this.app.showToast(`API Key გადატანილია: ${nextMode === 'session' ? 'მხოლოდ სესიაში' : 'ამ მოწყობილობაზე'}`, 'info');
+            }
+          } else {
+            safeSetItem(STORAGE_KEY_MODE, nextMode);
+          }
+        });
+      }
 
       if (btnSaveKey && inputKey) {
         btnSaveKey.addEventListener('click', () => {
@@ -1441,21 +1652,14 @@ ${recentCandles}
             this.app.showToast(`Venice API Key შენახულია (${mode === 'session' ? 'მხოლოდ სესიაში' : 'ამ მოწყობილობაზე'})`, 'success');
           }
           inputKey.value = '';
+          this._modelsFetchedOnce = true;
           this.fetchModels(true);
         });
 
         inputKey.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') {
+          if (e.key === 'Enter' && !formVeniceKey) {
             e.preventDefault();
             btnSaveKey.click();
-          }
-        });
-
-        inputKey.addEventListener('change', () => {
-          const key = inputKey.value.trim();
-          if (key && !key.includes('••••')) {
-            const mode = selectMode ? selectMode.value : 'local';
-            this.saveApiKey(key, mode);
           }
         });
       }
@@ -1536,17 +1740,36 @@ ${recentCandles}
         });
       }
 
-      // 5. Add custom prompt button
+      // 5. Add custom prompt button (native modal dialog instead of window.prompt)
       const btnAddCustomPrompt = document.getElementById('btn-add-custom-prompt');
+      const customPromptDlg = document.getElementById('dialog-venice-custom-prompt');
+      const titleInp = document.getElementById('input-venice-prompt-title');
+      const bodyInp = document.getElementById('input-venice-prompt-body');
+      const btnSaveCustomPrompt = document.getElementById('btn-save-venice-custom-prompt');
+
       if (btnAddCustomPrompt) {
         btnAddCustomPrompt.addEventListener('click', () => {
           const promptInput = document.getElementById('ai-prompt-input');
           const curText = promptInput ? promptInput.value.trim() : '';
-          const title = prompt('შეიყვანეთ შაბლონის სახელი:', 'ჩემი სტრატეგია');
-          if (!title || !title.trim()) return;
-          const promptText = prompt('შეიყვანეთ პრომპტის ტექსტი:', curText || 'გააანალიზე ჩარტის მდგომარეობა...');
-          if (!promptText || !promptText.trim()) return;
-          this.saveCustomPrompt(title, promptText);
+          if (customPromptDlg && typeof customPromptDlg.showModal === 'function') {
+            if (titleInp) titleInp.value = '';
+            if (bodyInp) bodyInp.value = curText || '';
+            customPromptDlg.showModal();
+            if (titleInp) titleInp.focus();
+          }
+        });
+      }
+
+      if (btnSaveCustomPrompt && customPromptDlg) {
+        btnSaveCustomPrompt.addEventListener('click', () => {
+          const title = (titleInp?.value || '').trim();
+          const body = (bodyInp?.value || '').trim();
+          if (!title || !body) {
+            if (this.app?.showToast) this.app.showToast('შეიყვანეთ სახელი და პრომპტის ტექსტი', 'warn');
+            return;
+          }
+          this.saveCustomPrompt(title, body);
+          customPromptDlg.close();
         });
       }
 
@@ -1555,7 +1778,7 @@ ${recentCandles}
 
     loadSavedSettings() {
       // Storage mode
-      const mode = localStorage.getItem(STORAGE_KEY_MODE) || 'local';
+      const mode = safeStorageGet(window.localStorage, STORAGE_KEY_MODE, 'local');
       const selectMode = document.getElementById('venice-storage-mode');
       if (selectMode) selectMode.value = mode;
 
@@ -1576,6 +1799,10 @@ ${recentCandles}
 
     onTabOpened() {
       this.updateKeyStatusUI();
+      if (!this._modelsFetchedOnce) {
+        this._modelsFetchedOnce = true;
+        this.fetchModels(false);
+      }
       const promptInput = document.getElementById('ai-prompt-input');
       if (promptInput && !promptInput.value) {
         promptInput.value = BUILTIN_PROMPTS[0].prompt;

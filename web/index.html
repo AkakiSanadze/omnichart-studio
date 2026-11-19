@@ -2,7 +2,7 @@
 <html lang="ka">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>OmniChart Studio | TradingView Pro Personal Analogue</title>
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=52">
+  <link rel="stylesheet" href="styles.css?v=53">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -82,6 +82,10 @@
       <button id="btn-compare-symbol" class="btn btn-toolbar" title="Compare Symbol (შედარებითი გრაფიკი)">
         <span class="icon">⚖</span> Compare
       </button>
+      <span id="compare-overlay-badge" class="compare-badge-wrap hidden" title="შედარებითი სიმბოლო">
+        <span id="lbl-compare-symbol"></span>
+        <button type="button" id="btn-clear-compare" class="btn-clear-compare" title="შედარების გასუფთავება">✕</button>
+      </span>
 
       <!-- Indicators Modal Trigger -->
       <button id="btn-open-indicators" class="btn btn-toolbar" title="Manage Indicators (fx)">
@@ -294,9 +298,9 @@
 
       <!-- Timezone Selector -->
       <select id="select-chart-timezone" class="btn btn-toolbar header-tz-select" title="Chart Timezone (დროის სარტყელი)">
-        <option value="0" selected>UTC (GMT+0)</option>
+        <option value="0" selected>UTC / London (GMT+0)</option>
         <option value="-5">New York (UTC-5)</option>
-        <option value="+0">London (UTC+0)</option>
+        <option value="1">Frankfurt (UTC+1)</option>
         <option value="4">Tbilisi (UTC+4)</option>
         <option value="9">Tokyo (UTC+9)</option>
       </select>
@@ -597,7 +601,7 @@
                   <label>Strategy:</label>
                   <select id="select-backtest-strategy" class="form-select">
                     <option value="btc_apex_adaptive">🏆 BTC Apex Cycle Adaptive (Pro)</option>
-                    <option value="ema_cross">EMA 20/50 Golden Cross</option>
+                    <option value="ema_cross">EMA Crossover (Fast/Slow)</option>
                     <option value="rsi_reversal">RSI 30/70 Reversal</option>
                     <option value="supertrend">SuperTrend Trend Following</option>
                     <option value="sentiment_extreme">🩸💀 Bloodbath & Tattoo Contrarian Reversal</option>
@@ -710,6 +714,7 @@
                       <option value="CRYPTO" selected>Crypto</option>
                       <option value="STOCKS">Stocks</option>
                       <option value="FOREX">Forex</option>
+                      <option value="COMMODITIES">Commodities</option>
                     </select>
                   </div>
                   <div class="field-inline">
@@ -720,8 +725,8 @@
                       <option value="STRONG_SELL">Rating: Strong Sell 🔴</option>
                       <option value="RSI_OVERSOLD">RSI Oversold (&le; 35)</option>
                       <option value="RSI_OVERBOUGHT">RSI Overbought (&ge; 65)</option>
-                      <option value="EMA_BULL">EMA 9 > EMA 21 (Bullish)</option>
-                      <option value="EMA_BEAR">EMA 9 < EMA 21 (Bearish)</option>
+                      <option value="EMA_BULL">EMA 9 &gt; EMA 21 (Bullish)</option>
+                      <option value="EMA_BEAR">EMA 9 &lt; EMA 21 (Bearish)</option>
                       <option value="MACD_BULL">MACD Bullish Cross</option>
                       <option value="SUPERTREND_BULL">SuperTrend 🟢 Bull</option>
                       <option value="BLOODBATH">🩸 Bloodbath Capitulation (&le; 15)</option>
@@ -745,7 +750,7 @@
                   </div>
                   <button id="btn-scan-market" class="btn btn-primary btn-sm">🔄 Scan Market</button>
                 </div>
-                <div style="font-size: 0.75rem; color: #94a3b8;">
+                <div style="font-size: 0.75rem; color: var(--text-muted);">
                   <span id="screener-status-text">Click 'Scan Market' to run multi-symbol technical screening</span>
                 </div>
               </div>
@@ -941,7 +946,7 @@
                     <span>🔒 Venice.ai API Key</span>
                     <span id="venice-key-status" class="subtext">შემოწმება...</span>
                   </div>
-                  <form id="form-venice-key" onsubmit="event.preventDefault(); document.getElementById('btn-save-venice-key')?.click();" class="ai-input-group" style="display: flex; gap: 6px;">
+                  <form id="form-venice-key" onsubmit="event.preventDefault();" class="ai-input-group" style="display: flex; gap: 6px;">
                     <input type="password" id="venice-api-key-input" name="venice_api_key" class="form-input" placeholder="vapi_... (Venice Key)" autocomplete="off" style="flex: 1;">
                     <button type="button" class="btn btn-toolbar btn-xs" id="btn-toggle-venice-key" title="გასაღების ჩვენება/დამალვა">👁</button>
                     <button type="submit" class="btn btn-primary btn-xs" id="btn-save-venice-key" title="შენახვა">💾</button>
@@ -1256,9 +1261,9 @@
             <button type="button" id="btn-clear-ind-search" class="btn-clear-search" title="გასუფთავება" style="display: none;">✕</button>
           </div>
           <div class="indicator-filter-chips">
-            <button type="button" class="chip-filter active" data-filter="all" data-label="ყველა">ყველა (62)</button>
+            <button type="button" class="chip-filter active" data-filter="all" data-label="ყველა">ყველა (63)</button>
             <button type="button" class="chip-filter" data-filter="overlay" data-label="ფენები">ფენები (33)</button>
-            <button type="button" class="chip-filter" data-filter="oscillator" data-label="ოსცილ.">ოსცილ. (29)</button>
+            <button type="button" class="chip-filter" data-filter="oscillator" data-label="ოსცილ.">ოსცილ. (30)</button>
             <button type="button" class="chip-filter" data-filter="custom" data-label="ქასტამ">ქასტამ (18)</button>
             <button type="button" class="chip-filter" data-filter="mtf" data-label="MTF">MTF (3)</button>
           </div>
@@ -1622,7 +1627,7 @@
                   <div class="ind-desc">15m/1h/4h/1D/1W ტრენდი, RSI, EMA21 დაჭიმვა და დივერგენცია ერთ კომპაქტურ პანელში</div>
                 </div>
               </div>
-              <span class="ind-tag tag-overlay">Overlay</span>
+              <span class="ind-tag tag-mtf">Multi-TF</span>
             </label>
 
             <!-- Market Cipher A -->
@@ -1681,7 +1686,7 @@
                 <span class="col-icon">📊</span>
                 <h4>ქვედა პანელის ოსცილატორები (Sub-pane Oscillators)</h4>
               </div>
-              <span class="col-badge" data-unit="ოსცილატორი">29 ოსცილატორი</span>
+              <span class="col-badge" data-unit="ოსცილატორი">30 ოსცილატორი</span>
             </div>
 
             <!-- MTF RSI -->
@@ -2157,7 +2162,7 @@
         <div style="display: flex; justify-content: space-between; align-items: center; padding-top: 6px; flex-wrap: wrap; gap: 6px;">
           <button type="button" id="btn-request-browser-notify" class="btn btn-xs btn-toolbar">🔔 Enable Browser Notifications</button>
           <button type="button" id="btn-test-alert-sound" class="btn btn-xs btn-ghost" title="ხმის შემოწმება">🔊 ხმის ტესტი</button>
-          <span id="browser-notify-status" style="font-size: 0.7rem; color: #94a3b8; width: 100%; text-align: right;">Standard Beep</span>
+          <span id="browser-notify-status" style="font-size: 0.7rem; color: var(--text-muted); width: 100%; text-align: right;">Standard Beep</span>
         </div>
       </div>
       <div class="modal-footer">
@@ -2286,10 +2291,14 @@
           <button type="button" class="btn btn-primary" id="btn-sync-push" style="flex: 1; font-size: 0.8rem; padding: 6px 10px;">ატვირთვა ღრუბელში</button>
           <button type="button" class="btn btn-secondary" id="btn-sync-pull" style="flex: 1; font-size: 0.8rem; padding: 6px 10px;">ჩამოტვირთვა ღრუბლიდან</button>
         </div>
-        <div style="display: flex; align-items: center;">
+        <div style="display: flex; flex-direction: column; gap: 6px;">
           <label class="sync-check" style="display: flex; align-items: center; gap: 6px; font-size: 0.8rem; cursor: pointer; user-select: none;">
             <input type="checkbox" id="sync-auto">
             <span>ავტო-სინქრონი ყოველ 5 წუთში</span>
+          </label>
+          <label class="sync-check" style="display: flex; align-items: center; gap: 6px; font-size: 0.8rem; cursor: pointer; user-select: none;">
+            <input type="checkbox" id="sync-include-ai-history">
+            <span>AI ჩატის ისტორიის სინქრონიზაცია</span>
           </label>
         </div>
         <div id="sync-status" style="font-size: 0.75rem; color: var(--text-muted); min-height: 1.2em; word-break: break-word;"></div>
@@ -2303,6 +2312,33 @@
     </div>
   </dialog>
 
+  <!-- Native HTML5 Dialog: Custom Venice Prompt Editor -->
+  <dialog class="native-modal" id="dialog-venice-custom-prompt">
+    <div class="modal-box" style="width: 440px; max-width: 92vw;">
+      <div class="modal-header">
+        <div>
+          <h3 style="margin: 0; font-size: 1rem; font-weight: 700;">✨ საკუთარი AI პრომპტის შაბლონი</h3>
+          <span class="modal-subtitle" style="font-size: 0.72rem; color: var(--text-muted); display: block; margin-top: 2px;">შეინახე მრავალხაზიანი სავაჭრო ანალიზის პრომპტი</span>
+        </div>
+        <button type="button" class="btn-close-dialog" data-close="dialog-venice-custom-prompt" title="დახურვა">✕</button>
+      </div>
+      <div class="modal-body" style="padding: 1rem; display: flex; flex-direction: column; gap: 0.75rem;">
+        <div class="field">
+          <label for="input-venice-prompt-title">შაბლონის სახელი</label>
+          <input type="text" id="input-venice-prompt-title" class="form-input" placeholder="მაგ: SMC + OI Swing Review">
+        </div>
+        <div class="field">
+          <label for="input-venice-prompt-body">პრომპტის ტექსტი</label>
+          <textarea id="input-venice-prompt-body" class="form-input" rows="5" placeholder="აღწერე რა გააანალიზოს AI-მ ჩარტზე..." style="resize: vertical; min-height: 100px; font-family: inherit;"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px;">
+        <button type="button" class="btn btn-secondary" data-close="dialog-venice-custom-prompt">გაუქმება</button>
+        <button type="button" class="btn btn-primary" id="btn-save-venice-custom-prompt">💾 შენახვა</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Global Modern Web Rich Educational Tooltip -->
   <div id="ocs-rich-tooltip" class="ocs-rich-tooltip hidden" role="tooltip" aria-hidden="true">
     <div class="ocs-tooltip-title" id="ocs-tooltip-title"></div>
@@ -2310,10 +2346,10 @@
   </div>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=52"></script>
-  <script src="chart_engine.js?v=52"></script>
-  <script src="app.js?v=52"></script>
-  <script src="pro_features.js?v=52"></script>
-  <script src="venice_ai.js?v=52"></script>
+  <script src="indicators_engine.js?v=53"></script>
+  <script src="chart_engine.js?v=53"></script>
+  <script src="app.js?v=53"></script>
+  <script src="pro_features.js?v=53"></script>
+  <script src="venice_ai.js?v=53"></script>
 </body>
 </html>

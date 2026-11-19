@@ -1,5 +1,6 @@
 {
-  "name": "OmniChart Pro — TradingView Personal Analogue",
+  "id": "/",
+  "name": "OmniChart Studio — Private TradingView Pro Analogue",
   "short_name": "OmniChart",
   "description": "100% Private, Local TradingView Pro Analogue & Charting Studio",
   "start_url": "/",
@@ -18,7 +19,7 @@
       "purpose": "any"
     },
     {
-      "src": "/icons/icon-192.png",
+      "src": "/icons/icon-192-maskable.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "maskable"
@@ -30,7 +31,7 @@
       "purpose": "any"
     },
     {
-      "src": "/icons/icon-512.png",
+      "src": "/icons/icon-512-maskable.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
@@ -48,21 +49,21 @@
       "short_name": "Chart",
       "description": "Open live chart view",
       "url": "/#chart",
-      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
       "name": "Paper Trading Terminal",
       "short_name": "Trade",
       "description": "Open paper trading terminal",
       "url": "/#trade",
-      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
       "name": "Markets Watchlist",
       "short_name": "Markets",
       "description": "View live watchlist and depth",
       "url": "/#watchlist",
-      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]
 }

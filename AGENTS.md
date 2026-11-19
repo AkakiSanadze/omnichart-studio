@@ -117,6 +117,8 @@ export VENICE_API_KEY="vapi_..."
 ---
 
 ## 🔒 Security & Architecture Rules for Agents
-- **Local API Key Isolation**: Venice API keys reside **only** on the user's client machine (`__venice_local_api_key` in `localStorage` or `sessionStorage`). They are **never** included in cloud backups, GitHub Gist sync payloads, or committed repository files.
-- **Python stdlib only**: Any additions to `backend/` must use standard Python 3.12 libraries. No third-party pip dependencies required to start the app or run tests.
+- **Local API Key Isolation**: Venice API keys reside **only** on the user's client machine (`__venice_local_api_key` in `localStorage` or `__venice_session_api_key` in `sessionStorage`). They are **never** included in cloud backups, GitHub Gist sync payloads, or committed repository files.
+- **Cloud Sync Privacy Guard**: GitHub Gist Cloud Sync (`setupCloudSync`) filters secret-like storage keys (`SECRET_KEY_RE`) and excludes `ocs.ai_chat_history` by default unless the user opts in via `#sync-include-ai-history`.
+- **Python stdlib only**: Any additions to `backend/` and `api/` must use standard Python 3.12 libraries. No third-party pip dependencies required to start the app or run tests.
+- **Worker-Sandboxed Script Execution**: Custom Pine/JS indicators in the browser execute via `IndicatorsEngine.runCustomScriptAsync` inside an isolated Blob Web Worker with a timeout; `IndicatorsEngine.runCustomScript` freezes candle inputs for synchronous/Node contexts.
 - **Browser State Synchronization**: Whenever a command is issued via `./omnichart chart ...`, the bridge persists state to SQLite *and* queues a command for the browser poller (`/api/agent/poll`). If no browser is currently open, the change is safely saved to the database for the next page load.

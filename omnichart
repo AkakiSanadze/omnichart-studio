@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 # OmniChart Studio - Hermes Agent CLI Runner
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export PYTHONPATH="$DIR:$PYTHONPATH"
+export PYTHONPATH="${DIR}${PYTHONPATH:+:$PYTHONPATH}"
 exec python3 "$DIR/backend/cli.py" "$@"

@@ -243,8 +243,14 @@ class ChartPane {
     this._glideRaf = null;
 
     // Render Batching, History & Indicator Memoization State
+    this._destroyed = false;
+    this._renderRaf = null;
     this._renderPending = false;
-    this._indCache = { key: '', closes: null, overlays: new Map(), subpanes: new Map(), vpvr: null, vpvrKey: '' };
+    this._indCache = { key: '', closes: null, overlays: new Map(), subpanes: new Map(), heikin: null, renko: null, linebreak: null, vpvr: null, vpvrKey: '' };
+    this._customScriptPending = new Map();
+    this._replaySliceCache = null;
+    this._replaySliceRef = null;
+    this._replaySliceEnd = -1;
     this.isLoadingHistory = false;
     this.noMoreHistory = false;
     this._undoStack = [];
@@ -276,6 +282,7 @@ class ChartPane {
     this._isTouchingLegend = false;
     this._isTouchingSubpane = false;
     this._lastSubpaneHeadersHtml = '';
+    this._lastHoverStateKey = '';
 
     // Synchronisation callbacks
     this.onCrosshairSync = null;
@@ -293,6 +300,7 @@ class ChartPane {
     // 1-second ticker for bar countdown (only when visible, not hidden, not dragging, and no recent live tick render)
     this._countdownTimer = setInterval(() => {
       if (
+        !this._destroyed &&
         this.candles && this.candles.length > 0 &&
         !this.isDragging &&
         (typeof document === 'undefined' || !document.hidden) &&
@@ -300,17 +308,18 @@ class ChartPane {
         this.canvas && this.canvas.clientWidth > 0 &&
         (Date.now() - this._lastRenderTs) >= 900
       ) {
-        this.render();
+        this.scheduleRender();
       }
     }, 1000);
   }
 
   scheduleRender() {
-    if (this._renderPending) return;
+    if (this._destroyed || this._renderPending) return;
     this._renderPending = true;
-    requestAnimationFrame(() => {
+    this._renderRaf = requestAnimationFrame(() => {
+      this._renderRaf = null;
       this._renderPending = false;
-      this.render();
+      if (!this._destroyed) this.render();
     });
   }
 
@@ -362,22 +371,28 @@ class ChartPane {
       <button class="btn-scale-toggle btn-scale-log" title="ლოგარითმული სკალა (Toggle)">log</button>
     `;
     this.container.appendChild(this.scaleControls);
+    this._autoScaleBtn = this.scaleControls.querySelector('.btn-scale-auto');
+    this._logScaleBtn = this.scaleControls.querySelector('.btn-scale-log');
 
     this.scaleControls.querySelector('.btn-scale-reset').addEventListener('click', (e) => {
       e.stopPropagation();
       this.fitContent();
     });
 
-    this.scaleControls.querySelector('.btn-scale-auto').addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.setAutoScale(!this.autoScale);
-    });
+    if (this._autoScaleBtn) {
+      this._autoScaleBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.setAutoScale(!this.autoScale);
+      });
+    }
 
-    this.scaleControls.querySelector('.btn-scale-log').addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.options.scaleMode = this.options.scaleMode === 'log' ? 'normal' : 'log';
-      this.render();
-    });
+    if (this._logScaleBtn) {
+      this._logScaleBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.options.scaleMode = this.options.scaleMode === 'log' ? 'normal' : 'log';
+        this.render();
+      });
+    }
 
     // ResizeObserver for reliable, dynamic pane resizing at any viewport
     if (typeof ResizeObserver !== 'undefined') {
@@ -389,18 +404,13 @@ class ChartPane {
   }
 
   resize() {
-    if (!this.container) return;
+    if (!this.container || this._destroyed) return;
     const rect = this.container.getBoundingClientRect();
     const w = Math.floor(rect.width || this.container.clientWidth || 0);
     const h = Math.floor(rect.height || this.container.clientHeight || 0);
 
+    // Do not spin a background rAF loop for hidden/collapsed panes; ResizeObserver fires when visible
     if (w <= 0 || h <= 0) {
-      if (!this._resizeRaf) {
-        this._resizeRaf = requestAnimationFrame(() => {
-          this._resizeRaf = null;
-          this.resize();
-        });
-      }
       return;
     }
 
@@ -418,11 +428,51 @@ class ChartPane {
     this.render();
   }
 
+  invalidateIndicatorCache() {
+    this._indCache = {
+      key: '',
+      closes: null,
+      overlays: new Map(),
+      subpanes: new Map(),
+      heikin: null,
+      renko: null,
+      linebreak: null,
+      vpvr: null,
+      vpvrKey: ''
+    };
+    this._replaySliceCache = null;
+    this._replaySliceRef = null;
+    this._replaySliceEnd = -1;
+  }
+
+  setFuturesMetrics(metrics) {
+    this._futuresMetrics = metrics || null;
+    if (this._indCache) {
+      for (const k of Array.from(this._indCache.overlays.keys())) {
+        if (k.includes('LIQUIDITY_MAP') || k.includes('SENTIMENT_EXTREME')) {
+          this._indCache.overlays.delete(k);
+        }
+      }
+      for (const k of Array.from(this._indCache.subpanes.keys())) {
+        if (
+          k.includes('SENTIMENT_EXTREME') ||
+          k.includes('VOL_SQUEEZE') ||
+          k.includes('FUNDING_RATE') ||
+          k.includes('OPEN_INTEREST') ||
+          k.includes('LS_RATIO')
+        ) {
+          this._indCache.subpanes.delete(k);
+        }
+      }
+    }
+    this.scheduleRender();
+  }
+
   setCandles(candles, resetView = false) {
     const isFirstLoad = !this.candles || this.candles.length === 0;
     this.candles = Array.isArray(candles) ? candles : [];
     this.noMoreHistory = false;
-    this._indCache = { key: '', closes: null, overlays: new Map(), subpanes: new Map(), vpvr: null, vpvrKey: '' };
+    this.invalidateIndicatorCache();
     if (this.replayMode && this.replayIndex < 0) {
       this.replayIndex = this.candles.length - 1;
     }
@@ -453,7 +503,7 @@ class ChartPane {
     this._lockedAutoMin = null;
     this._lockedAutoMax = null;
 
-    const totalBars = this.getActiveCandles().length;
+    const totalBars = this.getActiveCandleCount();
     const chartArea = this.getChartArea();
     if (totalBars > 0 && chartArea.w > 0) {
       if (totalBars < 35) {
@@ -496,7 +546,7 @@ class ChartPane {
   }
 
   _clampScrollOffset() {
-    const totalBars = this.getActiveCandles().length;
+    const totalBars = this.getActiveCandleCount();
     if (totalBars === 0) {
       this.scrollOffset = 0;
       return;
@@ -527,12 +577,11 @@ class ChartPane {
     const addedCount = uniqueOlder.length;
     this.candles = [...uniqueOlder, ...this.candles];
 
-    // Maintain stable view by offsetting scroll by added bars
-    this.scrollOffset += addedCount;
+    // Total length grew by addedCount, so rightBarIdx shifted by addedCount while old bars also shifted by addedCount — keeping scrollOffset preserves the visible viewport cleanly
     this._clampScrollOffset();
 
     // Reset indicator memoization cache
-    this._indCache = { key: '', closes: null, overlays: new Map(), subpanes: new Map(), vpvr: null, vpvrKey: '' };
+    this.invalidateIndicatorCache();
 
     this.render();
   }
@@ -608,8 +657,19 @@ class ChartPane {
     this.drawings = Array.isArray(drawings) ? drawings.map(d => {
       d.locked = d.locked ?? d.style?.locked ?? false;
       d.text = d.text ?? d.style?.text ?? '';
+      d.label = d.label ?? d.style?.label ?? '';
       d.toolType = d.toolType || d.type;
       d.type = d.type || d.toolType;
+      if ((d.toolType === 'long' || d.toolType === 'short') && Array.isArray(d.points) && d.points.length === 2) {
+        const isLong = d.toolType === 'long';
+        const p0 = d.points[0];
+        const p1 = d.points[1];
+        const stopP = d.stopPrice || (isLong
+          ? p0.price - (p1.price - p0.price) * 0.5
+          : p0.price + (p0.price - p1.price) * 0.5);
+        const bIdx = this.resolvePointBarIndex(p1);
+        d.points.push({ barIndex: bIdx, time: p1.time ?? this.barIndexToTime(bIdx), price: stopP });
+      }
       return d;
     }) : [];
     this.render();
@@ -655,6 +715,30 @@ class ChartPane {
     this.render();
   }
 
+  _colorWithAlpha(color, alpha) {
+    if (!color || typeof color !== 'string') return `rgba(148, 163, 184, ${alpha})`;
+    const c = color.trim();
+    if (c.startsWith('#')) {
+      let hex = c.slice(1);
+      if (hex.length === 3) {
+        hex = hex.split('').map(ch => ch + ch).join('');
+      }
+      if (hex.length >= 6) {
+        const r = parseInt(hex.slice(0, 2), 16);
+        const g = parseInt(hex.slice(2, 4), 16);
+        const b = parseInt(hex.slice(4, 6), 16);
+        if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+          return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+        }
+      }
+    }
+    const rgbMatch = c.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+    if (rgbMatch) {
+      return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${alpha})`;
+    }
+    return c;
+  }
+
   _isLightTheme() {
     const t = this.options.theme;
     return !!(t && (t.isLight || t.name === 'light' || (t.bgCanvas || '').toLowerCase() === '#ffffff'));
@@ -668,13 +752,29 @@ class ChartPane {
     } else if (typeof theme === 'object') {
       newTheme = theme;
     }
-    this.options.theme = Object.assign({}, ChartPane.THEMES.dark, this.options.theme, newTheme);
+    // Rebuild cleanly from base dark defaults so stale theme flags like isLight never linger
+    this.options.theme = Object.assign({}, ChartPane.THEMES.dark, newTheme);
     this.render();
+  }
+
+  getActiveCandleCount() {
+    if (!Array.isArray(this.candles)) return 0;
+    if (this.replayMode && this.replayIndex >= 0) {
+      return Math.min(this.candles.length, this.replayIndex + 1);
+    }
+    return this.candles.length;
   }
 
   getActiveCandles() {
     if (this.replayMode && this.replayIndex >= 0) {
-      return this.candles.slice(0, this.replayIndex + 1);
+      const endCount = Math.min(this.candles.length, this.replayIndex + 1);
+      if (endCount >= this.candles.length) return this.candles;
+      if (this._replaySliceRef !== this.candles || this._replaySliceEnd !== endCount || !this._replaySliceCache) {
+        this._replaySliceRef = this.candles;
+        this._replaySliceEnd = endCount;
+        this._replaySliceCache = this.candles.slice(0, endCount);
+      }
+      return this._replaySliceCache;
     }
     return this.candles;
   }
@@ -698,8 +798,7 @@ class ChartPane {
 
   getVisibleRange() {
     const chartW = this.getChartArea().w;
-    const activeCandles = this.getActiveCandles();
-    const totalBars = activeCandles.length;
+    const totalBars = this.getActiveCandleCount();
     if (totalBars === 0) return { start: 0, end: 0, count: 0 };
 
     const rightBarIdx = totalBars - 1 + this.rightOffset - this.scrollOffset;
@@ -717,23 +816,23 @@ class ChartPane {
 
   barIndexToX(barIndex) {
     const chartW = this.getChartArea().w;
-    const activeCandles = this.getActiveCandles();
-    const rightBarIdx = activeCandles.length - 1 + this.rightOffset - this.scrollOffset;
+    const totalBars = this.getActiveCandleCount();
+    const rightBarIdx = totalBars - 1 + this.rightOffset - this.scrollOffset;
     return chartW - (rightBarIdx - barIndex) * this.barSpacing;
   }
 
   xToBarIndex(x) {
     const chartW = this.getChartArea().w;
-    const activeCandles = this.getActiveCandles();
-    const rightBarIdx = activeCandles.length - 1 + this.rightOffset - this.scrollOffset;
+    const totalBars = this.getActiveCandleCount();
+    const rightBarIdx = totalBars - 1 + this.rightOffset - this.scrollOffset;
     const diff = (chartW - x) / this.barSpacing;
     return Math.round(rightBarIdx - diff);
   }
 
   xToBarIndexFloat(x) {
     const chartW = this.getChartArea().w;
-    const activeCandles = this.getActiveCandles();
-    const rightBarIdx = activeCandles.length - 1 + this.rightOffset - this.scrollOffset;
+    const totalBars = this.getActiveCandleCount();
+    const rightBarIdx = totalBars - 1 + this.rightOffset - this.scrollOffset;
     const diff = (chartW - x) / this.barSpacing;
     return rightBarIdx - diff;
   }
@@ -747,11 +846,32 @@ class ChartPane {
     let min = Infinity;
     let max = -Infinity;
 
-    for (let i = visRange.start; i <= visRange.end; i++) {
-      const c = candles[i];
-      if (!c) continue;
-      if (c.low < min) min = c.low;
-      if (c.high > max) max = c.high;
+    const chartType = this.options.chartType;
+    if (chartType === 'renko' || chartType === 'linebreak') {
+      const cache = this._ensureIndicatorCache(candles);
+      let renderBars = candles;
+      if (chartType === 'renko') {
+        if (!cache.renko) cache.renko = this._computeRenko(candles, this.options.renkoBoxSize);
+        renderBars = cache.renko;
+      } else {
+        if (!cache.linebreak) cache.linebreak = this._computeLineBreak(candles);
+        renderBars = cache.linebreak;
+      }
+      const offset = candles.length - renderBars.length;
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const brickIdx = i - offset;
+        const b = renderBars[brickIdx];
+        if (!b) continue;
+        if (b.low < min) min = b.low;
+        if (b.high > max) max = b.high;
+      }
+    } else {
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const c = candles[i];
+        if (!c) continue;
+        if (c.low < min) min = c.low;
+        if (c.high > max) max = c.high;
+      }
     }
 
     // Include active overlay indicators (Gaussian Channel, Bollinger Bands, Keltner, Donchian)
@@ -909,8 +1029,9 @@ class ChartPane {
     }
 
     // Guard against non-positive price scales only in logarithmic mode
-    if (this.options.scaleMode === 'log' && min <= 0) {
-      min = Math.max(0.000001, min);
+    if (this.options.scaleMode === 'log') {
+      if (min <= 0) min = 0.000001;
+      if (max <= min) max = min * 1.02;
     }
 
     return { min, max, range: Math.max(0.000001, max - min) };
@@ -1158,9 +1279,13 @@ class ChartPane {
           if (toolType === 'ray') {
             const dx = pts[1].x - pts[0].x;
             const dy = pts[1].y - pts[0].y;
-            const factor = 40;
-            if (this._distanceToSegment(x, y, pts[0].x, pts[0].y, pts[0].x + dx * factor, pts[0].y + dy * factor) <= threshold) {
-              return { drawing: d, handleIndex: -1 };
+            const len = Math.hypot(dx, dy);
+            if (len > 0.001) {
+              const rayLen = Math.max(this.width || 1200, this.height || 900) * 3;
+              const factor = rayLen / len;
+              if (this._distanceToSegment(x, y, pts[0].x, pts[0].y, pts[0].x + dx * factor, pts[0].y + dy * factor) <= threshold) {
+                return { drawing: d, handleIndex: -1 };
+              }
             }
           }
         }
@@ -1172,7 +1297,16 @@ class ChartPane {
         if (Math.abs(pts[0].x - x) <= threshold) {
           return { drawing: d, handleIndex: -1 };
         }
-      } else if ((toolType === 'rect' || toolType === 'fib' || toolType === 'long' || toolType === 'short') && pts.length >= 2) {
+      } else if (toolType === 'fib' && pts.length >= 2) {
+        const chartW = this.getChartArea().w;
+        const minX = Math.min(pts[0].x, pts[1].x) - 6;
+        const maxX = Math.max(pts[0].x, pts[1].x, chartW) + 6;
+        const minY = Math.min(pts[0].y, pts[1].y) - 6;
+        const maxY = Math.max(pts[0].y, pts[1].y) + 6;
+        if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
+          return { drawing: d, handleIndex: -1 };
+        }
+      } else if ((toolType === 'rect' || toolType === 'long' || toolType === 'short') && pts.length >= 2) {
         const minX = Math.min(...pts.map(pt => pt.x)) - 6;
         const maxX = Math.max(...pts.map(pt => pt.x)) + 6;
         const minY = Math.min(...pts.map(pt => pt.y)) - 6;
@@ -1227,9 +1361,12 @@ class ChartPane {
           }
         }
       } else if (toolType === 'text' && pts.length >= 1) {
-        const textW = (d.text || '').length * 8 + 14;
-        const textH = 18;
-        if (x >= pts[0].x - 6 && x <= pts[0].x + textW && y >= pts[0].y - textH && y <= pts[0].y + 6) {
+        this.ctx.save();
+        this.ctx.font = '12px JetBrains Mono, monospace';
+        const textW = Math.max(24, this.ctx.measureText(d.text || 'Annotation').width) + 12;
+        this.ctx.restore();
+        const textH = 20;
+        if (x >= pts[0].x - 6 && x <= pts[0].x + textW && y >= pts[0].y - textH && y <= pts[0].y + 8) {
           return { drawing: d, handleIndex: -1 };
         }
       } else if (toolType === 'avwap' && pts.length >= 1) {
@@ -1252,12 +1389,12 @@ class ChartPane {
   // --- Rendering Loop ---
 
   render() {
-    if (!this.container) return;
+    if (!this.container || this._destroyed) return;
     this._lastRenderTs = Date.now();
-    const rect = this.container.getBoundingClientRect();
-    const curW = Math.floor(rect.width || this.container.clientWidth || 0);
-    const curH = Math.floor(rect.height || this.container.clientHeight || 0);
-    if (curW > 0 && curH > 0 && (curW !== this.width || curH !== this.height || this.canvas.width <= 0)) {
+    if (this.canvas.width <= 0 || this.width <= 0 || this.height <= 0) {
+      const curW = Math.floor(this.container.clientWidth || 0);
+      const curH = Math.floor(this.container.clientHeight || 0);
+      if (curW <= 0 || curH <= 0) return;
       this.width = Math.max(50, curW);
       this.height = Math.max(50, curH);
       const dpr = window.devicePixelRatio || 1;
@@ -1274,13 +1411,9 @@ class ChartPane {
     const chartArea = this.getChartArea();
     const activeCandles = this.getActiveCandles();
 
-    // Sync Scale Controls Auto & Log buttons state
-    if (this.scaleControls) {
-      const autoBtn = this.scaleControls.querySelector('.btn-scale-auto');
-      if (autoBtn) autoBtn.classList.toggle('active', !!this.autoScale);
-      const logBtn = this.scaleControls.querySelector('.btn-scale-log');
-      if (logBtn) logBtn.classList.toggle('active', this.options.scaleMode === 'log');
-    }
+    // Sync Scale Controls Auto & Log buttons state (using cached element refs)
+    if (this._autoScaleBtn) this._autoScaleBtn.classList.toggle('active', !!this.autoScale);
+    if (this._logScaleBtn) this._logScaleBtn.classList.toggle('active', this.options.scaleMode === 'log');
 
     // 1. Clear background
     ctx.fillStyle = theme.bgCanvas;
@@ -1303,6 +1436,15 @@ class ChartPane {
 
     // 2. Grid lines
     this._renderGrid(chartArea, mainAreaH, priceRange, visRange);
+
+    // Reset trade handles cleanly before main-chart render
+    this._tradeHandles = [];
+
+    // Clip all main-chart layers strictly inside the main area so they never bleed into subpanes
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, chartArea.w, mainAreaH);
+    ctx.clip();
 
     // 2b. Subtle Watermark (Symbol & Timeframe)
     this._renderWatermark(chartArea, mainAreaH);
@@ -1359,6 +1501,8 @@ class ChartPane {
 
     // 11. Alerts lines
     this._renderAlertLines(priceRange, mainAreaH);
+
+    ctx.restore();
 
     // 12. Sub-pane Oscillators (RSI, MACD, etc.)
     if (layouts.length > 0) {
@@ -1849,12 +1993,16 @@ class ChartPane {
 
   _renderVolumeBars(candles, visRange, areaH) {
     const ctx = this.ctx;
+    const theme = this.options.theme || {};
     const volAreaH = Math.min(70, areaH * 0.2);
     let maxVol = 0;
     for (let i = visRange.start; i <= visRange.end; i++) {
       if (candles[i] && candles[i].volume > maxVol) maxVol = candles[i].volume;
     }
     if (maxVol <= 0) return;
+
+    const bullVolColor = this._colorWithAlpha(theme.bullCandle || '#10b981', 0.22);
+    const bearVolColor = this._colorWithAlpha(theme.bearCandle || '#ef4444', 0.22);
 
     ctx.save();
     for (let i = visRange.start; i <= visRange.end; i++) {
@@ -1863,7 +2011,7 @@ class ChartPane {
       const x = this.barIndexToX(i);
       const vH = (c.volume / maxVol) * volAreaH;
       const isBull = c.close >= c.open;
-      ctx.fillStyle = isBull ? 'rgba(16, 185, 129, 0.22)' : 'rgba(239, 68, 68, 0.22)';
+      ctx.fillStyle = isBull ? bullVolColor : bearVolColor;
       ctx.fillRect(x - this.barWidth / 2, areaH - vH, this.barWidth, vH);
     }
     ctx.restore();
@@ -1881,7 +2029,7 @@ class ChartPane {
       if (!cache.heikin) cache.heikin = this._computeHeikinAshi(candles);
       renderBars = cache.heikin;
     } else if (type === 'renko') {
-      if (!cache.renko) cache.renko = this._computeRenko(candles);
+      if (!cache.renko) cache.renko = this._computeRenko(candles, this.options.renkoBoxSize);
       renderBars = cache.renko;
     } else if (type === 'linebreak') {
       if (!cache.linebreak) cache.linebreak = this._computeLineBreak(candles);
@@ -1907,7 +2055,7 @@ class ChartPane {
 
         ctx.fillStyle = candleColor;
         ctx.fillRect(x - halfW, bodyTop, this.barWidth, bodyHeight);
-        ctx.strokeStyle = isBull ? 'rgba(16, 185, 129, 0.5)' : 'rgba(239, 68, 68, 0.5)';
+        ctx.strokeStyle = this._colorWithAlpha(candleColor, 0.5);
         ctx.lineWidth = 1;
         ctx.strokeRect(x - halfW, bodyTop, this.barWidth, bodyHeight);
       }
@@ -1918,25 +2066,28 @@ class ChartPane {
     if (type === 'line' || type === 'area') {
       ctx.save();
       ctx.beginPath();
+      let started = false;
       let firstX = 0;
+      let lastX = 0;
       for (let i = visRange.start; i <= visRange.end; i++) {
         const c = renderBars[i];
-        if (!c) continue;
+        if (!c || c.close === null || c.close === undefined || isNaN(c.close)) continue;
         const x = this.barIndexToX(i);
         const y = this.priceToY(c.close, priceRange, areaH);
-        if (i === visRange.start) {
+        if (!started) {
           firstX = x;
           ctx.moveTo(x, y);
+          started = true;
         } else {
           ctx.lineTo(x, y);
         }
+        lastX = x;
       }
       ctx.strokeStyle = '#3b82f6';
       ctx.lineWidth = 2;
-      ctx.stroke();
+      if (started) ctx.stroke();
 
-      if (type === 'area') {
-        const lastX = this.barIndexToX(visRange.end);
+      if (type === 'area' && started) {
         ctx.lineTo(lastX, areaH);
         ctx.lineTo(firstX, areaH);
         ctx.closePath();
@@ -2009,9 +2160,11 @@ class ChartPane {
   _computeRenko(candles, boxSize = null) {
     if (!candles || candles.length === 0) return [];
     if (!boxSize || boxSize <= 0) {
-      const closes = candles.map(c => c.close);
-      const lastC = closes[closes.length - 1];
+      const lastC = candles[candles.length - 1]?.close || 0;
       boxSize = (lastC > 1000) ? Math.round(lastC * 0.005) : (lastC * 0.008);
+    }
+    if (!Number.isFinite(boxSize) || boxSize <= 0) {
+      boxSize = 0.01;
     }
     const bricks = [];
     let prevTop = Math.floor(candles[0].close / boxSize) * boxSize;
@@ -2098,10 +2251,16 @@ class ChartPane {
     for (const cs of this.compareSeries) {
       if (!Array.isArray(cs.candles) || cs.candles.length === 0) continue;
       const csCandles = cs.candles;
-      const csTimeMap = new Map();
-      for (const c of csCandles) {
-        if (c && c.time !== undefined) csTimeMap.set(c.time, c);
+      if (!cs._timeMap || cs._timeMapRef !== csCandles || cs._timeMapLen !== csCandles.length) {
+        const tm = new Map();
+        for (const c of csCandles) {
+          if (c && c.time !== undefined) tm.set(c.time, c);
+        }
+        cs._timeMap = tm;
+        cs._timeMapRef = csCandles;
+        cs._timeMapLen = csCandles.length;
       }
+      const csTimeMap = cs._timeMap;
       const vStart = Math.max(0, Math.min(visRange.start, activeCandles.length - 1));
       const baseMainClose = activeCandles[vStart]?.close || 1;
       const startTime = activeCandles[vStart]?.time;
@@ -2173,7 +2332,10 @@ class ChartPane {
     const closes = cache.closes;
 
     for (const ind of this.indicators) {
-      if (!ind.enabled || !ind.overlay || ind.hidden) continue;
+      if (!ind.enabled || ind.hidden) continue;
+      const isMainOverlayProj = ind.overlay !== false ||
+        ['SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B'].includes(ind.type);
+      if (!isMainOverlayProj) continue;
       const params = ind.params || {};
       const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}`;
 
@@ -2194,7 +2356,7 @@ class ChartPane {
           crossData = { fast, slow };
           cache.overlays.set(indKey, crossData);
         }
-        if (!candles || candles.length < 60) continue;
+        if (!candles || candles.length === 0) continue;
 
         this._drawLineSeries(crossData.fast, visRange, priceRange, areaH, '#38bdf8', 2.0);
         this._drawLineSeries(crossData.slow, visRange, priceRange, areaH, '#f59e0b', 2.0);
@@ -2406,7 +2568,9 @@ class ChartPane {
         }
       } else if (ind.type === 'MTF_RADAR') {
         const mtfMap = {};
-        const reqTfs = ['15m', '1h', '4h', '1D', '1W'];
+        const reqTfs = (Array.isArray(params.timeframes) && params.timeframes.length > 0)
+          ? params.timeframes
+          : ['15m', '1h', '4h', '1D', '1W'];
         let mtfSig = `${this.options.interval || ''}`;
         for (const tf of reqTfs) {
           const c = this._getMtfCandles(this.options.symbol, tf);
@@ -2572,16 +2736,25 @@ class ChartPane {
 
   _drawParabolicSar(sarData, visRange, priceRange, areaH) {
     const ctx = this.ctx;
+    const theme = this.options.theme || {};
+    const bullCol = theme.bullCandle || '#10b981';
+    const bearCol = theme.bearCandle || '#ef4444';
     ctx.save();
-    for (let i = visRange.start; i <= visRange.end; i++) {
-      const item = sarData[i];
-      if (!item || item.sar === null || isNaN(item.sar)) continue;
-      const x = this.barIndexToX(i);
-      const y = this.priceToY(item.sar, priceRange, areaH);
-      ctx.fillStyle = item.isBull ? '#10b981' : '#ef4444';
+    for (let isBullPass = 0; isBullPass < 2; isBullPass++) {
+      const wantBull = isBullPass === 0;
+      ctx.fillStyle = wantBull ? bullCol : bearCol;
       ctx.beginPath();
-      ctx.arc(x, y, 2.5, 0, Math.PI * 2);
-      ctx.fill();
+      let hasAny = false;
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const item = sarData[i];
+        if (!item || item.sar === null || isNaN(item.sar) || !!item.isBull !== wantBull) continue;
+        const x = this.barIndexToX(i);
+        const y = this.priceToY(item.sar, priceRange, areaH);
+        ctx.moveTo(x + 2.5, y);
+        ctx.arc(x, y, 2.5, 0, Math.PI * 2);
+        hasAny = true;
+      }
+      if (hasAny) ctx.fill();
     }
     ctx.restore();
   }
@@ -2589,8 +2762,15 @@ class ChartPane {
   _fillIchimokuCloud(spanA, spanB, visRange, priceRange, areaH, displacement = 26) {
     if (!spanA || !spanB) return;
     const ctx = this.ctx;
+    const theme = this.options.theme || {};
+    const bullCloud = this._colorWithAlpha(theme.bullCandle || '#10b981', 0.15);
+    const bearCloud = this._colorWithAlpha(theme.bearCandle || '#ef4444', 0.15);
+    const loopEnd = Math.min(
+      spanA.length - 1,
+      Math.ceil(visRange.rightBarIdx ?? visRange.end) - displacement
+    );
     ctx.save();
-    for (let i = visRange.start - displacement; i <= visRange.end - displacement; i++) {
+    for (let i = visRange.start - displacement; i <= loopEnd; i++) {
       if (i < 0 || i >= spanA.length) continue;
       const a = spanA[i];
       const b = spanB[i];
@@ -2598,7 +2778,7 @@ class ChartPane {
       const x = this.barIndexToX(i + displacement);
       const yA = this.priceToY(a, priceRange, areaH);
       const yB = this.priceToY(b, priceRange, areaH);
-      ctx.fillStyle = a >= b ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)';
+      ctx.fillStyle = a >= b ? bullCloud : bearCloud;
       const top = Math.min(yA, yB);
       const h = Math.abs(yA - yB);
       ctx.fillRect(x - this.barSpacing / 2, top, this.barSpacing, Math.max(1, h));
@@ -2608,12 +2788,17 @@ class ChartPane {
 
   _drawGaussianChannel(gc, visRange, priceRange, areaH, params = {}) {
     const ctx = this.ctx;
+    const theme = this.options.theme || {};
+    const bullBase = theme.bullCandle || '#10b981';
+    const bearBase = theme.bearCandle || '#ef4444';
+    const bullFill = this._colorWithAlpha(bullBase, 0.10);
+    const bearFill = this._colorWithAlpha(bearBase, 0.10);
     const middle = gc.middle;
     const upper = gc.upper;
     const lower = gc.lower;
     const direction = gc.direction;
 
-    // 1. Channel Cloud Fill (Bullish = subtle green, Bearish = subtle red)
+    // 1. Channel Cloud Fill (Bullish vs Bearish)
     ctx.save();
     for (let i = visRange.start; i <= visRange.end; i++) {
       const u = upper[i];
@@ -2623,7 +2808,7 @@ class ChartPane {
       const yU = this.priceToY(u, priceRange, areaH);
       const yL = this.priceToY(l, priceRange, areaH);
       const isBull = direction[i] === 1;
-      ctx.fillStyle = isBull ? 'rgba(16, 185, 129, 0.10)' : 'rgba(239, 68, 68, 0.10)';
+      ctx.fillStyle = isBull ? bullFill : bearFill;
       const top = Math.min(yU, yL);
       const h = Math.abs(yU - yL);
       ctx.fillRect(x - this.barSpacing / 2, top, this.barSpacing, Math.max(1, h));
@@ -2631,25 +2816,40 @@ class ChartPane {
     ctx.restore();
 
     // 2. Upper and Lower Bands
-    const upperColor = params.upperColor || '#10b981';
-    const lowerColor = params.lowerColor || '#ef4444';
+    const upperColor = params.upperColor || bullBase;
+    const lowerColor = params.lowerColor || bearBase;
     this._drawLineSeries(upper, visRange, priceRange, areaH, upperColor, 1.2, true);
     this._drawLineSeries(lower, visRange, priceRange, areaH, lowerColor, 1.2, true);
 
-    // 3. Middle Filter Line (Colored by trend direction or customizable)
+    // 3. Middle Filter Line (Colored by trend direction or customizable, batched by run)
     ctx.save();
     ctx.lineWidth = params.width || 1.8;
+    let curCol = null;
+    ctx.beginPath();
+    let hasSeg = false;
     for (let i = visRange.start + 1; i <= visRange.end; i++) {
       const val = middle[i];
       const prevVal = middle[i - 1];
-      if (val === null || prevVal === null || isNaN(val) || isNaN(prevVal)) continue;
+      if (val === null || prevVal === null || isNaN(val) || isNaN(prevVal)) {
+        if (hasSeg) { ctx.stroke(); hasSeg = false; curCol = null; ctx.beginPath(); }
+        continue;
+      }
       const isBull = direction[i] === 1;
-      ctx.strokeStyle = params.color || (isBull ? '#10b981' : '#ef4444');
-      ctx.beginPath();
-      ctx.moveTo(this.barIndexToX(i - 1), this.priceToY(prevVal, priceRange, areaH));
+      const col = params.color || (isBull ? bullBase : bearBase);
+      if (col !== curCol) {
+        if (hasSeg) ctx.stroke();
+        curCol = col;
+        ctx.strokeStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(this.barIndexToX(i - 1), this.priceToY(prevVal, priceRange, areaH));
+        hasSeg = true;
+      } else if (!hasSeg) {
+        ctx.moveTo(this.barIndexToX(i - 1), this.priceToY(prevVal, priceRange, areaH));
+        hasSeg = true;
+      }
       ctx.lineTo(this.barIndexToX(i), this.priceToY(val, priceRange, areaH));
-      ctx.stroke();
     }
+    if (hasSeg) ctx.stroke();
     ctx.restore();
   }
 
@@ -2661,10 +2861,14 @@ class ChartPane {
     ctx.lineWidth = width;
     if (dashed) ctx.setLineDash([4, 4]);
 
+    const loopEnd = shift > 0
+      ? Math.min(series.length - 1, Math.ceil(visRange.rightBarIdx ?? visRange.end) - shift)
+      : Math.min(series.length - 1, visRange.end - shift);
+
     ctx.beginPath();
     let started = false;
     let prevY = 0;
-    for (let i = visRange.start - shift; i <= visRange.end - shift; i++) {
+    for (let i = visRange.start - shift; i <= loopEnd; i++) {
       if (i < 0 || i >= series.length) continue;
       const val = series[i];
       if (val === null || val === undefined || isNaN(val)) {
@@ -2715,19 +2919,37 @@ class ChartPane {
 
   _drawSupertrendSeries(st, visRange, priceRange, areaH) {
     const ctx = this.ctx;
+    const theme = this.options.theme || {};
+    const bullCol = theme.bullCandle || '#10b981';
+    const bearCol = theme.bearCandle || '#ef4444';
     ctx.save();
     ctx.lineWidth = 2;
+    let curCol = null;
+    ctx.beginPath();
+    let hasSeg = false;
     for (let i = visRange.start + 1; i <= visRange.end; i++) {
       const val = st.supertrend[i];
       const prevVal = st.supertrend[i - 1];
-      if (val === null || prevVal === null) continue;
+      if (val === null || prevVal === null || isNaN(val) || isNaN(prevVal)) {
+        if (hasSeg) { ctx.stroke(); hasSeg = false; curCol = null; ctx.beginPath(); }
+        continue;
+      }
       const dir = st.direction[i];
-      ctx.strokeStyle = dir === 1 ? '#10b981' : '#ef4444';
-      ctx.beginPath();
-      ctx.moveTo(this.barIndexToX(i - 1), this.priceToY(prevVal, priceRange, areaH));
+      const col = dir === 1 ? bullCol : bearCol;
+      if (col !== curCol) {
+        if (hasSeg) ctx.stroke();
+        curCol = col;
+        ctx.strokeStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(this.barIndexToX(i - 1), this.priceToY(prevVal, priceRange, areaH));
+        hasSeg = true;
+      } else if (!hasSeg) {
+        ctx.moveTo(this.barIndexToX(i - 1), this.priceToY(prevVal, priceRange, areaH));
+        hasSeg = true;
+      }
       ctx.lineTo(this.barIndexToX(i), this.priceToY(val, priceRange, areaH));
-      ctx.stroke();
     }
+    if (hasSeg) ctx.stroke();
     ctx.restore();
   }
 
@@ -3132,6 +3354,12 @@ class ChartPane {
       }
 
       const barW = Math.max(1, Math.ceil(this.barSpacing || 6));
+      const precomputedBins = (liq.bins || []).map(bin => {
+        const yTop = this.priceToY(bin.high, priceRange, areaH);
+        const yBot = this.priceToY(bin.low, priceRange, areaH);
+        if (yBot < 0 || yTop > areaH) return null;
+        return { yTop, h: Math.max(1.5, yBot - yTop + 0.5) };
+      });
       for (let i = visRange.start; i <= visRange.end; i++) {
         const mIdx = i - liq.startIdx;
         if (mIdx < 0 || mIdx >= liq.matrix.length) continue;
@@ -3139,18 +3367,15 @@ class ChartPane {
         const x = this.barIndexToX(i) - barW / 2;
         const cellW = (i === candles.length - 1) ? Math.max(barW, chartW - x) : (barW + 0.5);
 
-        for (let b = 0; b < liq.bins.length; b++) {
+        for (let b = 0; b < precomputedBins.length; b++) {
+          const geom = precomputedBins[b];
+          if (!geom) continue;
           const val = col[b];
           if (val <= 0) continue;
           const intensity = Math.min(1, Math.pow(val / matMax, 0.72));
           if (intensity < 0.04) continue;
-          const bin = liq.bins[b];
-          const yTop = this.priceToY(bin.high, priceRange, areaH);
-          const yBot = this.priceToY(bin.low, priceRange, areaH);
-          if (yBot < 0 || yTop > areaH) continue;
-          const h = Math.max(1.5, yBot - yTop + 0.5);
           ctx.fillStyle = this._coinglassHeatColor(intensity, 0.22 + intensity * 0.44);
-          ctx.fillRect(x, yTop, cellW, h);
+          ctx.fillRect(x, geom.yTop, cellW, geom.h);
         }
       }
     } else {
@@ -3272,7 +3497,8 @@ class ChartPane {
 
         const midY = (topY + botY) * 0.5;
         const arrow = vd.direction === 'BELOW' ? '↓' : '↑';
-        const voidText = `🕳️ სიცარიელე ${arrow} ${this.formatPrice(vd.toPrice)}-მდე (-${vd.gapPct.toFixed(1)}%)`;
+        const pctSign = vd.direction === 'ABOVE' ? '+' : '-';
+        const voidText = `🕳️ სიცარიელე ${arrow} ${this.formatPrice(vd.toPrice)}-მდე (${pctSign}${vd.gapPct.toFixed(1)}%)`;
         const txtW = ctx.measureText(voidText).width;
         const pillW = txtW + 14;
         const pillH = 18;
@@ -4148,17 +4374,42 @@ class ChartPane {
         const ser = mca.emas[per];
         if (!ser) return;
         ctx.lineWidth = (per === 5 || per === 34) ? 1.35 : 0.85;
-        ctx.strokeStyle = mca.ribbonBull[visRange.end] ? bullPalette[idx % bullPalette.length] : bearPalette[idx % bearPalette.length];
+        const bullCol = bullPalette[idx % bullPalette.length];
+        const bearCol = bearPalette[idx % bearPalette.length];
+        let curCol = null;
+        let hasSeg = false;
+        let lastX = 0, lastY = 0;
         ctx.beginPath();
-        let started = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = ser[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) {
+            if (hasSeg) { ctx.stroke(); hasSeg = false; curCol = null; ctx.beginPath(); }
+            continue;
+          }
           const x = this.barIndexToX(i);
           const y = this.priceToY(v, priceRange, areaH);
-          if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+          const col = mca.ribbonBull[i] ? bullCol : bearCol;
+          if (!hasSeg) {
+            curCol = col;
+            ctx.strokeStyle = col;
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            hasSeg = true;
+          } else if (col !== curCol) {
+            ctx.lineTo(x, y);
+            ctx.stroke();
+            curCol = col;
+            ctx.strokeStyle = col;
+            ctx.beginPath();
+            ctx.moveTo(lastX, lastY);
+            ctx.lineTo(x, y);
+          } else {
+            ctx.lineTo(x, y);
+          }
+          lastX = x;
+          lastY = y;
         }
-        ctx.stroke();
+        if (hasSeg) ctx.stroke();
       });
     }
 
@@ -4437,10 +4688,11 @@ class ChartPane {
 
     // 2. Plots
     for (const p of (res.plots || [])) {
-      this._drawLineSeries(p.series, visRange, priceRange, areaH, p.color, p.width);
+      this._drawLineSeries(p.series, visRange, priceRange, areaH, p.color, p.width ?? p.lineWidth ?? 1.8);
     }
 
     // 3. Horizontal Lines
+    const chartW = this.getChartArea().w;
     for (const h of (res.hlines || [])) {
       if (h.value >= priceRange.min && h.value <= priceRange.max) {
         const y = this.priceToY(h.value, priceRange, areaH);
@@ -4450,14 +4702,34 @@ class ChartPane {
         if (h.dashed) ctx.setLineDash([4, 4]);
         ctx.beginPath();
         ctx.moveTo(0, y);
-        ctx.lineTo(this.getChartArea().w, y);
+        ctx.lineTo(chartW, y);
         ctx.stroke();
+        if (h.label || h.title) {
+          ctx.fillStyle = h.color || '#94a3b8';
+          ctx.font = '9px JetBrains Mono, monospace';
+          ctx.textAlign = 'right';
+          ctx.fillText(h.label || h.title, chartW - 6, y - 3);
+        }
         ctx.restore();
       }
     }
 
-    // 4. Vertical Milestone Lines (e.g. Halvings, Milestones)
+    // 4. Vertical Milestone Lines & 2-pt line.new segments
     for (const l of (res.lines || [])) {
+      if (l.x1 !== undefined && l.y1 !== undefined && l.x2 !== undefined && l.y2 !== undefined) {
+        if (Math.max(l.x1, l.x2) < visRange.start || Math.min(l.x1, l.x2) > visRange.end) continue;
+        ctx.save();
+        ctx.strokeStyle = l.color || '#3b82f6';
+        ctx.lineWidth = l.width || 1.6;
+        if (l.style === 'dashed') ctx.setLineDash([6, 4]);
+        else if (l.style === 'dotted') ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(this.barIndexToX(l.x1), this.priceToY(l.y1, priceRange, areaH));
+        ctx.lineTo(this.barIndexToX(l.x2), this.priceToY(l.y2, priceRange, areaH));
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
       let bIdx = l.barIndex;
       if (bIdx === undefined && l.time) {
         bIdx = this.timeToBarIndex(l.time);
@@ -4529,35 +4801,54 @@ class ChartPane {
     }
 
     // 6. Shapes / Signals
+    const drawShapeAt = (shp, barIdx) => {
+      const c = candles[barIdx];
+      if (!c) return;
+      const x = this.barIndexToX(barIdx);
+      const isAbove = shp.location === 'abovebar' || shp.location === 'top';
+      const y = this.priceToY(shp.price !== undefined ? shp.price : (isAbove ? c.high : c.low), priceRange, areaH);
+      const targetY = shp.price !== undefined ? y : (isAbove ? y - 16 : y + 16);
+
+      ctx.fillStyle = shp.color || '#10b981';
+      ctx.beginPath();
+      if (shp.shape === 'circle') {
+        ctx.arc(x, targetY, 4.2, 0, Math.PI * 2);
+      } else if (shp.shape === 'diamond') {
+        ctx.moveTo(x, targetY - 5);
+        ctx.lineTo(x + 5, targetY);
+        ctx.lineTo(x, targetY + 5);
+        ctx.lineTo(x - 5, targetY);
+        ctx.closePath();
+      } else if (shp.shape === 'triangledown' || (!shp.shape && isAbove)) {
+        ctx.moveTo(x, targetY + 6);
+        ctx.lineTo(x - 5, targetY - 4);
+        ctx.lineTo(x + 5, targetY - 4);
+        ctx.closePath();
+      } else {
+        ctx.moveTo(x, targetY - 6);
+        ctx.lineTo(x - 5, targetY + 4);
+        ctx.lineTo(x + 5, targetY + 4);
+        ctx.closePath();
+      }
+      ctx.fill();
+
+      if (shp.text) {
+        ctx.font = '10px JetBrains Mono, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(shp.text, x, isAbove ? targetY - 8 : targetY + 16);
+      }
+    };
+
     for (const shp of (res.shapes || [])) {
       ctx.save();
-      for (let i = visRange.start; i <= visRange.end; i++) {
-        if (shp.conditions && shp.conditions[i]) {
-          const x = this.barIndexToX(i);
-          const c = candles[i];
-          const isAbove = shp.location === 'abovebar';
-          const y = this.priceToY(isAbove ? c.high : c.low, priceRange, areaH);
-          const targetY = isAbove ? y - 16 : y + 16;
-
-          ctx.fillStyle = shp.color;
-          ctx.beginPath();
-          if (isAbove) {
-            ctx.moveTo(x, targetY + 6);
-            ctx.lineTo(x - 5, targetY - 4);
-            ctx.lineTo(x + 5, targetY - 4);
-          } else {
-            ctx.moveTo(x, targetY - 6);
-            ctx.lineTo(x - 5, targetY + 4);
-            ctx.lineTo(x + 5, targetY + 4);
-          }
-          ctx.closePath();
-          ctx.fill();
-
-          if (shp.text) {
-            ctx.font = '10px JetBrains Mono, monospace';
-            ctx.textAlign = 'center';
-            ctx.fillText(shp.text, x, isAbove ? targetY - 8 : targetY + 16);
-          }
+      if (Array.isArray(shp.conditions)) {
+        for (let i = visRange.start; i <= visRange.end; i++) {
+          if (shp.conditions[i]) drawShapeAt(shp, i);
+        }
+      } else {
+        const idx = shp.index ?? shp.barIndex;
+        if (idx !== undefined && idx >= visRange.start && idx <= visRange.end) {
+          drawShapeAt(shp, idx);
         }
       }
       ctx.restore();
@@ -4618,9 +4909,6 @@ class ChartPane {
         barIndex: bIdx,
         time: pts[1].time
       });
-      if (d.points.length === 2 && !isPreview) {
-        d.points.push({ barIndex: bIdx, time: pts[1].time, price: stopP });
-      }
     }
 
     if (toolType === 'trendline' && pts.length >= 2) {
@@ -4631,11 +4919,15 @@ class ChartPane {
     } else if (toolType === 'ray' && pts.length >= 2) {
       const dx = pts[1].x - pts[0].x;
       const dy = pts[1].y - pts[0].y;
-      const factor = 40;
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      ctx.lineTo(pts[0].x + dx * factor, pts[0].y + dy * factor);
-      ctx.stroke();
+      const len = Math.hypot(dx, dy);
+      if (len > 0.001) {
+        const rayLen = Math.max(this.width || 1200, this.height || 900) * 3;
+        const factor = rayLen / len;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        ctx.lineTo(pts[0].x + dx * factor, pts[0].y + dy * factor);
+        ctx.stroke();
+      }
     } else if (toolType === 'horizontal' && pts.length >= 1) {
       const y = pts[0].y;
       ctx.beginPath();
@@ -4733,7 +5025,12 @@ class ChartPane {
       }
       ctx.stroke();
     } else if (toolType === 'text' && pts.length >= 1) {
-      ctx.fillStyle = color;
+      const hasExplicitCol = !!(style.color || d.color);
+      const defaultTextCol = this._isLightTheme() ? '#0f172a' : '#f8fafc';
+      const txtCol = hasExplicitCol
+        ? (this._isLightTheme() && color.toLowerCase() === '#f8fafc' ? '#0f172a' : color)
+        : defaultTextCol;
+      ctx.fillStyle = txtCol;
       ctx.font = '12px JetBrains Mono, monospace';
       ctx.fillText(d.text || 'Annotation', pts[0].x, pts[0].y);
     } else if (toolType === 'channel' && pts.length >= 2) {
@@ -4805,34 +5102,29 @@ class ChartPane {
         ctx.fillText(`Ext ${ratio} (${this.formatPrice(lvlPrice)})`, startX + 6, lvlY - 3);
       }
     } else if (toolType === 'avwap' && pts.length >= 1 && candles && candles.length > 0) {
-      const anchorTime = pts[0].time || (candles[pts[0].barIndex] ? candles[pts[0].barIndex].time : 0);
-      let anchorIdx = 0;
-      for (let i = 0; i < candles.length; i++) {
-        if (candles[i].time >= anchorTime) {
-          anchorIdx = i;
-          break;
+      const anchorTime = pts[0].time || (candles[Math.max(0, Math.min(candles.length - 1, pts[0].barIndex || 0))]?.time || 0);
+      if (anchorTime <= candles[candles.length - 1].time) {
+        const anchorIdx = Math.max(0, Math.min(candles.length - 1, this.timeToBarIndex(anchorTime)));
+        let cumVol = 0;
+        let cumTypicalVol = 0;
+        ctx.strokeStyle = style.color || '#00e5ff';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        let started = false;
+
+        for (let i = anchorIdx; i < candles.length; i++) {
+          const c = candles[i];
+          const vol = c.volume || 1;
+          const hlc3 = (c.high + c.low + c.close) / 3;
+          cumVol += vol;
+          cumTypicalVol += hlc3 * vol;
+          const avwapPrice = cumTypicalVol / (cumVol || 1);
+          const x = this.barIndexToX(i);
+          const y = this.priceToY(avwapPrice, priceRange, areaH);
+          if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
         }
+        if (started) ctx.stroke();
       }
-
-      let cumVol = 0;
-      let cumTypicalVol = 0;
-      ctx.strokeStyle = style.color || '#00e5ff';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      let started = false;
-
-      for (let i = anchorIdx; i < candles.length; i++) {
-        const c = candles[i];
-        const vol = c.volume || 1;
-        const hlc3 = (c.high + c.low + c.close) / 3;
-        cumVol += vol;
-        cumTypicalVol += hlc3 * vol;
-        const avwapPrice = cumTypicalVol / (cumVol || 1);
-        const x = this.barIndexToX(i);
-        const y = this.priceToY(avwapPrice, priceRange, areaH);
-        if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
-      }
-      ctx.stroke();
 
       // Anchor icon
       ctx.fillStyle = '#00e5ff';
@@ -4878,8 +5170,9 @@ class ChartPane {
     const yTarget = this.priceToY(targetP, priceRange, areaH);
     const yStop = this.priceToY(stopP, priceRange, areaH);
 
-    const rewardPct = Math.abs((targetP - entryP) / entryP) * 100;
-    const riskPct = Math.abs((entryP - stopP) / entryP) * 100;
+    const denomP = Math.abs(entryP) > 1e-12 ? entryP : 1;
+    const rewardPct = Math.abs((targetP - entryP) / denomP) * 100;
+    const riskPct = Math.abs((entryP - stopP) / denomP) * 100;
     const rr = riskPct > 0 ? (rewardPct / riskPct).toFixed(2) : '1.0';
 
     // Target Box (Green)
@@ -4929,7 +5222,7 @@ class ChartPane {
     ctx.strokeRect(left, top, w, h);
 
     const priceDiff = p2.price - p1.price;
-    const pctDiff = ((priceDiff) / p1.price) * 100;
+    const pctDiff = Math.abs(p1.price) > 1e-12 ? ((priceDiff) / p1.price) * 100 : 0;
     const barsDiff = Math.abs(p2.barIndex - p1.barIndex);
 
     const theme = this.options.theme || {};
@@ -4961,6 +5254,7 @@ class ChartPane {
     const ctx = this.ctx;
     const chartW = this.getChartArea().w;
     this._tradeHandles = [];
+    ctx.save();
 
     for (const t of this.openTrades) {
       if (t.symbol !== this.options.symbol) continue;
@@ -4974,95 +5268,107 @@ class ChartPane {
 
       // Entry line
       const yEntry = this.priceToY(entryPrice, priceRange, areaH);
-      ctx.strokeStyle = '#3b82f6';
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.moveTo(0, yEntry);
-      ctx.lineTo(chartW, yEntry);
-      ctx.stroke();
+      if (yEntry >= -2 && yEntry <= areaH + 2) {
+        ctx.strokeStyle = '#3b82f6';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(0, yEntry);
+        ctx.lineTo(chartW, yEntry);
+        ctx.stroke();
 
-      ctx.fillStyle = '#3b82f6';
-      ctx.font = 'bold 10px JetBrains Mono, monospace';
-      ctx.fillText(`ORDER #${t.id} ${t.side} @ ${this.formatPrice(entryPrice)}`, 10, yEntry - 5);
+        ctx.fillStyle = '#3b82f6';
+        ctx.font = 'bold 10px JetBrains Mono, monospace';
+        ctx.fillText(`ORDER #${t.id} ${t.side} @ ${this.formatPrice(entryPrice)}`, 10, yEntry - 5);
+      }
 
       // Take Profit (interactive draggable pill)
       if (tpPrice) {
         const yTp = this.priceToY(tpPrice, priceRange, areaH);
-        ctx.strokeStyle = '#10b981';
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        ctx.moveTo(0, yTp);
-        ctx.lineTo(chartW, yTp);
-        ctx.stroke();
+        if (yTp >= 0 && yTp <= areaH) {
+          ctx.strokeStyle = '#10b981';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(0, yTp);
+          ctx.lineTo(chartW, yTp);
+          ctx.stroke();
 
-        const tpDiff = isLong ? (tpPrice - entryPrice) : (entryPrice - tpPrice);
-        const tpPct = ((tpDiff / entryPrice) * 100);
-        const tpPnl = tpDiff * amount;
-        const tpText = `TP ${this.formatPrice(tpPrice)} | +$${Math.abs(tpPnl).toFixed(2)} (+${Math.abs(tpPct).toFixed(2)}%) ⇕`;
+          const tpDiff = isLong ? (tpPrice - entryPrice) : (entryPrice - tpPrice);
+          const tpPct = ((tpDiff / entryPrice) * 100);
+          const tpPnl = tpDiff * amount;
+          const tpSign = tpPnl >= 0 ? '+' : '-';
+          const tpPctSign = tpPct >= 0 ? '+' : '-';
+          const tpText = `TP ${this.formatPrice(tpPrice)} | ${tpSign}$${Math.abs(tpPnl).toFixed(2)} (${tpPctSign}${Math.abs(tpPct).toFixed(2)}%) ⇕`;
 
-        ctx.font = 'bold 10px JetBrains Mono, monospace';
-        const txtW = ctx.measureText(tpText).width + 16;
-        const pillX = Math.max(10, chartW - txtW - 12);
+          ctx.font = 'bold 10px JetBrains Mono, monospace';
+          const txtW = ctx.measureText(tpText).width + 16;
+          const pillX = Math.max(10, chartW - txtW - 12);
 
-        ctx.fillStyle = 'rgba(16, 185, 129, 0.9)';
-        this._roundRect(ctx, pillX, yTp - 10, txtW, 20, 4, true, false);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(tpText, pillX + 8, yTp + 4);
+          ctx.fillStyle = tpPnl >= 0 ? 'rgba(16, 185, 129, 0.9)' : 'rgba(239, 68, 68, 0.9)';
+          this._roundRect(ctx, pillX, yTp - 10, txtW, 20, 4, true, false);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(tpText, pillX + 8, yTp + 4);
 
-        this._tradeHandles.push({
-          tradeId: t.id,
-          trade: t,
-          type: 'tp',
-          y: yTp,
-          x: pillX,
-          width: txtW,
-          height: 20
-        });
+          this._tradeHandles.push({
+            tradeId: t.id,
+            trade: t,
+            type: 'tp',
+            y: yTp,
+            x: pillX,
+            width: txtW,
+            height: 20
+          });
+        }
       }
 
       // Stop Loss (interactive draggable pill)
       if (slPrice) {
         const ySl = this.priceToY(slPrice, priceRange, areaH);
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        ctx.moveTo(0, ySl);
-        ctx.lineTo(chartW, ySl);
-        ctx.stroke();
+        if (ySl >= 0 && ySl <= areaH) {
+          ctx.strokeStyle = '#ef4444';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(0, ySl);
+          ctx.lineTo(chartW, ySl);
+          ctx.stroke();
 
-        const slDiff = isLong ? (entryPrice - slPrice) : (slPrice - entryPrice);
-        const slPct = ((slDiff / entryPrice) * 100);
-        const slPnl = slDiff * amount;
-        const slText = `SL ${this.formatPrice(slPrice)} | -$${Math.abs(slPnl).toFixed(2)} (-${Math.abs(slPct).toFixed(2)}%) ⇕`;
+          const slDiff = isLong ? (slPrice - entryPrice) : (entryPrice - slPrice);
+          const slPct = ((slDiff / entryPrice) * 100);
+          const slPnl = slDiff * amount;
+          const slSign = slPnl >= 0 ? '+' : '-';
+          const slPctSign = slPct >= 0 ? '+' : '-';
+          const slText = `SL ${this.formatPrice(slPrice)} | ${slSign}$${Math.abs(slPnl).toFixed(2)} (${slPctSign}${Math.abs(slPct).toFixed(2)}%) ⇕`;
 
-        ctx.font = 'bold 10px JetBrains Mono, monospace';
-        const txtW = ctx.measureText(slText).width + 16;
-        const pillX = Math.max(10, chartW - txtW - 12);
+          ctx.font = 'bold 10px JetBrains Mono, monospace';
+          const txtW = ctx.measureText(slText).width + 16;
+          const pillX = Math.max(10, chartW - txtW - 12);
 
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.9)';
-        this._roundRect(ctx, pillX, ySl - 10, txtW, 20, 4, true, false);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(slText, pillX + 8, ySl + 4);
+          ctx.fillStyle = slPnl <= 0 ? 'rgba(239, 68, 68, 0.9)' : 'rgba(16, 185, 129, 0.9)';
+          this._roundRect(ctx, pillX, ySl - 10, txtW, 20, 4, true, false);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(slText, pillX + 8, ySl + 4);
 
-        this._tradeHandles.push({
-          tradeId: t.id,
-          trade: t,
-          type: 'sl',
-          y: ySl,
-          x: pillX,
-          width: txtW,
-          height: 20
-        });
+          this._tradeHandles.push({
+            tradeId: t.id,
+            trade: t,
+            type: 'sl',
+            y: ySl,
+            x: pillX,
+            width: txtW,
+            height: 20
+          });
+        }
       }
     }
+    ctx.restore();
   }
 
   _renderAlertLines(priceRange, areaH) {
     const ctx = this.ctx;
     const chartW = this.getChartArea().w;
+    ctx.save();
 
     for (const a of this.activeAlerts) {
       if (a.symbol !== this.options.symbol || !a.active) continue;
@@ -5085,7 +5391,7 @@ class ChartPane {
       ctx.textAlign = 'right';
       ctx.fillText(`🔔 ALERT ${this.formatPrice(targetP)}`, chartW - 8, y - 4);
     }
-    ctx.setLineDash([]);
+    ctx.restore();
   }
 
   _drawRefHLine(y, chartW) {
@@ -5425,6 +5731,8 @@ class ChartPane {
       const indKey = `${ind.id || ind.type}_${JSON.stringify(ind.params || {})}`;
 
       ctx.save();
+      ctx.fillStyle = theme.bgCanvas || '#0b0e14';
+      ctx.fillRect(0, topY, chartW, h);
 
       if (ind.type === 'RSI') {
         let rsiVals = cache.subpanes.get(indKey);
@@ -5462,7 +5770,7 @@ class ChartPane {
         let started = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const val = rsiVals[i];
-          if (val === null || isNaN(val)) continue;
+          if (val === null || isNaN(val)) { started = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(val, 0, 100, topY, botY, h, ind);
           if (!started) { ctx.moveTo(x, y); started = true; }
@@ -5575,7 +5883,7 @@ class ChartPane {
         ctx.beginPath();
         let startedM = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
-          if (res.macd[i] === null || isNaN(res.macd[i])) continue;
+          if (res.macd[i] === null || isNaN(res.macd[i])) { startedM = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(res.macd[i], -maxVal, maxVal, topY, botY, h, ind);
           if (!startedM) { ctx.moveTo(x, y); startedM = true; }
@@ -5589,7 +5897,7 @@ class ChartPane {
         ctx.beginPath();
         let startedS = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
-          if (res.signal[i] === null || isNaN(res.signal[i])) continue;
+          if (res.signal[i] === null || isNaN(res.signal[i])) { startedS = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(res.signal[i], -maxVal, maxVal, topY, botY, h, ind);
           if (!startedS) { ctx.moveTo(x, y); startedS = true; }
@@ -5628,7 +5936,7 @@ class ChartPane {
         let startedK = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = srsi.k[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) { startedK = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, 0, 100, topY, botY, h, ind);
           if (!startedK) { ctx.moveTo(x, y); startedK = true; } else { ctx.lineTo(x, y); }
@@ -5642,7 +5950,7 @@ class ChartPane {
         let startedD = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = srsi.d[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) { startedD = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, 0, 100, topY, botY, h, ind);
           if (!startedD) { ctx.moveTo(x, y); startedD = true; } else { ctx.lineTo(x, y); }
@@ -5669,7 +5977,7 @@ class ChartPane {
         let started = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = atrVals[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) { started = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, bounds.min, bounds.max, topY, botY, h, ind);
           if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
@@ -5696,7 +6004,7 @@ class ChartPane {
         let started = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = obvVals[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) { started = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, bounds.min, bounds.max, topY, botY, h, ind);
           if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
@@ -5718,7 +6026,7 @@ class ChartPane {
         const y20 = this._getSubpaneValY(20, 0, 100, topY, botY, h, ind);
         const y50 = this._getSubpaneValY(50, 0, 100, topY, botY, h, ind);
 
-        ctx.strokeStyle = theme.gridColor || '#334155';
+        ctx.strokeStyle = theme.refLine || theme.gridColor || '#334155';
         ctx.setLineDash([3, 3]);
         this._drawRefHLine(y80, chartW);
         this._drawRefHLine(y50, chartW);
@@ -5734,7 +6042,7 @@ class ChartPane {
         let startedK = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = stoch.k[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) { startedK = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, 0, 100, topY, botY, h, ind);
           if (!startedK) { ctx.moveTo(x, y); startedK = true; } else { ctx.lineTo(x, y); }
@@ -5748,7 +6056,7 @@ class ChartPane {
         let startedD = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = stoch.d[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) { startedD = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, 0, 100, topY, botY, h, ind);
           if (!startedD) { ctx.moveTo(x, y); startedD = true; } else { ctx.lineTo(x, y); }
@@ -5806,7 +6114,7 @@ class ChartPane {
           let started = false;
           for (let i = visRange.start; i <= visRange.end; i++) {
             const v = series[i];
-            if (v === null || isNaN(v)) continue;
+            if (v === null || isNaN(v)) { started = false; continue; }
             const x = this.barIndexToX(i);
             const y = this._getSubpaneValY(v, bounds.min, bounds.max, topY, botY, h, ind);
             if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
@@ -5833,7 +6141,7 @@ class ChartPane {
         const ym100 = this._getSubpaneValY(-100, -250, 250, topY, botY, h, ind);
         const y0 = this._getSubpaneValY(0, -250, 250, topY, botY, h, ind);
 
-        ctx.strokeStyle = theme.gridColor || '#334155';
+        ctx.strokeStyle = theme.refLine || theme.gridColor || '#334155';
         ctx.setLineDash([3, 3]);
         this._drawRefHLine(y100, chartW);
         this._drawRefHLine(y0, chartW);
@@ -5846,7 +6154,7 @@ class ChartPane {
         let started = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = cciVals[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) { started = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, -250, 250, topY, botY, h, ind);
           if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
@@ -5868,7 +6176,7 @@ class ChartPane {
         const y50 = this._getSubpaneValY(-50, -100, 0, topY, botY, h, ind);
         const y80 = this._getSubpaneValY(-80, -100, 0, topY, botY, h, ind);
 
-        ctx.strokeStyle = theme.gridColor || '#334155';
+        ctx.strokeStyle = theme.refLine || theme.gridColor || '#334155';
         ctx.setLineDash([3, 3]);
         this._drawRefHLine(y20, chartW);
         this._drawRefHLine(y50, chartW);
@@ -5881,7 +6189,7 @@ class ChartPane {
         let started = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = wrVals[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) { started = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, -100, 0, topY, botY, h, ind);
           if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
@@ -5900,7 +6208,7 @@ class ChartPane {
         ctx.clip();
 
         const y25 = this._getSubpaneValY(25, 0, 100, topY, botY, h, ind);
-        ctx.strokeStyle = theme.gridColor || '#334155';
+        ctx.strokeStyle = theme.refLine || theme.gridColor || '#334155';
         ctx.setLineDash([3, 3]);
         this._drawRefHLine(y25, chartW);
 
@@ -5912,7 +6220,7 @@ class ChartPane {
         let stPlus = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = res.plusDI[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) { stPlus = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, 0, 100, topY, botY, h, ind);
           if (!stPlus) { ctx.moveTo(x, y); stPlus = true; } else { ctx.lineTo(x, y); }
@@ -5926,7 +6234,7 @@ class ChartPane {
         let stMin = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = res.minusDI[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) { stMin = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, 0, 100, topY, botY, h, ind);
           if (!stMin) { ctx.moveTo(x, y); stMin = true; } else { ctx.lineTo(x, y); }
@@ -5940,7 +6248,7 @@ class ChartPane {
         let stAdx = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = res.adx[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) { stAdx = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, 0, 100, topY, botY, h, ind);
           if (!stAdx) { ctx.moveTo(x, y); stAdx = true; } else { ctx.lineTo(x, y); }
@@ -5960,7 +6268,7 @@ class ChartPane {
 
         const y80 = this._getSubpaneValY(80, 0, 100, topY, botY, h, ind);
         const y20 = this._getSubpaneValY(20, 0, 100, topY, botY, h, ind);
-        ctx.strokeStyle = theme.gridColor || '#334155';
+        ctx.strokeStyle = theme.refLine || theme.gridColor || '#334155';
         ctx.setLineDash([3, 3]);
         this._drawRefHLine(y80, chartW);
         this._drawRefHLine(y20, chartW);
@@ -5974,7 +6282,7 @@ class ChartPane {
         let started = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = mfiVals[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) { started = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, 0, 100, topY, botY, h, ind);
           if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
@@ -5997,7 +6305,7 @@ class ChartPane {
         ctx.clip();
 
         const yZero = this._getSubpaneValY(0, -maxVal, maxVal, topY, botY, h, ind);
-        ctx.strokeStyle = theme.gridColor || '#334155';
+        ctx.strokeStyle = theme.refLine || theme.gridColor || '#334155';
         ctx.beginPath();
         ctx.moveTo(0, yZero);
         ctx.lineTo(chartW, yZero);
@@ -6027,7 +6335,7 @@ class ChartPane {
         ctx.clip();
 
         const yZero = this._getSubpaneValY(0, -0.5, 0.5, topY, botY, h, ind);
-        ctx.strokeStyle = theme.gridColor || '#334155';
+        ctx.strokeStyle = theme.refLine || theme.gridColor || '#334155';
         ctx.beginPath();
         ctx.moveTo(0, yZero);
         ctx.lineTo(chartW, yZero);
@@ -6039,7 +6347,7 @@ class ChartPane {
         let started = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = cmfVals[i];
-          if (v === null || isNaN(v)) continue;
+          if (v === null || isNaN(v)) { started = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, -0.5, 0.5, topY, botY, h, ind);
           if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
@@ -6098,19 +6406,26 @@ class ChartPane {
         ctx.lineWidth = 1.8;
         ctx.beginPath();
         let started = false;
+        let firstX = 0;
+        let lastX = 0;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const v = res.values[i];
-          if (v === undefined || isNaN(v)) continue;
+          if (v === null || v === undefined || isNaN(v)) { started = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(v, bounds.min, bounds.max, topY, botY, h, ind);
-          if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+          if (!started) {
+            firstX = x;
+            ctx.moveTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+          lastX = x;
         }
         ctx.stroke();
 
         // Shaded area
         if (started) {
-          const lastX = this.barIndexToX(visRange.end);
-          const firstX = this.barIndexToX(visRange.start);
           ctx.lineTo(lastX, botY);
           ctx.lineTo(firstX, botY);
           ctx.closePath();
@@ -6145,7 +6460,7 @@ class ChartPane {
         let started = false;
         for (let i = visRange.start; i <= visRange.end; i++) {
           const r = res.ratios[i];
-          if (r === undefined || isNaN(r)) continue;
+          if (r === null || r === undefined || isNaN(r)) { started = false; continue; }
           const x = this.barIndexToX(i);
           const y = this._getSubpaneValY(r, bounds.min, bounds.max, topY, botY, h, ind);
           if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
@@ -6187,7 +6502,29 @@ class ChartPane {
       else if (type === 'CVD_ABSORPTION') res = IndicatorsEngine.calculateCvdAbsorption(candles, p);
       else if (type === 'VOL_SQUEEZE') res = IndicatorsEngine.calculateVolatilitySqueeze(candles, p, this._futuresMetrics);
       else if (type === 'MC_B') res = IndicatorsEngine.calculateMarketCipherB(candles, p);
-      else if (type === 'CUSTOM' && ind.code) res = IndicatorsEngine.runCustomScript(ind.code, candles, p);
+      else if (type === 'CUSTOM' && ind.code) {
+        const canRunAsync = typeof Worker !== 'undefined' && typeof IndicatorsEngine.runCustomScriptAsync === 'function';
+        if (canRunAsync) {
+          const fullKey = `${cache.key}_${cacheKey}`;
+          if (!this._customScriptPending.has(fullKey)) {
+            this._customScriptPending.set(fullKey, true);
+            const targetCacheKey = cache.key;
+            IndicatorsEngine.runCustomScriptAsync(ind.code, candles, p)
+              .then((asyncRes) => {
+                this._customScriptPending.delete(fullKey);
+                if (!this._destroyed && this._indCache && this._indCache.key === targetCacheKey && asyncRes) {
+                  this._indCache.subpanes.set(cacheKey, asyncRes);
+                  this.scheduleRender();
+                }
+              })
+              .catch(() => {
+                this._customScriptPending.delete(fullKey);
+              });
+          }
+          return null;
+        }
+        res = IndicatorsEngine.runCustomScript(ind.code, candles, p);
+      }
       if (res) {
         cache.subpanes.set(cacheKey, res);
       }
@@ -6248,6 +6585,7 @@ class ChartPane {
     // 3. Reference Horizontal Lines
     for (const hl of (res.hlines || [])) {
       const y = this._getSubpaneValY(hl.value, bounds.min, bounds.max, topY, botY, h, ind);
+      ctx.save();
       ctx.strokeStyle = hl.color || theme.refLine || '#475569';
       ctx.setLineDash(hl.dashed ? [3, 3] : []);
       ctx.beginPath();
@@ -6256,7 +6594,41 @@ class ChartPane {
       ctx.stroke();
       ctx.fillStyle = hl.color || theme.textColor || '#64748b';
       ctx.font = '9px JetBrains Mono, monospace';
-      ctx.fillText(hl.label || String(hl.value), chartW - 42, y - 2);
+      ctx.textAlign = 'right';
+      ctx.fillText(hl.label || String(hl.value), chartW - 6, y - 3);
+      ctx.restore();
+    }
+
+    // 3.1. Script lines (2-pt line.new or vertical markers)
+    for (const l of (res.lines || [])) {
+      if (l.x1 !== undefined && l.y1 !== undefined && l.x2 !== undefined && l.y2 !== undefined) {
+        if (Math.max(l.x1, l.x2) < visRange.start || Math.min(l.x1, l.x2) > visRange.end) continue;
+        ctx.save();
+        ctx.strokeStyle = l.color || '#3b82f6';
+        ctx.lineWidth = l.width || 1.4;
+        if (l.style === 'dashed') ctx.setLineDash([5, 4]);
+        else if (l.style === 'dotted') ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(this.barIndexToX(l.x1), this._getSubpaneValY(l.y1, bounds.min, bounds.max, topY, botY, h, ind));
+        ctx.lineTo(this.barIndexToX(l.x2), this._getSubpaneValY(l.y2, bounds.min, bounds.max, topY, botY, h, ind));
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        const bIdx = l.barIndex ?? (l.time ? this.timeToBarIndex(l.time) : undefined);
+        if (bIdx !== undefined && bIdx >= visRange.start && bIdx <= visRange.end) {
+          const x = this.barIndexToX(bIdx);
+          ctx.save();
+          ctx.strokeStyle = l.color || '#f97316';
+          ctx.lineWidth = l.width || 1.5;
+          if (l.style === 'dashed') ctx.setLineDash([5, 4]);
+          else if (l.style === 'dotted') ctx.setLineDash([2, 3]);
+          ctx.beginPath();
+          ctx.moveTo(x, topY);
+          ctx.lineTo(x, botY);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
     }
 
     // 3.5 Specialized Histograms & Multi-Layer Waves (CVD_ABSORPTION / VOL_SQUEEZE / MC_B)
@@ -6420,13 +6792,13 @@ class ChartPane {
     // 4. Script Plots
     for (const p of (res.plots || [])) {
       ctx.strokeStyle = p.color || '#3b82f6';
-      ctx.lineWidth = p.width || 1.8;
+      ctx.lineWidth = p.width ?? p.lineWidth ?? 1.8;
       ctx.setLineDash([]);
       ctx.beginPath();
       let started = false;
       for (let i = visRange.start; i <= visRange.end; i++) {
         const val = p.series[i];
-        if (val === null || isNaN(val)) continue;
+        if (val === null || val === undefined || isNaN(val)) { started = false; continue; }
         const x = this.barIndexToX(i);
         const y = this._getSubpaneValY(val, bounds.min, bounds.max, topY, botY, h, ind);
         if (!started) { ctx.moveTo(x, y); started = true; }
@@ -6435,41 +6807,54 @@ class ChartPane {
       ctx.stroke();
     }
 
-    // 5. Signal Shapes (Triangles, Diamonds, Circles, Text)
+    // 5. Signal Shapes (Triangles, Diamonds, Circles, Cross, Text)
+    const drawSubShapeAt = (shp, barIdx) => {
+      const x = this.barIndexToX(barIdx);
+      const isTop = shp.location === 'abovebar' || shp.location === 'top';
+      const y = shp.price !== undefined
+        ? this._getSubpaneValY(shp.price, bounds.min, bounds.max, topY, botY, h, ind)
+        : (isTop ? topY + 16 : botY - 16);
+      ctx.save();
+      ctx.fillStyle = shp.color || '#10b981';
+      ctx.beginPath();
+      if (shp.shape === 'triangleup') {
+        ctx.moveTo(x, y - 6);
+        ctx.lineTo(x - 5, y + 4);
+        ctx.lineTo(x + 5, y + 4);
+        ctx.closePath();
+      } else if (shp.shape === 'triangledown') {
+        ctx.moveTo(x, y + 6);
+        ctx.lineTo(x - 5, y - 4);
+        ctx.lineTo(x + 5, y - 4);
+        ctx.closePath();
+      } else if (shp.shape === 'diamond') {
+        ctx.moveTo(x, y - 5);
+        ctx.lineTo(x + 5, y);
+        ctx.lineTo(x, y + 5);
+        ctx.lineTo(x - 5, y);
+        ctx.closePath();
+      } else {
+        ctx.arc(x, y, 4, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      if (shp.text) {
+        ctx.font = '9px JetBrains Mono, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = shp.color || '#10b981';
+        ctx.fillText(shp.text, x, isTop ? y - 8 : y + 14);
+      }
+      ctx.restore();
+    };
+
     for (const shp of (res.shapes || [])) {
-      for (let i = visRange.start; i <= visRange.end; i++) {
-        if (shp.conditions && shp.conditions[i]) {
-          const x = this.barIndexToX(i);
-          const isTop = shp.location === 'abovebar' || shp.location === 'top';
-          const y = isTop ? topY + 16 : botY - 16;
-          ctx.save();
-          ctx.fillStyle = shp.color || '#10b981';
-          ctx.beginPath();
-          if (shp.shape === 'triangleup') {
-            ctx.moveTo(x, y - 6);
-            ctx.lineTo(x - 5, y + 4);
-            ctx.lineTo(x + 5, y + 4);
-          } else if (shp.shape === 'triangledown') {
-            ctx.moveTo(x, y + 6);
-            ctx.lineTo(x - 5, y - 4);
-            ctx.lineTo(x + 5, y - 4);
-          } else if (shp.shape === 'diamond') {
-            ctx.moveTo(x, y - 5);
-            ctx.lineTo(x + 5, y);
-            ctx.lineTo(x, y + 5);
-            ctx.lineTo(x - 5, y);
-          } else {
-            ctx.arc(x, y, 4, 0, Math.PI * 2);
-          }
-          ctx.closePath();
-          ctx.fill();
-          if (shp.text) {
-            ctx.font = '9px JetBrains Mono, monospace';
-            ctx.textAlign = 'center';
-            ctx.fillStyle = shp.color || '#10b981';
-            ctx.fillText(shp.text, x, isTop ? y - 8 : y + 14);
-          }
-          ctx.restore();
+      if (Array.isArray(shp.conditions)) {
+        for (let i = visRange.start; i <= visRange.end; i++) {
+          if (shp.conditions[i]) drawSubShapeAt(shp, i);
+        }
+      } else {
+        const idx = shp.index ?? shp.barIndex;
+        if (idx !== undefined && idx >= visRange.start && idx <= visRange.end) {
+          drawSubShapeAt(shp, idx);
         }
       }
     }
@@ -6580,12 +6965,16 @@ class ChartPane {
         ctx.font = '9px JetBrains Mono, monospace';
 
         const steps = Math.max(2, Math.min(4, Math.floor(subH / 32)));
+        const isFunding = sp && String(sp.type || '').toUpperCase().includes('FUNDING');
         for (let i = 1; i < steps; i++) {
           const y = subY + Math.floor((subH / steps) * i);
           const val = this._getSubpaneYVal(y, bounds.min, bounds.max, layout.topY, layout.botY, subH, sp);
           let valStr;
-          if (Math.abs(val) >= 1000) valStr = Math.round(val).toLocaleString();
-          else if (Math.abs(val) >= 10) valStr = val.toFixed(1);
+          const absV = Math.abs(val);
+          if (isFunding) valStr = `${(val * 100).toFixed(4)}%`;
+          else if (absV >= 1000) valStr = Math.round(val).toLocaleString();
+          else if (absV >= 10) valStr = val.toFixed(1);
+          else if (absV > 0 && absV < 0.05) valStr = val.toFixed(4);
           else valStr = val.toFixed(2);
           ctx.fillText(valStr, scaleX + 6, y + 3);
         }
@@ -6596,24 +6985,13 @@ class ChartPane {
 
   _getBarCountdownText(lastBarTime) {
     if (!lastBarTime) return null;
-    const intervalMap = {
-      '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800, '45m': 2700,
-      '1h': 3600, '2h': 7200, '3h': 10800, '4h': 14400, '6h': 21600, '12h': 43200,
-      '1d': 86400, '1D': 86400,
-      '3d': 259200, '3D': 259200,
-      '5d': 432000, '5D': 432000,
-      '1w': 604800, '1W': 604800,
-      '2w': 1209600, '2W': 1209600,
-      '1M': 2592000,
-      '3M': 7776000,
-      '6M': 15552000,
-      '1y': 31536000, '1Y': 31536000
-    };
-    const sec = intervalMap[this.options.interval] || 3600;
+    const sec = this._getIntervalSeconds();
     const nowSec = Math.floor(Date.now() / 1000);
     const closeTime = lastBarTime + sec;
     let diff = closeTime - nowSec;
     if (diff < 0) diff = 0;
+    if (diff > sec * 2) return null;
+    diff = Math.min(sec, diff);
     const days = Math.floor(diff / 86400);
     const hours = Math.floor((diff % 86400) / 3600);
     const m = Math.floor((diff % 3600) / 60);
@@ -7098,9 +7476,15 @@ class ChartPane {
             series = IndicatorsEngine.calculateMarketCipherDBSI(candles, params);
             cache.overlays.set(indKey, series);
           }
+          if (!series && ind.type === 'SAR') {
+            series = IndicatorsEngine.parabolicSar(candles, params.step || 0.02, params.maxStep || 0.20);
+            cache.overlays.set(indKey, series);
+          }
           if (!series && ind.type === 'MTF_RADAR') {
             const mtfMap = {};
-            const reqTfs = ['15m', '1h', '4h', '1D', '1W'];
+            const reqTfs = (Array.isArray(params.timeframes) && params.timeframes.length > 0)
+              ? params.timeframes
+              : ['15m', '1h', '4h', '1D', '1W'];
             let mtfSig = `${this.options.interval || ''}`;
             for (const tf of reqTfs) {
               const c = this._getMtfCandles(this.options.symbol, tf);
@@ -7166,7 +7550,12 @@ class ChartPane {
             else if (pos === -1 && tr !== null) valText = `: SHORT${euph} Trail ${this.formatPrice(tr)}${exitStr}${totStr}`;
             else valText = `: FLAT${exitStr}${totStr}`;
           } else if (Array.isArray(series)) {
-            v = series[hoverIdx];
+            const item = series[hoverIdx];
+            if (item && typeof item === 'object' && item.sar !== undefined) {
+              v = item.sar;
+            } else {
+              v = item;
+            }
           } else if (series && typeof series === 'object') {
             if (Array.isArray(series.supertrend)) v = series.supertrend[hoverIdx];
             else if (Array.isArray(series.middle)) v = series.middle[hoverIdx];
@@ -7254,8 +7643,8 @@ class ChartPane {
         html += `
           <div class="legend-ind-row ${it.isHidden ? 'ind-hidden' : ''}" data-id="${this._escapeHtml(it.indId)}" title="${rowTitle}">
             ${paneBadge}
-            <span class="legend-ind-dot" style="background:${it.color}"></span>
-            <span class="legend-ind-name">${this._escapeHtml(it.label)}<b class="legend-ind-val" style="color:${it.color}">${this._escapeHtml(it.valText)}</b></span>
+            <span class="legend-ind-dot" style="background:${this._escapeHtml(it.color)}"></span>
+            <span class="legend-ind-name">${this._escapeHtml(it.label)}<b class="legend-ind-val" style="color:${this._escapeHtml(it.color)}">${this._escapeHtml(it.valText)}</b></span>
             <span class="legend-ind-actions">
               <button class="btn-ind-eye" title="${it.isHidden ? 'გამოჩენა (Unhide)' : 'დამალვა (Hide)'}" data-action="toggle-visibility">${it.isHidden ? ChartPane.ICONS.eyeOff : ChartPane.ICONS.eyeOn}</button>
               <button class="btn-ind-gear" title="პარამეტრები" data-action="settings">${ChartPane.ICONS.gear}</button>
@@ -7933,7 +8322,8 @@ class ChartPane {
     clone.id = `drw_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
     clone.locked = false;
     for (const p of clone.points || []) {
-      p.barIndex = (p.barIndex || 0) + 3;
+      const origBar = this.resolvePointBarIndex(p);
+      p.barIndex = origBar + 3;
       p.time = this.barIndexToTime(p.barIndex);
       p.price = (p.price || 0) * 1.002;
     }
@@ -7949,7 +8339,7 @@ class ChartPane {
     this.contextMenu.className = 'chart-context-menu hidden';
     document.body.appendChild(this.contextMenu);
 
-    this.canvas.addEventListener('contextmenu', (e) => {
+    this._onContextMenuBound = (e) => {
       e.preventDefault();
       const rect = this.canvas.getBoundingClientRect();
       const x = e.clientX - rect.left;
@@ -7983,7 +8373,7 @@ class ChartPane {
         <div class="cmenu-sep"></div>
         <div class="cmenu-item" data-action="copy-price" data-price="${price}">📋 Copy Price (${formattedP})</div>
         <div class="cmenu-item" data-action="reset-autoscale">⟲ Reset Auto-Scale</div>
-        <div class="cmenu-item danger" data-action="clear-drawings">🧹 Clear All Drawings (${this.options.symbol})</div>
+        <div class="cmenu-item danger" data-action="clear-drawings">🧹 Clear All Drawings (${this._escapeHtml(this.options.symbol)})</div>
       `;
 
       this.contextMenu.innerHTML = itemsHtml;
@@ -7995,7 +8385,8 @@ class ChartPane {
       const posY = Math.min(window.innerHeight - menuH - 10, e.clientY);
       this.contextMenu.style.left = `${posX}px`;
       this.contextMenu.style.top = `${posY}px`;
-    });
+    };
+    this.canvas.addEventListener('contextmenu', this._onContextMenuBound);
 
     this.contextMenu.addEventListener('click', (e) => {
       const item = e.target.closest('.cmenu-item');
@@ -8043,9 +8434,12 @@ class ChartPane {
     this._onWinKeyDownBound = (e) => {
       if (e.key === 'Escape') this._hideContextMenu();
       const activeTag = document.activeElement?.tagName;
-      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+      if (document.activeElement?.isContentEditable) return;
 
       if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedDrawing) {
+        const wrapper = this.container?.closest('.chart-pane-wrapper');
+        if (wrapper && !wrapper.classList.contains('active')) return;
         this.deleteSelectedDrawing();
       }
     };
@@ -8099,8 +8493,10 @@ class ChartPane {
   }
 
   destroy() {
+    this._destroyed = true;
     if (this._countdownTimer) clearInterval(this._countdownTimer);
     if (this._resizeObserver) this._resizeObserver.disconnect();
+    if (this._renderRaf) cancelAnimationFrame(this._renderRaf);
     if (this._glideRaf) cancelAnimationFrame(this._glideRaf);
     if (this._resizeRaf) cancelAnimationFrame(this._resizeRaf);
     if (this._longPressTimer) clearTimeout(this._longPressTimer);
@@ -8108,9 +8504,14 @@ class ChartPane {
     if (this.subpaneHeadersContainer && this.subpaneHeadersContainer.parentNode) {
       this.subpaneHeadersContainer.parentNode.removeChild(this.subpaneHeadersContainer);
     }
+    if (this.floatingToolbar && this.floatingToolbar.parentNode) this.floatingToolbar.parentNode.removeChild(this.floatingToolbar);
+    if (this.legendEl && this.legendEl.parentNode) this.legendEl.parentNode.removeChild(this.legendEl);
+    if (this.scaleControls && this.scaleControls.parentNode) this.scaleControls.parentNode.removeChild(this.scaleControls);
+    if (this.replayBanner && this.replayBanner.parentNode) this.replayBanner.parentNode.removeChild(this.replayBanner);
     if (this._onWinClickBound) window.removeEventListener('click', this._onWinClickBound);
     if (this._onWinScrollBound) window.removeEventListener('scroll', this._onWinScrollBound);
     if (this._onWinKeyDownBound) window.removeEventListener('keydown', this._onWinKeyDownBound);
+    if (this._onContextMenuBound) this.canvas.removeEventListener('contextmenu', this._onContextMenuBound);
     if (this._onMouseLeaveBound) this.canvas.removeEventListener('mouseleave', this._onMouseLeaveBound);
     if (this._onMouseDownBound) this.canvas.removeEventListener('mousedown', this._onMouseDownBound);
     if (this._onMouseMoveBound) window.removeEventListener('mousemove', this._onMouseMoveBound);
@@ -8424,14 +8825,15 @@ class ChartPane {
         for (let i = 0; i < this.selectedDrawing.points.length; i++) {
           const sp = this.dragStart.startPoints[i];
           if (sp) {
-            const newBar = (sp.barIndex || 0) + deltaBar;
+            const spBar = this.resolvePointBarIndex(sp);
+            const newBar = spBar + deltaBar;
             this.selectedDrawing.points[i].barIndex = newBar;
             this.selectedDrawing.points[i].time = this.barIndexToTime(newBar);
             this.selectedDrawing.points[i].price = (sp.price || 0) + deltaPrice;
           }
         }
       }
-      this.render();
+      this.scheduleRender();
       return;
     }
 
@@ -8529,6 +8931,13 @@ class ChartPane {
 
     // Normal Crosshair update
     if (x >= 0 && x <= chartArea.w && y >= 0 && y <= this.height) {
+      const rx = Math.round(x);
+      const ry = Math.round(y);
+      const hoverKey = `${rx}_${ry}_${this.hoveredSeparatorIdx}`;
+      if (hoverKey === this._lastHoverStateKey && this.crosshair && this.crosshair.active) {
+        return;
+      }
+      this._lastHoverStateKey = hoverKey;
       const pt = this._resolveChartPoint(x, y);
 
       this.crosshair = {
@@ -8545,14 +8954,15 @@ class ChartPane {
       if (this.onCrosshairSync) {
         this.onCrosshairSync(this, this.crosshair);
       }
-      this.render();
+      this.scheduleRender();
     } else {
+      this._lastHoverStateKey = '';
       if (this.crosshair && this.crosshair.active && !this.crosshair.synced) {
         this.crosshair.active = false;
         if (this.onCrosshairSync) {
           this.onCrosshairSync(this, this.crosshair);
         }
-        this.render();
+        this.scheduleRender();
       }
     }
   }
@@ -8639,8 +9049,27 @@ class ChartPane {
         return;
       }
 
-      if (Math.hypot(x1 - x0, y1 - y0) < 6 && !this.waitingForSecondClick) {
+      if (Math.hypot(x1 - x0, y1 - y0) < 6 && !this.waitingForSecondClick && this.currentDrawing.toolType !== 'brush') {
         this.waitingForSecondClick = true;
+        return;
+      }
+
+      if (this.currentDrawing.toolType === 'brush') {
+        for (const pt of this.currentDrawing.points) {
+          if (!pt.time) pt.time = this.barIndexToTime(pt.barIndex);
+        }
+        const finished = this.currentDrawing;
+        this.pushDrawingSnapshot();
+        this.drawings.push(finished);
+        this.selectedDrawing = finished;
+        if (this.onDrawingsUpdated) {
+          this.onDrawingsUpdated(this.drawings, { action: 'add', drawing: finished });
+        }
+        this.currentDrawing = null;
+        this.waitingForSecondClick = false;
+        this.activeTool = 'cursor';
+        if (this.onToolReset) this.onToolReset();
+        this.render();
         return;
       }
 
@@ -8842,7 +9271,7 @@ class ChartPane {
           toolType: 'text',
           text: textVal,
           points: [{ barIndex: barIdx, price, time: curTime }],
-          style: { color: '#f8fafc', lineWidth: 1.5 }
+          style: { color: this._isLightTheme() ? '#0f172a' : '#f8fafc', lineWidth: 1.5 }
         };
         this.drawings.push(d);
         this.selectedDrawing = d;
@@ -8851,6 +9280,14 @@ class ChartPane {
       this.activeTool = 'cursor';
       if (this.onToolReset) this.onToolReset();
       this.render();
+    } else if (tool === 'brush') {
+      this.currentDrawing = {
+        id: newId,
+        symbol: this.options.symbol,
+        toolType: 'brush',
+        points: [{ barIndex: barIdx, price, time: curTime }],
+        style: { color: '#3b82f6', lineWidth: 1.8 }
+      };
     } else {
       const is3Pt = tool === 'channel' || tool === 'fibext';
       const pts = [{ barIndex: barIdx, price, time: curTime }, { barIndex: barIdx, price, time: curTime }];
@@ -9020,8 +9457,10 @@ class ChartPane {
       return;
     }
 
-    // Kinetic momentum flick
-    if (this._touchHistory && this._touchHistory.length >= 2) {
+    // Kinetic momentum flick only when actively panning main chart canvas
+    const isMainPanning = this.isDragging && this.activePanSubpaneIdx < 0 && !this.isDraggingDrawing &&
+      !this.isDraggingScaleX && !this.isDraggingScaleY && !this.draggedTradeLevel && this.activeTool === 'cursor';
+    if (isMainPanning && this._touchHistory && this._touchHistory.length >= 2) {
       const recent = this._touchHistory[this._touchHistory.length - 1];
       const older = this._touchHistory[0];
       const dt = recent.time - older.time;
@@ -9076,7 +9515,9 @@ class ChartPane {
 
   enterReplay() {
     this.replayMode = true;
-    this.replayIndex = Math.max(20, Math.floor(this.candles.length * 0.6));
+    this.replayIndex = this.candles.length > 0
+      ? Math.min(this.candles.length - 1, Math.max(Math.min(20, this.candles.length - 1), Math.floor(this.candles.length * 0.6)))
+      : -1;
     this.replayBanner.classList.remove('hidden');
     this._updateReplayBanner();
     this.render();

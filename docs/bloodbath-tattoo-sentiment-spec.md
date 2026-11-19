@@ -15,7 +15,7 @@ a 5-pillar contrarian extreme sentiment oscillator (`0 – 100`) designed to pin
   - 0–15: 🩸 Extreme Panic / Bloodbath Capitulation (`#10b981`)
 - Main Chart Projections:
   - Extreme bar background tinting (`rgba(16, 185, 129, 0.08)` / `rgba(239, 68, 68, 0.08)`)
-  - High-contrast pill badges on confirmed climax bars: `🩸 BLOOD BUY` and `💀 TATTOO SELL`
+  - High-contrast pill badges on confirmed climax bars: `🩸 BLOOD BUY` and `💀 TATTOO SELL` (including when `SENTIMENT_EXTREME` is placed in the indicators list regardless of overlay toggle state)
 - Full Ecosystem Integration:
   - `web/indicators_engine.js`: `calculateSentimentExtreme`
   - `web/chart_engine.js`: Sub-pane rendering & main chart overlay projections

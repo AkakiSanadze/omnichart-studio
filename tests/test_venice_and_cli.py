@@ -133,13 +133,25 @@ class TestVeniceAndHermesCLI(unittest.TestCase):
         self.assertEqual(polled[0]["action"], "SWITCH_SYMBOL")
 
     def test_06_cloud_sync_api_key_isolation(self):
-        # Read app.js and confirm getPayload & pullSync filter out venice & api_key
+        import re
+        # Read app.js and confirm getPayload & pullSync filter out venice, api_key & secret tokens
         app_js_path = os.path.join(BASE_DIR, "web", "app.js")
         with open(app_js_path, "r", encoding="utf-8") as f:
             content = f.read()
 
-        self.assertIn("key.includes('venice')", content)
-        self.assertIn("key.includes('api_key')", content)
+        self.assertIn("SECRET_KEY_RE", content)
+        self.assertGreaterEqual(content.count("SECRET_KEY_RE.test(key)"), 2)
+        m = re.search(r"const\s+SECRET_KEY_RE\s*=\s*/([^/]+)/i;", content)
+        self.assertIsNotNone(m, "SECRET_KEY_RE regex literal missing in app.js")
+        pattern = re.compile(m.group(1), re.IGNORECASE)
+        for sensitive_key in (
+            "__venice_local_api_key",
+            "__venice_session_api_key",
+            "user_api_key",
+            "ocs.sync_token",
+            "auth_secret",
+        ):
+            self.assertRegex(sensitive_key, pattern)
 
     def test_07_venice_token_and_diem_support(self):
         from backend.market_data import get_klines, get_watchlist_tickers, is_crypto_symbol
@@ -237,6 +249,27 @@ class TestVeniceAndHermesCLI(unittest.TestCase):
         all_trades = {t["id"]: t for t in get_paper_trades(db_path=self.tmp_db)}
         self.assertEqual(all_trades[9001]["side"], "LONG")
         self.assertEqual(all_trades[9002]["side"], "SHORT")
+
+    def test_10_cli_chart_draw_and_clear_drawings(self):
+        from backend.database import get_drawings
+        env = {**os.environ, "OMNICHART_DB_PATH": self.tmp_db}
+        cmd_draw = [
+            sys.executable,
+            os.path.join(BASE_DIR, "backend", "cli.py"),
+            "chart", "draw", "horizontal", "--symbol", "BTCUSDT", "--price", "91000", "--label", "CLI Test", "--color", "#10b981"
+        ]
+        res_draw = subprocess.run(cmd_draw, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        self.assertEqual(res_draw.returncode, 0, msg=res_draw.stderr)
+        self.assertGreaterEqual(len(get_drawings("BTCUSDT", db_path=self.tmp_db)), 1)
+
+        cmd_clr = [
+            sys.executable,
+            os.path.join(BASE_DIR, "backend", "cli.py"),
+            "chart", "clear-drawings", "--symbol", "BTCUSDT"
+        ]
+        res_clr = subprocess.run(cmd_clr, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        self.assertEqual(res_clr.returncode, 0, msg=res_clr.stderr)
+        self.assertEqual(len(get_drawings("BTCUSDT", db_path=self.tmp_db)), 0)
 
 
 if __name__ == "__main__":

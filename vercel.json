@@ -2,7 +2,7 @@
   "version": 2,
   "builds": [
     {
-      "src": "api/*.py",
+      "src": "api/[!_]*.py",
       "use": "@vercel/python"
     },
     {
@@ -12,35 +12,50 @@
   ],
   "routes": [
     {
-      "src": "/api/status(.*)",
-      "dest": "/api/status.py$1"
+      "src": "/api/status/?$",
+      "dest": "/api/status.py"
     },
     {
-      "src": "/api/yahoo(.*)",
-      "dest": "/api/yahoo.py$1"
+      "src": "/api/yahoo/?$",
+      "dest": "/api/yahoo.py"
     },
     {
-      "src": "/api/calendar(.*)",
-      "dest": "/api/calendar.py$1"
+      "src": "/api/calendar/?$",
+      "dest": "/api/calendar.py"
     },
     {
-      "src": "/api/sync(.*)",
-      "dest": "/api/sync.py$1"
+      "src": "/api/sync/?$",
+      "dest": "/api/sync.py"
     },
     {
-      "src": "/api/push-vapid(.*)",
-      "dest": "/api/push-vapid.py$1"
+      "src": "/api/push-vapid/?$",
+      "dest": "/api/push-vapid.py"
     },
     {
-      "src": "/api/push-send(.*)",
-      "dest": "/api/push-send.py$1"
+      "src": "/api/push-send/?$",
+      "dest": "/api/push-send.py"
+    },
+    {
+      "src": "/sw\\.js$",
+      "headers": {
+        "Cache-Control": "public, max-age=0, s-maxage=0, must-revalidate",
+        "Service-Worker-Allowed": "/"
+      },
+      "dest": "/web/sw.js"
+    },
+    {
+      "src": "/manifest\\.json$",
+      "headers": {
+        "Content-Type": "application/manifest+json; charset=utf-8"
+      },
+      "dest": "/web/manifest.json"
     },
     {
       "src": "/",
       "dest": "/web/index.html"
     },
     {
-      "src": "/(.*)",
+      "src": "/(?!api/)(.*)",
       "dest": "/web/$1"
     }
   ]

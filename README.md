@@ -56,7 +56,7 @@
   - MACD (12, 26, 9)
   - Volume Bars + Moving Average
 - **Pine-style JavaScript Script Studio**:
-  ქვედა პანელში ჩაშენებულია კოდის რედაქტორი, სადაც შეგიძლიათ დაწეროთ საკუთარი ინდიკატორი და სიგნალები:
+  ქვედა პანელში ჩაშენებულია კოდის რედაქტორი (იზოლირებული Web Worker sandbox-ში, მყარი ტაიმაუტით და გაყინული სანთლებით), სადაც შეგიძლიათ დაწეროთ საკუთარი ინდიკატორი და სიგნალები:
 
 ```javascript
 // EMA-ების გადაკვეთა BUY/SELL სიგნალებით
@@ -157,11 +157,12 @@ OmniChart Studio შექმნილია უნიკალური ორ�
 Tradingview Copy/
 ├── omnichart             # 🤖 CLI ხელსაწყო (ავტონომიური აგენტებისთვის & ტერმინალისთვის)
 ├── api/
+│   ├── _common.py        # საერთო Vercel WSGI დამხმარე ფუნქციები, CORS და SSRF ფილტრები
 │   ├── calendar.py       # Vercel Serverless ეკონომიკური კალენდარი (ForexFactory / stdlib)
-│   ├── push-send.py      # Vercel Web Push შეტყობინებების გაგზავნა (Python stdlib)
+│   ├── push-send.py      # Vercel Web Push შეტყობინებების გაგზავნა (ავტორიზებული + host allowlist)
 │   ├── push-vapid.py     # Vercel Web Push VAPID გასაღების ენდპოინტი
 │   ├── status.py         # Vercel ჯანმრთელობისა და გარემოს სტატუსის შემოწმება
-│   ├── sync.py           # Vercel Cloud Sync ენდპოინტი
+│   ├── sync.py           # Vercel Cloud Sync ენდპოინტი (პერსონალური Gist ბექაპი)
 │   └── yahoo.py          # Vercel Serverless პროქსი აქციებისა და ფორექსისთვის (Python stdlib)
 ├── backend/
 │   ├── cli.py            # CLI Runner & ავტონომიური აგენტის ბრძანებების ხიდი
@@ -173,12 +174,12 @@ Tradingview Copy/
 │   ├── styles.css        # Dark & Light თემების სრული სტილები და კომპონენტები
 │   ├── app.js            # Workspace კოორდინატორი, ცენტრალური API ადაპტერი & WebSocket ნაკადები
 │   ├── chart_engine.js   # Canvas ჩარტ-ძრავა (VPVR, Walls, Drawings, Subpanes, Replay)
-│   ├── indicators_engine.js # მათემატიკური ინდიკატორები და Custom Script DSL
+│   ├── indicators_engine.js # O(N) ინდიკატორები და Worker-სენდბოქსიანი Script Studio
 │   ├── pro_features.js   # Backup, Smart Alerts 2.0, Screener, Journal, Palette & Calendar
 │   ├── venice_ai.js      # Venice.ai ინტეგრაცია (AI Studio, Reasoning, Auto-draw)
-│   ├── sw.js             # PWA Service Worker (Offline & Cache ინვალიდაცია)
+│   ├── sw.js             # PWA Service Worker (Offline, Bounded API Cache & ინვალიდაცია)
 │   ├── manifest.json     # PWA Web App Manifest
-│   └── icons/            # აპლიკაციის SVG & PNG იკონები
+│   └── icons/            # აპლიკაციის SVG, maskable & Apple Touch PNG იკონები
 ├── tests/
 │   ├── test_studio.py          # ბექენდისა და API-ის ძირითადი ტესტები
 │   ├── test_new_features.py    # მონაცემთა ბაზისა და სერვერის ახალი ფუნქციების ტესტები

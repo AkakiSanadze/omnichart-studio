@@ -2,29 +2,92 @@
  * OmniChart Studio - Service Worker for PWA (Offline & Fast App Shell Loading)
  */
 
-const CACHE_NAME = 'omnichart-pwa-v52';
+const CACHE_NAME = 'omnichart-pwa-v53';
+const API_CACHE_NAME = 'omnichart-api-v53';
+const API_CACHE_MAX_ENTRIES = 80;
+
 const STATIC_ASSETS = [
   '/',
   '/index.html',
-  '/styles.css?v=52',
-  '/app.js?v=52',
-  '/chart_engine.js?v=52',
-  '/indicators_engine.js?v=52',
-  '/pro_features.js?v=52',
-  '/venice_ai.js?v=52',
+  '/styles.css?v=53',
+  '/app.js?v=53',
+  '/chart_engine.js?v=53',
+  '/indicators_engine.js?v=53',
+  '/pro_features.js?v=53',
+  '/venice_ai.js?v=53',
   '/manifest.json',
   '/icons/icon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
+  '/icons/icon-192-maskable.png',
+  '/icons/icon-512-maskable.png',
   '/icons/apple-touch-icon.png'
 ];
 
+const NO_CACHE_API_PREFIXES = [
+  '/api/agent/',
+  '/api/orderbook',
+  '/api/status',
+  '/api/push-vapid',
+  '/api/backup',
+  '/api/restore',
+  '/api/push-send',
+  '/api/sync'
+];
+
+function shouldBypassApiCache(pathname) {
+  return NO_CACHE_API_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
+async function trimCache(cache, maxEntries) {
+  const keys = await cache.keys();
+  if (keys.length <= maxEntries) return;
+  const toDelete = keys.length - maxEntries;
+  for (let i = 0; i < toDelete; i++) {
+    await cache.delete(keys[i]);
+  }
+}
+
+async function invalidateApiCacheForMutation(pathname) {
+  try {
+    const cache = await caches.open(API_CACHE_NAME);
+    const isFullRestore = pathname.startsWith('/api/restore');
+    const keys = await cache.keys();
+    for (const k of keys) {
+      const kPath = new URL(k.url).pathname;
+      if (
+        (isFullRestore && kPath.startsWith('/api/')) ||
+        kPath === pathname ||
+        (pathname.startsWith('/api/trades') && kPath.startsWith('/api/trades')) ||
+        (pathname.startsWith('/api/watchlist') && (kPath.startsWith('/api/watchlist') || kPath.startsWith('/api/tickers'))) ||
+        (pathname.startsWith('/api/drawings') && kPath.startsWith('/api/drawings')) ||
+        (pathname.startsWith('/api/workspaces') && kPath.startsWith('/api/workspaces')) ||
+        (pathname.startsWith('/api/alerts') && kPath.startsWith('/api/alerts')) ||
+        (pathname.startsWith('/api/datasets') && (kPath.startsWith('/api/datasets') || kPath.startsWith('/api/klines')))
+      ) {
+        await cache.delete(k);
+      }
+    }
+  } catch (_) {}
+}
+
+function offlineJsonResponse(message = 'Offline') {
+  return new Response(JSON.stringify({ error: message, offline: true }), {
+    status: 503,
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS).catch((err) => {
-        console.warn('Pre-caching assets warning:', err);
-      });
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await Promise.allSettled(
+        STATIC_ASSETS.map((asset) =>
+          fetch(asset, { cache: 'no-cache' }).then((res) => {
+            if (res && res.ok) return cache.put(asset, res);
+          })
+        )
+      );
     }).then(() => self.skipWaiting())
   );
 });
@@ -34,7 +97,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) => {
       return Promise.all(
         keys.map((key) => {
-          if (key !== CACHE_NAME) {
+          if (key !== CACHE_NAME && key !== API_CACHE_NAME) {
             return caches.delete(key);
           }
         })
@@ -47,28 +110,15 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
 
-  // Invalidate cached GET queries when mutations occur
-  if (['POST', 'PUT', 'DELETE'].includes(req.method) && url.origin === self.location.origin && url.pathname.startsWith('/api/')) {
-    event.waitUntil(
-      caches.open(CACHE_NAME).then(async (cache) => {
-        try {
-          const isFullRestore = url.pathname.startsWith('/api/restore');
-          const keys = await cache.keys();
-          for (const k of keys) {
-            const kUrl = new URL(k.url);
-            if ((isFullRestore && kUrl.pathname.startsWith('/api/')) ||
-                kUrl.pathname === url.pathname ||
-                (url.pathname.startsWith('/api/trades') && kUrl.pathname.startsWith('/api/trades')) ||
-                (url.pathname.startsWith('/api/watchlist') && kUrl.pathname.startsWith('/api/watchlist')) ||
-                (url.pathname.startsWith('/api/drawings') && kUrl.pathname.startsWith('/api/drawings')) ||
-                (url.pathname.startsWith('/api/workspaces') && kUrl.pathname.startsWith('/api/workspaces')) ||
-                (url.pathname.startsWith('/api/alerts') && kUrl.pathname.startsWith('/api/alerts')) ||
-                (url.pathname.startsWith('/api/datasets') && kUrl.pathname.startsWith('/api/datasets'))) {
-              await cache.delete(k);
-            }
-          }
-        } catch (_) {}
-      })
+  // Invalidate cached GET queries deterministically when API mutations succeed
+  if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method) && url.origin === self.location.origin && url.pathname.startsWith('/api/')) {
+    event.respondWith(
+      fetch(req).then(async (networkRes) => {
+        if (networkRes && networkRes.ok) {
+          await invalidateApiCacheForMutation(url.pathname);
+        }
+        return networkRes;
+      }).catch(() => offlineJsonResponse('Offline mutation failed'))
     );
     return;
   }
@@ -78,7 +128,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 1. Navigation / HTML pages (Network First with Cache Fallback for instant update on PWA launch)
+  // 1. Navigation / HTML pages (Network First with Cache Fallback)
   if (req.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html')) {
     event.respondWith(
       fetch(req).then((networkRes) => {
@@ -87,20 +137,24 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
         }
         return networkRes;
-      }).catch(() => caches.match(req, { ignoreSearch: true }))
+      }).catch(async () => {
+        const hit = await caches.match(req, { ignoreSearch: true });
+        if (hit) return hit;
+        const shell = await caches.match('/index.html');
+        return shell || new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain' } });
+      })
     );
     return;
   }
 
   // 2. Static Assets (Network First, fallback to Cache with ignoreSearch)
   if (
-    url.origin === self.location.origin &&
-    (url.pathname.endsWith('.css') ||
-     url.pathname.endsWith('.js') ||
-     url.pathname.endsWith('.json') ||
-     url.pathname.endsWith('.png') ||
-     url.pathname.endsWith('.svg') ||
-     url.pathname.includes('/icons/'))
+    url.pathname.endsWith('.css') ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.json') ||
+    url.pathname.endsWith('.png') ||
+    url.pathname.endsWith('.svg') ||
+    url.pathname.includes('/icons/')
   ) {
     event.respondWith(
       fetch(req).then((networkRes) => {
@@ -109,50 +163,92 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
         }
         return networkRes;
-      }).catch(() => caches.match(req, { ignoreSearch: true }))
+      }).catch(async () => {
+        const hit = await caches.match(req, { ignoreSearch: true });
+        return hit || new Response('', { status: 504 });
+      })
     );
     return;
   }
 
-  // 3. Market Data & API Endpoints (Network First, fallback to cached response if offline)
+  // 3. Market Data & API Endpoints (Bounded cache; exclude sensitive/volatile endpoints)
   if (url.pathname.startsWith('/api/')) {
-    // Never cache agent poll commands or live orderbook
-    if (url.pathname.startsWith('/api/agent/') || url.pathname === '/api/orderbook') {
-      event.respondWith(fetch(req));
+    if (shouldBypassApiCache(url.pathname)) {
+      event.respondWith(
+        fetch(req, { cache: 'no-store' }).catch(() => offlineJsonResponse('Offline'))
+      );
       return;
     }
     event.respondWith(
       fetch(req).then((networkRes) => {
         if (networkRes && networkRes.ok) {
           const clone = networkRes.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          caches.open(API_CACHE_NAME).then(async (cache) => {
+            await cache.put(req, clone);
+            await trimCache(cache, API_CACHE_MAX_ENTRIES);
+          });
         }
         return networkRes;
-      }).catch(() => {
-        return caches.match(req);
+      }).catch(async () => {
+        const apiCache = await caches.open(API_CACHE_NAME);
+        const hit = await apiCache.match(req);
+        return hit || offlineJsonResponse('Offline cached data unavailable');
       })
     );
     return;
   }
 
   // Default network pass-through
-  event.respondWith(fetch(req).catch(() => caches.match(req)));
+  event.respondWith(
+    fetch(req).catch(async () => {
+      const hit = await caches.match(req);
+      return hit || new Response('', { status: 504 });
+    })
+  );
 });
 
 self.addEventListener('push', (event) => {
   let data = {};
-  try { data = event.data.json(); } catch (e) { data = { title: 'OmniChart Studio', body: event.data ? event.data.text() : '' }; }
-  event.waitUntil(self.registration.showNotification(data.title || 'OmniChart Studio', {
-    body: data.body || '', icon: '/icons/icon-192.png', badge: '/icons/icon-192.png', tag: 'omnichart-alert', renotify: true, data: { url: data.url || '/' }
-  }));
+  try {
+    data = event.data.json();
+  } catch (e) {
+    data = { title: 'OmniChart Studio', body: event.data ? event.data.text() : '' };
+  }
+  const tag = data.tag || `omnichart-alert-${Date.now()}`;
+  event.waitUntil(
+    self.registration.showNotification(data.title || 'OmniChart Studio', {
+      body: data.body || '',
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      tag,
+      renotify: true,
+      data: { url: data.url || '/' }
+    })
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || '/';
-  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
-    for (const c of cs) { if ('focus' in c) { c.navigate(url); return c.focus(); } }
-    return self.clients.openWindow(url);
-  }));
-});
+  const rawUrl = (event.notification.data && event.notification.data.url) || '/';
+  let targetUrl = self.location.origin + '/';
+  try {
+    const parsed = new URL(rawUrl, self.location.origin);
+    if (parsed.origin === self.location.origin) {
+      targetUrl = parsed.href;
+    }
+  } catch (_) {}
 
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (cs) => {
+      for (const c of cs) {
+        if ('focus' in c) {
+          if (typeof c.navigate === 'function') {
+            try { await c.navigate(targetUrl); } catch (_) {}
+          }
+          return c.focus();
+        }
+      }
+      return self.clients.openWindow(targetUrl);
+    })
+  );
+});

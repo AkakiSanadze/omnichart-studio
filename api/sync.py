@@ -4,32 +4,23 @@ Zero external dependencies (Python stdlib urllib/json only).
 """
 
 import json
-import ssl
+import re
 import urllib.error
+import urllib.parse
 import urllib.request
-from http.server import BaseHTTPRequestHandler
 
-_CACHED_SSL_CTX = None
-
-
-def _get_ssl_context():
-    global _CACHED_SSL_CTX
-    if _CACHED_SSL_CTX is not None:
-        return _CACHED_SSL_CTX
-    try:
-        import certifi
-        _CACHED_SSL_CTX = ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        _CACHED_SSL_CTX = ssl.create_default_context()
-    return _CACHED_SSL_CTX
+from api._common import (
+    PayloadTooLargeError,
+    _get_ssl_context,
+    build_cors_headers,
+    read_wsgi_body,
+    wsgi_json_response,
+    wsgi_method_not_allowed,
+    wsgi_options_response,
+)
 
 
-def _handle_sync_request(body_bytes):
-    try:
-        req_data = json.loads(body_bytes.decode("utf-8"))
-    except Exception:
-        return {"ok": False, "error": "Invalid JSON body"}, 400
-
+def _handle_sync_data(req_data: dict):
     if not isinstance(req_data, dict):
         return {"ok": False, "error": "Body must be a JSON object"}, 400
 
@@ -39,11 +30,12 @@ def _handle_sync_request(body_bytes):
         return {"ok": False, "error": "არასწორი ტოკენი"}, 401
 
     token = token.strip()
-    gist_id = (req_data.get("gistId") or "").strip()
-    if gist_id:
-        import re
-        if not re.match(r"^[a-fA-F0-9]{1,64}$", gist_id):
-            return {"ok": False, "error": "Invalid Gist ID format"}, 400
+    raw_gist_id = req_data.get("gistId")
+    if raw_gist_id is not None and not isinstance(raw_gist_id, str):
+        return {"ok": False, "error": "Invalid Gist ID format"}, 400
+    gist_id = (raw_gist_id or "").strip()
+    if gist_id and not re.match(r"^[a-fA-F0-9]{1,64}$", gist_id):
+        return {"ok": False, "error": "Invalid Gist ID format"}, 400
 
     gh_headers = {
         "Authorization": f"token {token}",
@@ -63,7 +55,7 @@ def _handle_sync_request(body_bytes):
                 "omnichart-state.json": {
                     "content": content_str
                 }
-            }
+            },
         }
         if not gist_id:
             gh_body["public"] = False
@@ -80,7 +72,7 @@ def _handle_sync_request(body_bytes):
                 gh_url,
                 data=json.dumps(gh_body).encode("utf-8"),
                 headers=gh_headers,
-                method=gh_method
+                method=gh_method,
             )
             with urllib.request.urlopen(req, timeout=20, context=_get_ssl_context()) as resp:
                 resp_bytes = resp.read()
@@ -112,7 +104,7 @@ def _handle_sync_request(body_bytes):
             req = urllib.request.Request(
                 gh_url,
                 headers=gh_headers,
-                method="GET"
+                method="GET",
             )
             with urllib.request.urlopen(req, timeout=20, context=_get_ssl_context()) as resp:
                 resp_bytes = resp.read()
@@ -124,12 +116,16 @@ def _handle_sync_request(body_bytes):
 
                 content = file_info.get("content")
                 if file_info.get("truncated") and file_info.get("raw_url"):
+                    raw_url = str(file_info["raw_url"])
+                    parsed_raw = urllib.parse.urlparse(raw_url)
+                    if parsed_raw.scheme != "https" or parsed_raw.hostname != "gist.githubusercontent.com":
+                        return {"ok": False, "error": "Untrusted gist raw_url host"}, 502
                     raw_req = urllib.request.Request(
-                        file_info["raw_url"],
+                        raw_url,
                         headers={
                             "Authorization": f"token {token}",
-                            "User-Agent": "OmniChart-Studio"
-                        }
+                            "User-Agent": "OmniChart-Studio",
+                        },
                     )
                     with urllib.request.urlopen(raw_req, timeout=20, context=_get_ssl_context()) as raw_resp:
                         content = raw_resp.read().decode("utf-8")
@@ -145,7 +141,7 @@ def _handle_sync_request(body_bytes):
                 return {
                     "ok": True,
                     "payload": payload_decoded,
-                    "updatedAt": data.get("updated_at") or ""
+                    "updatedAt": data.get("updated_at") or "",
                 }, 200
         except urllib.error.HTTPError as e:
             if e.code == 401:
@@ -166,89 +162,48 @@ def _handle_sync_request(body_bytes):
         return {"ok": False, "error": f"Unsupported action: {action}"}, 400
 
 
-class handler(BaseHTTPRequestHandler):
-    def do_OPTIONS(self):
-        self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.end_headers()
-
-    def do_POST(self):
-        try:
-            content_length = int(self.headers.get("Content-Length", 0))
-        except (ValueError, TypeError):
-            content_length = 0
-        if content_length > 10 * 1024 * 1024:
-            self.send_response(413)
-            self.end_headers()
-            self.wfile.write(b'{"ok": false, "error": "Payload too large"}')
-            return
-        body = self.rfile.read(content_length) if content_length > 0 else b""
-        res_data, status_code = _handle_sync_request(body)
-        res_bytes = json.dumps(res_data, ensure_ascii=False).encode("utf-8")
-
-        self.send_response(status_code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(res_bytes)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.end_headers()
-        self.wfile.write(res_bytes)
-
-    def do_GET(self):
-        res_bytes = json.dumps({"ok": False, "error": "Method Not Allowed"}).encode("utf-8")
-        self.send_response(405)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(res_bytes)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.end_headers()
-        self.wfile.write(res_bytes)
-
-    def log_message(self, format, *args):
-        pass
+def _handle_sync_request(body_bytes: bytes):
+    try:
+        req_data = json.loads(body_bytes.decode("utf-8"))
+    except Exception:
+        return {"ok": False, "error": "Invalid JSON body"}, 400
+    return _handle_sync_data(req_data)
 
 
 def app(environ, start_response):
-    method = environ.get("REQUEST_METHOD", "GET")
-    cors_headers = [
-        ("Content-Type", "application/json; charset=utf-8"),
-        ("Access-Control-Allow-Origin", "*"),
-        ("Access-Control-Allow-Methods", "POST, OPTIONS"),
-        ("Access-Control-Allow-Headers", "Content-Type, Authorization")
-    ]
+    method = environ.get("REQUEST_METHOD", "GET").upper()
+    cors_headers = build_cors_headers(environ, "POST, OPTIONS")
+
     if method == "OPTIONS":
-        start_response("200 OK", cors_headers)
-        return [b""]
+        return wsgi_options_response(start_response, cors_headers)
 
     if method != "POST":
-        res_bytes = json.dumps({"ok": False, "error": "Method Not Allowed"}).encode("utf-8")
-        cors_headers.append(("Content-Length", str(len(res_bytes))))
-        start_response("405 Method Not Allowed", cors_headers)
-        return [res_bytes]
+        return wsgi_method_not_allowed(start_response, "POST, OPTIONS", cors_headers)
 
     try:
-        content_length = int(environ.get("CONTENT_LENGTH", 0))
-    except (ValueError, TypeError):
-        content_length = 0
+        body = read_wsgi_body(environ)
+    except PayloadTooLargeError:
+        return wsgi_json_response(
+            start_response,
+            413,
+            {"ok": False, "error": "Payload too large"},
+            cors_headers=cors_headers,
+            extra_headers=[("Cache-Control", "no-store")],
+        )
+    except ValueError as e:
+        return wsgi_json_response(
+            start_response,
+            400,
+            {"ok": False, "error": str(e)},
+            cors_headers=cors_headers,
+            extra_headers=[("Cache-Control", "no-store")],
+        )
 
-    body = environ.get("wsgi.input").read(content_length) if content_length > 0 else b""
     res_data, status_code = _handle_sync_request(body)
-    res_bytes = json.dumps(res_data, ensure_ascii=False).encode("utf-8")
-
-    status_str = f"{status_code} OK" if status_code == 200 else f"{status_code} Error"
-    if status_code == 400:
-        status_str = "400 Bad Request"
-    elif status_code == 401:
-        status_str = "401 Unauthorized"
-    elif status_code == 404:
-        status_str = "404 Not Found"
-    elif status_code == 500:
-        status_str = "500 Internal Server Error"
-    elif status_code == 502:
-        status_str = "502 Bad Gateway"
-
-    cors_headers.append(("Content-Length", str(len(res_bytes))))
-    start_response(status_str, cors_headers)
-    return [res_bytes]
+    return wsgi_json_response(
+        start_response,
+        status_code,
+        res_data,
+        cors_headers=cors_headers,
+        extra_headers=[("Cache-Control", "no-store")],
+    )

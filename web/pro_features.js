@@ -13,11 +13,54 @@
 (function () {
   'use strict';
 
+  function safeSetItem(key, val) {
+    try {
+      localStorage.setItem(key, val);
+    } catch (_) {}
+  }
+
+  function safeGetJSON(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
   const OmniProFeatures = {
     app: null,
+    _initialized: false,
+
+    esc(s) {
+      if (this.app && typeof this.app.escapeHtml === 'function') {
+        return this.app.escapeHtml(s);
+      }
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    },
+
+    formatPx(val) {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return '--';
+      if (this.app && typeof this.app.formatPrice === 'function') {
+        return this.app.formatPrice(n);
+      }
+      const abs = Math.abs(n);
+      if (abs >= 1000) return n.toFixed(2);
+      if (abs >= 1) return n.toFixed(3);
+      if (abs >= 0.01) return n.toFixed(4);
+      return n.toFixed(6);
+    },
 
     init(app) {
-      this.app = app;
+      if (app) this.app = app;
+      if (this._initialized) return;
+      this._initialized = true;
       this.setupBackupRestore();
       this.setupSmartAlerts();
       this.setupMarketScreener();
@@ -86,6 +129,10 @@
               throw new Error('Backup file must contain a JSON object');
             }
 
+            if (!confirm('აღვადგინოთ სარეზერვო ასლი? მიმდინარე Workspaces, Drawings, Trades და პარამეტრები ჩანაცვლდება.')) {
+              return;
+            }
+
             const resp = await this.app.apiFetch('/api/restore', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -107,6 +154,9 @@
             await this.app.loadAlerts();
             await this.app.loadWorkspaces();
             this.app.reloadActivePane();
+            this.renderJournal?.();
+            window.OmniVeniceAI?.renderPromptChips?.();
+            this.updateCompareBadge?.();
 
             this.app.playAudioPing('order');
             this.app.showToast(`Restore completed! (${summary})`, 'success', 3500);
@@ -147,7 +197,14 @@
         });
       }
 
-      if (btnNotif && typeof Notification !== 'undefined') {
+      if (btnNotif && typeof Notification === 'undefined') {
+        btnNotif.textContent = '🔕 Notifications Unsupported';
+        btnNotif.disabled = true;
+        if (notifyStatus) {
+          notifyStatus.textContent = 'Not supported in this browser';
+          notifyStatus.style.color = '#94a3b8';
+        }
+      } else if (btnNotif && typeof Notification !== 'undefined') {
         const updateNotifBtn = () => {
           if (Notification.permission === 'granted') {
             btnNotif.textContent = '🔔 Notifications Active';
@@ -186,7 +243,7 @@
               try {
                 if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
                   const reg = await navigator.serviceWorker.ready;
-                  reg.showNotification('OmniChart Studio', {
+                  await reg.showNotification('OmniChart Studio', {
                     body: 'შეტყობინებები ჩართულია ფასის და ინდიკატორების ალერტებისთვის.',
                     icon: 'icons/icon-192.png'
                   });
@@ -216,6 +273,7 @@
       const repeatSelect = document.getElementById('alert-repeat-mode');
 
       if (condSelect && priceLabel && priceInput) {
+        let prevWasApex = false;
         condSelect.addEventListener('change', () => {
           const val = condSelect.value;
           const isPriceCond = val === 'PRICE_CROSS' || val.startsWith('CROSS_') || val === 'DRAWING_CROSS';
@@ -234,9 +292,11 @@
           if (priceField) {
             priceField.style.display = isApexCond ? 'none' : '';
           }
-          if (isApexCond && repeatSelect) {
-            repeatSelect.value = 'REPEAT';
+          if (repeatSelect) {
+            if (isApexCond) repeatSelect.value = 'REPEAT';
+            else if (prevWasApex) repeatSelect.value = 'ONCE';
           }
+          prevWasApex = isApexCond;
 
           if (val === 'RSI_ABOVE') {
             priceLabel.textContent = 'RSI Overbought დონე (≥)';
@@ -251,7 +311,7 @@
             const activePane = this.app.state ? this.app.state.panes[this.app.state.activeSlotIndex] : null;
             const lastCandle = activePane?.candles[activePane.candles.length - 1];
             if (lastCandle && (!priceInput.value || priceInput.value === '0' || priceInput.value === '70' || priceInput.value === '30')) {
-              priceInput.value = lastCandle.close.toFixed(2);
+              priceInput.value = this.formatPx(lastCandle.close);
             }
             priceInput.placeholder = 'სამიზნე ფასი ($)';
           } else {
@@ -326,13 +386,28 @@
       const DEFAULT_POOLS = {
         CRYPTO: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT', 'AVAXUSDT', 'LINKUSDT', 'NEARUSDT', 'SUIUSDT', 'ATOMUSDT'],
         STOCKS: ['SPY', 'QQQ', 'AAPL', 'NVDA', 'TSLA', 'MSFT', 'AMZN', 'GOOGL', 'META'],
-        FOREX: ['EURUSD=X', 'GBPUSD=X', 'USDJPY=X', 'AUDUSD=X', 'GC=F', 'CL=F']
+        FOREX: ['EURUSD=X', 'GBPUSD=X', 'USDJPY=X', 'AUDUSD=X', 'USDCAD=X', 'USDCHF=X'],
+        COMMODITIES: ['GC=F', 'SI=F', 'CL=F', 'NG=F', 'HG=F', 'ZC=F']
       };
 
       let lastScannedData = [];
+      let scanSeq = 0;
+      const screenerCache = new Map();
+
+      // Event delegation once on tbody for row/button clicks
+      tbody.addEventListener('click', (e) => {
+        const openBtn = e.target.closest('[data-open-sym]');
+        const row = e.target.closest('tr[data-sym]');
+        const sym = openBtn ? openBtn.dataset.openSym : row?.dataset.sym;
+        if (!sym) return;
+        const tf = tfSelect ? tfSelect.value : '1D';
+        this.app.switchSymbolOnActivePane(sym, tf);
+        this.app.showToast(`Switched active chart to ${sym}`, 'info');
+      });
 
       const renderTable = () => {
         const preset = filterSelect ? filterSelect.value : 'ALL';
+        const esc = this.esc.bind(this);
         let filtered = [...lastScannedData];
 
         if (preset === 'STRONG_BUY') filtered = filtered.filter(d => d.rating === 'STRONG BUY');
@@ -347,18 +422,21 @@
         else if (preset === 'TATTOO_EUPHORIA') filtered = filtered.filter(d => d.sentiment !== null && d.sentiment >= 85);
 
         if (filtered.length === 0) {
-          tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">No matching assets found for filter: ${preset}.</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">No matching assets found for filter: ${esc(preset)}.</td></tr>`;
           return;
         }
 
-        const esc = this.app ? this.app.escapeHtml : (s => String(s));
         tbody.innerHTML = filtered.map(d => {
           const chgSign = d.chg24h >= 0 ? '+' : '';
           const chgColor = d.chg24h >= 0 ? '#10b981' : '#ef4444';
           const rsiBadgeColor = (d.rsi !== null && d.rsi <= 35) ? '#10b981' : ((d.rsi !== null && d.rsi >= 65) ? '#ef4444' : '#94a3b8');
-          const isEmaBull = (d.emaFast !== null && d.emaSlow !== null) ? d.emaFast > d.emaSlow : false;
-          const isMacdBull = (d.macdVal !== null && d.macdSig !== null) ? d.macdVal > d.macdSig : false;
-          const isStBull = d.stDir === 1;
+          const hasEma = d.emaFast !== null && d.emaSlow !== null;
+          const isEmaBull = hasEma && d.emaFast > d.emaSlow;
+          const hasMacd = d.macdVal !== null && d.macdSig !== null;
+          const isMacdBull = hasMacd && d.macdVal > d.macdSig;
+          const emaHtml = !hasEma ? '<span class="text-muted">--</span>' : (isEmaBull ? '<span style="color: #10b981;">▲ Bull</span>' : '<span style="color: #ef4444;">▼ Bear</span>');
+          const macdHtml = !hasMacd ? '<span class="text-muted">--</span>' : (isMacdBull ? '<span style="color: #10b981;">▲ Bull</span>' : '<span style="color: #ef4444;">▼ Bear</span>');
+          const stHtml = d.stDir === 0 ? '<span class="text-muted">--</span>' : (d.stDir === 1 ? '<span style="color: #10b981;">🟢 Bull</span>' : '<span style="color: #ef4444;">🔴 Bear</span>');
 
           let ratingBadge = '';
           if (d.rating === 'STRONG BUY') {
@@ -389,12 +467,12 @@
           return `
             <tr style="cursor: pointer; border-bottom: 1px solid var(--border-color);" data-sym="${esc(d.symbol)}">
               <td style="font-weight: 700; color: var(--text-main);">${esc(d.symbol)}</td>
-              <td style="font-family: monospace;">$${d.price >= 1 ? d.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : d.price.toFixed(4)}</td>
-              <td style="color: ${chgColor}; font-weight: 600;" title="Bar change (${tfSelect ? tfSelect.value : '1D'}): ${d.barChg >= 0 ? '+' : ''}${d.barChg.toFixed(2)}%${d.chgIsApprox ? ' (Approx 24h)' : ''}">${chgSign}${d.chg24h.toFixed(2)}%</td>
+              <td style="font-family: monospace;">$${this.formatPx(d.price)}</td>
+              <td style="color: ${chgColor}; font-weight: 600;" title="Bar change (${esc(tfSelect ? tfSelect.value : '1D')}): ${d.barChg >= 0 ? '+' : ''}${d.barChg.toFixed(2)}%${d.chgIsApprox ? ' (Approx 24h)' : ''}">${chgSign}${d.chg24h.toFixed(2)}%</td>
               <td style="color: ${rsiBadgeColor}; font-weight: 600;">${d.rsi !== null ? d.rsi.toFixed(1) : '--'}</td>
-              <td>${isEmaBull ? '<span style="color: #10b981;">▲ Bull</span>' : '<span style="color: #ef4444;">▼ Bear</span>'}</td>
-              <td>${isMacdBull ? '<span style="color: #10b981;">▲ Bull</span>' : '<span style="color: #ef4444;">▼ Bear</span>'}</td>
-              <td>${isStBull ? '<span style="color: #10b981;">🟢 Bull</span>' : '<span style="color: #ef4444;">🔴 Bear</span>'}</td>
+              <td>${emaHtml}</td>
+              <td>${macdHtml}</td>
+              <td>${stHtml}</td>
               <td>${ratingBadge}</td>
               <td style="text-align: right;">
                 <button class="btn btn-ghost btn-sm" style="padding: 2px 6px; font-size: 0.7rem;" data-open-sym="${esc(d.symbol)}">View ↗</button>
@@ -402,36 +480,18 @@
             </tr>
           `;
         }).join('');
-
-        tbody.querySelectorAll('[data-open-sym]').forEach(b => {
-          b.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const s = b.dataset.openSym;
-            const tf = tfSelect ? tfSelect.value : '1D';
-            this.app.switchSymbolOnActivePane(s, tf);
-            this.app.showToast(`Switched active chart to ${s}`, 'info');
-          });
-        });
-
-        tbody.querySelectorAll('tr[data-sym]').forEach(tr => {
-          tr.addEventListener('click', () => {
-            const s = tr.dataset.sym;
-            const tf = tfSelect ? tfSelect.value : '1D';
-            this.app.switchSymbolOnActivePane(s, tf);
-            this.app.showToast(`Switched active chart to ${s}`, 'info');
-          });
-        });
       };
 
       const runScan = async () => {
+        const mySeq = ++scanSeq;
         const cat = catSelect ? catSelect.value : 'CRYPTO';
         const tf = tfSelect ? tfSelect.value : '1D';
         let symbols = [];
 
         if (cat === 'ALL') {
-          symbols = [...DEFAULT_POOLS.CRYPTO, ...DEFAULT_POOLS.STOCKS, ...DEFAULT_POOLS.FOREX];
+          symbols = [...DEFAULT_POOLS.CRYPTO, ...DEFAULT_POOLS.STOCKS, ...DEFAULT_POOLS.FOREX, ...DEFAULT_POOLS.COMMODITIES];
         } else {
-          symbols = DEFAULT_POOLS[cat] || DEFAULT_POOLS.CRYPTO;
+          symbols = [...(DEFAULT_POOLS[cat] || DEFAULT_POOLS.CRYPTO)];
         }
 
         // Include any custom watchlist symbols
@@ -444,170 +504,189 @@
             }
           });
         }
+        symbols = Array.from(new Set(symbols));
 
         btnScan.disabled = true;
         btnScan.textContent = '⏳ Scanning...';
         statusText.textContent = `Scanning ${symbols.length} symbols on ${tf}...`;
         tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">Scanning ${symbols.length} market assets...</td></tr>`;
 
-        const tickerMap = new Map();
         try {
-          const tResp = await this.app.apiFetch('/api/tickers');
-          if (tResp.ok) {
-            const tList = await tResp.json();
-            if (Array.isArray(tList)) {
-              tList.forEach(t => {
-                if (t && t.symbol) tickerMap.set(t.symbol.toUpperCase(), t);
-              });
-            }
-          }
-        } catch (_) {}
-
-        const scanned = [];
-        const processSymbol = async (sym) => {
+          const tickerMap = new Map();
           try {
-            const resp = await this.app.apiFetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=120`);
-            if (!resp.ok) return;
-            const data = await resp.json();
-            const candles = data.candles;
-            if (!Array.isArray(candles) || candles.length < 15) return;
-
-            const n = candles.length;
-            const curClose = candles[n - 1].close;
-            const prevClose = candles[Math.max(0, n - 2)].close;
-            const barChg = prevClose > 0 ? ((curClose - prevClose) / prevClose) * 100 : 0;
-
-            let chg24h = null;
-            let chgIsApprox = false;
-
-            const tickerObj = tickerMap.get(sym.toUpperCase());
-            if (tickerObj && Number.isFinite(Number(tickerObj.changePct))) {
-              chg24h = Number(tickerObj.changePct);
-            } else {
-              const lastTime = candles[n - 1].time;
-              const tfSec = (window.IndicatorsEngine && typeof window.IndicatorsEngine.getTfSeconds === 'function')
-                ? window.IndicatorsEngine.getTfSeconds(tf)
-                : ({
-                  '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800, '45m': 2700,
-                  '1h': 3600, '2h': 7200, '3h': 10800, '4h': 14400, '6h': 21600, '12h': 43200,
-                  '1d': 86400, '1D': 86400, '3d': 259200, '3D': 259200, '5d': 432000, '5D': 432000,
-                  '1w': 604800, '1W': 604800, '2w': 1209600, '2W': 1209600, '1M': 2592000, '3M': 7776000
-                }[tf] || 86400);
-              if (tfSec >= 86400) {
-                chg24h = barChg;
-              } else {
-                let foundBase = null;
-                const targetTime = lastTime - 86400;
-                for (let k = n - 2; k >= 0; k--) {
-                  if (candles[k].time <= targetTime) {
-                    foundBase = candles[k];
-                    break;
-                  }
-                }
-                if (foundBase && foundBase.close > 0) {
-                  chg24h = ((curClose - foundBase.close) / foundBase.close) * 100;
-                } else {
-                  chg24h = barChg;
-                  chgIsApprox = true;
-                }
+            const tResp = await this.app.apiFetch('/api/tickers');
+            if (tResp.ok) {
+              const tList = await tResp.json();
+              if (Array.isArray(tList)) {
+                tList.forEach(t => {
+                  if (t && t.symbol) tickerMap.set(t.symbol.toUpperCase(), t);
+                });
               }
             }
+          } catch (_) {}
 
-            const closes = candles.map(c => c.close);
-            const rsi = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.rsi(closes, 14) : [];
-            const lastRsi = rsi.length > 0 ? rsi[rsi.length - 1] : null;
-
-            const ema9 = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.ema(closes, 9) : [];
-            const ema21 = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.ema(closes, 21) : [];
-            const lastEma9 = ema9.length > 0 ? ema9[ema9.length - 1] : null;
-            const lastEma21 = ema21.length > 0 ? ema21[ema21.length - 1] : null;
-
-            const macd = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.macd(closes, 12, 26, 9) : { macd: [], signal: [] };
-            const lastMacd = macd.macd.length > 0 ? macd.macd[macd.macd.length - 1] : null;
-            const lastSig = macd.signal.length > 0 ? macd.signal[macd.signal.length - 1] : null;
-
-            const st = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.supertrend(candles, 10, 3) : { direction: [] };
-            const lastStDir = st.direction.length > 0 ? st.direction[st.direction.length - 1] : 0;
-
-            let lastSentiment = null;
-            let lastBloodBuy = false;
-            let lastTattooSell = false;
-            if (typeof IndicatorsEngine !== 'undefined' && typeof IndicatorsEngine.calculateSentimentExtreme === 'function') {
-              try {
-                const se = IndicatorsEngine.calculateSentimentExtreme(candles, { length: 20, rsiLength: 14, bloodLevel: 15, tattooLevel: 85 }, null);
-                if (se && Array.isArray(se.sentiment) && se.sentiment.length > 0) {
-                  lastSentiment = se.sentiment[se.sentiment.length - 1];
-                  const sb = se.signals?.bloodBuy || [];
-                  const st = se.signals?.tattooSell || [];
-                  lastBloodBuy = Boolean(sb[sb.length - 1] || sb[sb.length - 2]);
-                  lastTattooSell = Boolean(st[st.length - 1] || st[st.length - 2]);
+          const scanned = [];
+          const nowMs = Date.now();
+          const processSymbol = async (sym) => {
+            try {
+              const cacheKey = `${sym}:${tf}`;
+              let candles;
+              const cached = screenerCache.get(cacheKey);
+              if (cached && (nowMs - cached.ts) < 30000) {
+                candles = cached.candles;
+              } else {
+                const resp = await this.app.apiFetch(`/api/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=120`);
+                if (!resp.ok) return;
+                const data = await resp.json();
+                candles = data.candles;
+                if (Array.isArray(candles) && candles.length >= 15) {
+                  screenerCache.set(cacheKey, { ts: Date.now(), candles });
                 }
-              } catch (_) {}
-            }
+              }
+              if (!Array.isArray(candles) || candles.length < 15) return;
 
-            // Composite technical score (-5 to +5)
-            let score = 0;
-            if (lastRsi !== null) {
-              if (lastRsi <= 35) score += 2; // oversold bounce opportunity
-              else if (lastRsi >= 65) score -= 2; // overbought risk
-              else if (lastRsi > 55) score += 1;
-              else if (lastRsi < 45) score -= 1;
-            }
-            if (lastEma9 !== null && lastEma21 !== null) {
-              if (lastEma9 > lastEma21) score += 2;
-              else score -= 2;
-            }
-            if (lastMacd !== null && lastSig !== null) {
-              if (lastMacd > lastSig) score += 2;
-              else score -= 2;
-            }
-            if (lastStDir === 1) score += 2;
-            else if (lastStDir === -1) score -= 2;
+              const n = candles.length;
+              const curClose = candles[n - 1].close;
+              const prevClose = candles[Math.max(0, n - 2)].close;
+              const barChg = prevClose > 0 ? ((curClose - prevClose) / prevClose) * 100 : 0;
 
-            let rating = 'NEUTRAL';
-            if (score >= 4) rating = 'STRONG BUY';
-            else if (score >= 2) rating = 'BUY';
-            else if (score <= -4) rating = 'STRONG SELL';
-            else if (score <= -2) rating = 'SELL';
+              let chg24h = null;
+              let chgIsApprox = false;
 
-            scanned.push({
-              symbol: sym,
-              price: curClose,
-              chg24h: Number(chg24h !== null && !isNaN(chg24h) ? chg24h : barChg),
-              barChg,
-              chgIsApprox,
-              rsi: lastRsi,
-              emaFast: lastEma9,
-              emaSlow: lastEma21,
-              macdVal: lastMacd,
-              macdSig: lastSig,
-              stDir: lastStDir,
-              sentiment: lastSentiment,
-              bloodBuy: lastBloodBuy,
-              tattooSell: lastTattooSell,
-              rating,
-              score
-            });
-          } catch (e) {
-            // Ignore single ticker failure
+              const tickerObj = tickerMap.get(sym.toUpperCase());
+              if (tickerObj && Number.isFinite(Number(tickerObj.changePct))) {
+                chg24h = Number(tickerObj.changePct);
+              } else {
+                const lastTime = candles[n - 1].time;
+                const tfSec = (window.IndicatorsEngine && typeof window.IndicatorsEngine.getTfSeconds === 'function')
+                  ? window.IndicatorsEngine.getTfSeconds(tf)
+                  : ({
+                    '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800, '45m': 2700,
+                    '1h': 3600, '2h': 7200, '3h': 10800, '4h': 14400, '6h': 21600, '12h': 43200,
+                    '1d': 86400, '1D': 86400, '3d': 259200, '3D': 259200, '5d': 432000, '5D': 432000,
+                    '1w': 604800, '1W': 604800, '2w': 1209600, '2W': 1209600, '1M': 2592000, '3M': 7776000
+                  }[tf] || 86400);
+                if (tfSec >= 86400) {
+                  chg24h = barChg;
+                } else {
+                  let foundBase = null;
+                  const targetTime = lastTime - 86400;
+                  for (let k = n - 2; k >= 0; k--) {
+                    if (candles[k].time <= targetTime) {
+                      foundBase = candles[k];
+                      break;
+                    }
+                  }
+                  if (foundBase && foundBase.close > 0) {
+                    chg24h = ((curClose - foundBase.close) / foundBase.close) * 100;
+                  } else {
+                    chg24h = barChg;
+                    chgIsApprox = true;
+                  }
+                }
+              }
+
+              const closes = candles.map(c => c.close);
+              const rsi = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.rsi(closes, 14) : [];
+              const lastRsi = rsi.length > 0 ? rsi[rsi.length - 1] : null;
+
+              const ema9 = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.ema(closes, 9) : [];
+              const ema21 = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.ema(closes, 21) : [];
+              const lastEma9 = ema9.length > 0 ? ema9[ema9.length - 1] : null;
+              const lastEma21 = ema21.length > 0 ? ema21[ema21.length - 1] : null;
+
+              const macd = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.macd(closes, 12, 26, 9) : { macd: [], signal: [] };
+              const lastMacd = macd.macd.length > 0 ? macd.macd[macd.macd.length - 1] : null;
+              const lastSig = macd.signal.length > 0 ? macd.signal[macd.signal.length - 1] : null;
+
+              const st = typeof IndicatorsEngine !== 'undefined' ? IndicatorsEngine.supertrend(candles, 10, 3) : { direction: [] };
+              const lastStDir = st.direction.length > 0 ? st.direction[st.direction.length - 1] : 0;
+
+              let lastSentiment = null;
+              let lastBloodBuy = false;
+              let lastTattooSell = false;
+              if (typeof IndicatorsEngine !== 'undefined' && typeof IndicatorsEngine.calculateSentimentExtreme === 'function') {
+                try {
+                  const se = IndicatorsEngine.calculateSentimentExtreme(candles, { length: 20, rsiLength: 14, bloodLevel: 15, tattooLevel: 85 }, null);
+                  if (se && Array.isArray(se.sentiment) && se.sentiment.length > 0) {
+                    lastSentiment = se.sentiment[se.sentiment.length - 1];
+                    const sb = se.signals?.bloodBuy || [];
+                    const stSigs = se.signals?.tattooSell || [];
+                    lastBloodBuy = Boolean(sb[sb.length - 1] || sb[sb.length - 2]);
+                    lastTattooSell = Boolean(stSigs[stSigs.length - 1] || stSigs[stSigs.length - 2]);
+                  }
+                } catch (_) {}
+              }
+
+              // Composite technical score (-5 to +5)
+              let score = 0;
+              if (lastRsi !== null) {
+                if (lastRsi <= 35) score += 2;
+                else if (lastRsi >= 65) score -= 2;
+                else if (lastRsi > 55) score += 1;
+                else if (lastRsi < 45) score -= 1;
+              }
+              if (lastEma9 !== null && lastEma21 !== null) {
+                if (lastEma9 > lastEma21) score += 2;
+                else score -= 2;
+              }
+              if (lastMacd !== null && lastSig !== null) {
+                if (lastMacd > lastSig) score += 2;
+                else score -= 2;
+              }
+              if (lastStDir === 1) score += 2;
+              else if (lastStDir === -1) score -= 2;
+
+              let rating = 'NEUTRAL';
+              if (score >= 4) rating = 'STRONG BUY';
+              else if (score >= 2) rating = 'BUY';
+              else if (score <= -4) rating = 'STRONG SELL';
+              else if (score <= -2) rating = 'SELL';
+
+              scanned.push({
+                symbol: sym,
+                price: curClose,
+                chg24h: Number(chg24h !== null && !isNaN(chg24h) ? chg24h : barChg),
+                barChg,
+                chgIsApprox,
+                rsi: lastRsi,
+                emaFast: lastEma9,
+                emaSlow: lastEma21,
+                macdVal: lastMacd,
+                macdSig: lastSig,
+                stDir: lastStDir,
+                sentiment: lastSentiment,
+                bloodBuy: lastBloodBuy,
+                tattooSell: lastTattooSell,
+                rating,
+                score
+              });
+            } catch (e) {
+              // Ignore single ticker failure
+            }
+          };
+
+          const BATCH_SIZE = 6;
+          for (let i = 0; i < symbols.length; i += BATCH_SIZE) {
+            if (mySeq !== scanSeq) return;
+            const chunk = symbols.slice(i, i + BATCH_SIZE);
+            await Promise.all(chunk.map(sym => processSymbol(sym)));
           }
-        };
+          if (mySeq !== scanSeq) return;
 
-        const BATCH_SIZE = 6;
-        for (let i = 0; i < symbols.length; i += BATCH_SIZE) {
-          const chunk = symbols.slice(i, i + BATCH_SIZE);
-          await Promise.all(chunk.map(sym => processSymbol(sym)));
+          // Sort by composite technical score descending (best opportunities first)
+          scanned.sort((a, b) => b.score - a.score);
+          lastScannedData = scanned;
+
+          renderTable();
+          statusText.textContent = `Scanned ${scanned.length} assets on ${tf}.`;
+          this.app.playAudioPing('order');
+        } finally {
+          if (mySeq === scanSeq) {
+            btnScan.disabled = false;
+            btnScan.textContent = '🔄 Scan Market';
+          }
         }
-
-        // Sort by composite technical score descending (best opportunities first)
-        scanned.sort((a, b) => b.score - a.score);
-        lastScannedData = scanned;
-
-        renderTable();
-        btnScan.disabled = false;
-        btnScan.textContent = '🔄 Scan Market';
-        statusText.textContent = `Scanned ${scanned.length} assets on ${tf}.`;
-        this.app.playAudioPing('order');
       };
 
       btnScan.addEventListener('click', runScan);
@@ -629,143 +708,198 @@
 
       if (!tbody) return;
 
+      let cachedClosedTrades = [];
+      const esc = this.esc.bind(this);
+
+      const renderJournalSummaryAndHeatmap = (closedTrades) => {
+        const getTradePnl = (t) => Number(t.realized_pnl ?? t.realizedPnl ?? 0);
+        const totalCount = closedTrades.length;
+        const wins = closedTrades.filter(t => getTradePnl(t) > 0);
+        const losses = closedTrades.filter(t => getTradePnl(t) < 0);
+        const winRate = totalCount > 0 ? (wins.length / totalCount) * 100 : 0;
+        const totalPnl = closedTrades.reduce((acc, t) => acc + getTradePnl(t), 0);
+        const grossProfit = wins.reduce((acc, t) => acc + getTradePnl(t), 0);
+        const grossLoss = Math.abs(losses.reduce((acc, t) => acc + getTradePnl(t), 0));
+
+        if (totalTradesEl) totalTradesEl.textContent = totalCount;
+        if (winRateEl) {
+          winRateEl.textContent = `${winRate.toFixed(1)}%`;
+          winRateEl.style.color = winRate >= 50 ? '#10b981' : '#ef4444';
+        }
+        if (totalPnlEl) {
+          totalPnlEl.textContent = `${totalPnl >= 0 ? '+' : ''}$${totalPnl.toFixed(2)}`;
+          totalPnlEl.style.color = totalPnl >= 0 ? '#10b981' : '#ef4444';
+        }
+        if (profitFactorEl) {
+          profitFactorEl.textContent = grossLoss > 0
+            ? (grossProfit / grossLoss).toFixed(2)
+            : (grossProfit > 0 ? '∞' : '0.00');
+        }
+
+        // Setup Tag Breakdown
+        if (tagBreakdownEl) {
+          const tags = ['Breakout', 'Pullback', 'MeanReversion', 'Scalp', 'Other'];
+          const tagStats = {};
+          tags.forEach(tg => { tagStats[tg] = { count: 0, wins: 0, pnl: 0 }; });
+
+          closedTrades.forEach(t => {
+            const tg = t.setup_tag || t.setupTag || 'Other';
+            const tpnl = getTradePnl(t);
+            if (!tagStats[tg]) tagStats[tg] = { count: 0, wins: 0, pnl: 0 };
+            tagStats[tg].count++;
+            if (tpnl > 0) tagStats[tg].wins++;
+            tagStats[tg].pnl += tpnl;
+          });
+
+          const activeTags = Object.keys(tagStats).filter(k => tagStats[k].count > 0);
+          if (activeTags.length === 0) {
+            tagBreakdownEl.innerHTML = '<span class="text-muted">No tagged trades recorded yet. Assign tags below to track win rates.</span>';
+          } else {
+            tagBreakdownEl.innerHTML = activeTags.map(tg => {
+              const s = tagStats[tg];
+              const wr = s.count > 0 ? (s.wins / s.count) * 100 : 0;
+              const pnlCol = s.pnl >= 0 ? '#10b981' : '#ef4444';
+              return `
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 3px 6px; background: rgba(255,255,255,0.02); border-radius: 4px;">
+                  <span style="font-weight: 600; color: #38bdf8;">🏷️ ${esc(tg)}</span>
+                  <span>${s.count} trades | WR: <strong style="color: ${wr >= 50 ? '#10b981' : '#ef4444'}">${wr.toFixed(0)}%</strong> | PnL: <strong style="color: ${pnlCol}">${s.pnl >= 0 ? '+' : ''}$${s.pnl.toFixed(2)}</strong></span>
+                </div>
+              `;
+            }).join('');
+          }
+        }
+
+        // Calendar Heatmap Grid (Last 28 Days, timezone-aligned)
+        if (heatmapGridEl) {
+          const tzOffsetHours = Number.isFinite(Number(window.OmniTimezoneOffsetHours)) ? Number(window.OmniTimezoneOffsetHours) : null;
+          const formatTzDate = (d) => {
+            if (tzOffsetHours !== null) {
+              const shifted = new Date(d.getTime() + tzOffsetHours * 3600000);
+              return shifted.toISOString().slice(0, 10);
+            }
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+          };
+
+          const dailyPnl = {};
+          closedTrades.forEach(t => {
+            const ts = t.closed_at || t.closedAt || t.opened_at || t.openedAt;
+            if (ts) {
+              const d = new Date(ts);
+              const dateKey = !isNaN(d.getTime()) ? formatTzDate(d) : String(ts).slice(0, 10);
+              dailyPnl[dateKey] = (dailyPnl[dateKey] || 0) + getTradePnl(t);
+            }
+          });
+
+          const days = [];
+          const now = new Date();
+          for (let i = 27; i >= 0; i--) {
+            const d = new Date(now.getTime() - i * 86400000);
+            const key = formatTzDate(d);
+            days.push({
+              date: key,
+              dayName: d.toLocaleDateString(undefined, { weekday: 'short' }),
+              dayNum: Number(key.slice(8, 10)),
+              pnl: dailyPnl[key] !== undefined ? dailyPnl[key] : null
+            });
+          }
+
+          heatmapGridEl.innerHTML = days.map(day => {
+            let bg = 'var(--bg-main)';
+            let border = 'var(--border-color)';
+            let text = 'var(--text-muted)';
+            if (day.pnl !== null) {
+              if (day.pnl > 0) {
+                bg = 'rgba(16, 185, 129, 0.45)';
+                border = '#10b981';
+                text = '#a7f3d0';
+              } else if (day.pnl < 0) {
+                bg = 'rgba(239, 68, 68, 0.45)';
+                border = '#ef4444';
+                text = '#fca5a5';
+              } else {
+                bg = 'var(--bg-card-hover)';
+                border = 'var(--border-highlight)';
+                text = 'var(--text-main)';
+              }
+            }
+            const pnlStr = day.pnl !== null ? `${day.pnl >= 0 ? '+' : ''}$${day.pnl.toFixed(2)}` : 'No trades';
+            return `
+              <div title="${esc(day.date)} (${esc(day.dayName)}): ${esc(pnlStr)}" style="background: ${bg}; border: 1px solid ${border}; border-radius: 4px; padding: 4px 2px; text-align: center; font-size: 0.65rem; color: ${text}; cursor: pointer;">
+                <div>${day.dayNum}</div>
+                <div style="font-weight: 700; font-size: 0.58rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${day.pnl !== null ? (day.pnl >= 0 ? `+$${Math.round(day.pnl)}` : `-$${Math.round(Math.abs(day.pnl))}`) : '—'}</div>
+              </div>
+            `;
+          }).join('');
+
+          if (heatmapSummaryEl) {
+            const tradedDays = days.filter(d => d.pnl !== null).length;
+            heatmapSummaryEl.textContent = `${tradedDays} active days in past 4 weeks`;
+          }
+        }
+      };
+
+      // Event delegation once on tbody for Save buttons so in-place updates preserve sibling row edits
+      tbody.addEventListener('click', async (e) => {
+        const btn = e.target.closest('.journal-save-btn');
+        if (!btn) return;
+        const row = btn.closest('tr');
+        if (!row) return;
+        const tradeId = parseInt(row.dataset.tradeId, 10);
+        const tagSelect = row.querySelector('.journal-tag-select');
+        const notesInput = row.querySelector('.journal-notes-input');
+        const setupTag = tagSelect ? tagSelect.value : '';
+        const notes = notesInput ? notesInput.value : '';
+
+        btn.disabled = true;
+        btn.textContent = '⏳';
+        try {
+          const r = await this.app.apiFetch('/api/trades/journal', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: tradeId, setupTag, notes })
+          });
+          if (r.ok) {
+            const localTrade = cachedClosedTrades.find(tr => Number(tr.id) === tradeId);
+            if (localTrade) {
+              localTrade.setup_tag = setupTag;
+              localTrade.setupTag = setupTag;
+              localTrade.notes = notes;
+            }
+            renderJournalSummaryAndHeatmap(cachedClosedTrades);
+            this.app.loadTrades?.();
+            this.app.showToast(`Journal saved for Trade #${tradeId}`, 'success', 2000);
+          } else {
+            this.app.showToast('Failed to save journal entry', 'error');
+          }
+        } catch (err) {
+          this.app.showToast(`Error: ${err.message}`, 'error');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '💾 Save';
+        }
+      });
+
       const renderJournal = async () => {
         try {
           const resp = await this.app.apiFetch('/api/trades');
           if (!resp.ok) return;
           const allTrades = await resp.json();
           const closedTrades = (allTrades || []).filter(t => t.status === 'CLOSED');
+          cachedClosedTrades = closedTrades;
 
-          const getTradePnl = (t) => Number(t.realized_pnl ?? t.realizedPnl ?? 0);
-          // 1. Overall stats
-          const totalCount = closedTrades.length;
-          const wins = closedTrades.filter(t => getTradePnl(t) > 0);
-          const losses = closedTrades.filter(t => getTradePnl(t) < 0);
-          const winRate = totalCount > 0 ? (wins.length / totalCount) * 100 : 0;
-          const totalPnl = closedTrades.reduce((acc, t) => acc + getTradePnl(t), 0);
-          const grossProfit = wins.reduce((acc, t) => acc + getTradePnl(t), 0);
-          const grossLoss = Math.abs(losses.reduce((acc, t) => acc + getTradePnl(t), 0));
-          const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : (grossProfit > 0 ? 99.9 : 0);
-
-          if (totalTradesEl) totalTradesEl.textContent = totalCount;
-          if (winRateEl) {
-            winRateEl.textContent = `${winRate.toFixed(1)}%`;
-            winRateEl.style.color = winRate >= 50 ? '#10b981' : '#ef4444';
-          }
-          if (totalPnlEl) {
-            totalPnlEl.textContent = `${totalPnl >= 0 ? '+' : ''}$${totalPnl.toFixed(2)}`;
-            totalPnlEl.style.color = totalPnl >= 0 ? '#10b981' : '#ef4444';
-          }
-          if (profitFactorEl) profitFactorEl.textContent = profitFactor.toFixed(2);
-
-          const esc = (this.app && typeof this.app.escapeHtml === 'function')
-            ? this.app.escapeHtml.bind(this.app)
-            : (s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
-
-          // 2. Setup Tag Breakdown
-          if (tagBreakdownEl) {
-            const tags = ['Breakout', 'Pullback', 'MeanReversion', 'Scalp', 'Other'];
-            const tagStats = {};
-            tags.forEach(tg => { tagStats[tg] = { count: 0, wins: 0, pnl: 0 }; });
-
-            closedTrades.forEach(t => {
-              const tg = t.setup_tag || t.setupTag || 'Other';
-              const tpnl = getTradePnl(t);
-              if (!tagStats[tg]) tagStats[tg] = { count: 0, wins: 0, pnl: 0 };
-              tagStats[tg].count++;
-              if (tpnl > 0) tagStats[tg].wins++;
-              tagStats[tg].pnl += tpnl;
-            });
-
-            const activeTags = Object.keys(tagStats).filter(k => tagStats[k].count > 0);
-            if (activeTags.length === 0) {
-              tagBreakdownEl.innerHTML = '<span class="text-muted">No tagged trades recorded yet. Assign tags below to track win rates.</span>';
-            } else {
-              tagBreakdownEl.innerHTML = activeTags.map(tg => {
-                const s = tagStats[tg];
-                const wr = s.count > 0 ? (s.wins / s.count) * 100 : 0;
-                const pnlCol = s.pnl >= 0 ? '#10b981' : '#ef4444';
-                return `
-                  <div style="display: flex; justify-content: space-between; align-items: center; padding: 3px 6px; background: rgba(255,255,255,0.02); border-radius: 4px;">
-                    <span style="font-weight: 600; color: #38bdf8;">🏷️ ${esc(tg)}</span>
-                    <span>${s.count} trades | WR: <strong style="color: ${wr >= 50 ? '#10b981' : '#ef4444'}">${wr.toFixed(0)}%</strong> | PnL: <strong style="color: ${pnlCol}">${s.pnl >= 0 ? '+' : ''}$${s.pnl.toFixed(2)}</strong></span>
-                  </div>
-                `;
-              }).join('');
-            }
-          }
-
-          // 3. Calendar Heatmap Grid (Last 28 Days)
-          if (heatmapGridEl) {
-            const formatLocalDate = (d) => {
-              const y = d.getFullYear();
-              const m = String(d.getMonth() + 1).padStart(2, '0');
-              const day = String(d.getDate()).padStart(2, '0');
-              return `${y}-${m}-${day}`;
-            };
-
-            const dailyPnl = {};
-            closedTrades.forEach(t => {
-              const ts = t.closed_at || t.closedAt || t.opened_at || t.openedAt;
-              if (ts) {
-                const d = new Date(ts);
-                const dateKey = !isNaN(d.getTime()) ? formatLocalDate(d) : String(ts).slice(0, 10);
-                dailyPnl[dateKey] = (dailyPnl[dateKey] || 0) + getTradePnl(t);
-              }
-            });
-
-            const days = [];
-            const now = new Date();
-            for (let i = 27; i >= 0; i--) {
-              const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-              const key = formatLocalDate(d);
-              days.push({
-                date: key,
-                dayName: d.toLocaleDateString(undefined, { weekday: 'short' }),
-                dayNum: d.getDate(),
-                pnl: dailyPnl[key] !== undefined ? dailyPnl[key] : null
-              });
-            }
-
-            heatmapGridEl.innerHTML = days.map(day => {
-              let bg = 'var(--bg-main)';
-              let border = 'var(--border-color)';
-              let text = 'var(--text-muted)';
-              if (day.pnl !== null) {
-                if (day.pnl > 0) {
-                  bg = 'rgba(16, 185, 129, 0.45)';
-                  border = '#10b981';
-                  text = '#a7f3d0';
-                } else if (day.pnl < 0) {
-                  bg = 'rgba(239, 68, 68, 0.45)';
-                  border = '#ef4444';
-                  text = '#fca5a5';
-                } else {
-                  bg = 'var(--bg-card-hover)';
-                  border = 'var(--border-highlight)';
-                  text = 'var(--text-main)';
-                }
-              }
-              const pnlStr = day.pnl !== null ? `${day.pnl >= 0 ? '+' : ''}$${day.pnl.toFixed(2)}` : 'No trades';
-              return `
-                <div title="${day.date} (${day.dayName}): ${pnlStr}" style="background: ${bg}; border: 1px solid ${border}; border-radius: 4px; padding: 4px 2px; text-align: center; font-size: 0.65rem; color: ${text}; cursor: pointer;">
-                  <div>${day.dayNum}</div>
-                  <div style="font-weight: 700; font-size: 0.58rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${day.pnl !== null ? (day.pnl >= 0 ? `+$${Math.round(day.pnl)}` : `-$${Math.round(Math.abs(day.pnl))}`) : '—'}</div>
-                </div>
-              `;
-            }).join('');
-
-            if (heatmapSummaryEl) {
-              const tradedDays = days.filter(d => d.pnl !== null).length;
-              heatmapSummaryEl.textContent = `${tradedDays} active days in past 4 weeks`;
-            }
-          }
+          renderJournalSummaryAndHeatmap(closedTrades);
 
           // 4. Journal Trades Table
           if (closedTrades.length === 0) {
             tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted" style="padding: 1.5rem;">No closed paper trades in journal yet. Complete a paper trade to log journal notes!</td></tr>';
             return;
           }
+
+          const DEFAULT_TAGS = ['Breakout', 'Pullback', 'MeanReversion', 'Scalp', 'Other'];
+          const getTradePnl = (t) => Number(t.realized_pnl ?? t.realizedPnl ?? 0);
 
           tbody.innerHTML = closedTrades.map(t => {
             const isLong = (t.side || '').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
@@ -774,26 +908,25 @@
             const dateStr = (t.closed_at || t.closedAt || t.opened_at || t.openedAt || '').slice(0, 16).replace('T', ' ');
             const currentTag = t.setup_tag || t.setupTag || '';
             const currentNotes = t.notes || '';
-            const entryP = t.entry_price ?? t.entryPrice;
-            const exitP = t.exit_price ?? t.exitPrice;
+            const entryP = Number(t.entry_price ?? t.entryPrice);
+            const exitP = Number(t.exit_price ?? t.exitPrice);
+            const tagOptions = DEFAULT_TAGS.includes(currentTag) || !currentTag
+              ? DEFAULT_TAGS
+              : [currentTag, ...DEFAULT_TAGS];
 
             return `
-              <tr data-trade-id="${t.id}" style="border-bottom: 1px solid var(--border-color);">
-                <td style="color: var(--text-muted); font-size: 0.75rem;">#${t.id}</td>
+              <tr data-trade-id="${esc(t.id)}" style="border-bottom: 1px solid var(--border-color);">
+                <td style="color: var(--text-muted); font-size: 0.75rem;">#${esc(t.id)}</td>
                 <td style="font-size: 0.72rem; color: var(--text-muted);">${esc(dateStr)}</td>
                 <td style="font-weight: 700; color: var(--text-main);">${esc(t.symbol)}</td>
                 <td><span style="color: ${isLong ? '#10b981' : '#ef4444'}; font-weight: 700;">${isLong ? 'LONG' : 'SHORT'}</span></td>
-                <td style="font-family: monospace;">$${typeof entryP === 'number' ? entryP.toFixed(2) : '--'}</td>
-                <td style="font-family: monospace;">$${typeof exitP === 'number' ? exitP.toFixed(2) : '--'}</td>
+                <td style="font-family: monospace;">${Number.isFinite(entryP) ? '$' + this.formatPx(entryP) : '--'}</td>
+                <td style="font-family: monospace;">${Number.isFinite(exitP) ? '$' + this.formatPx(exitP) : '--'}</td>
                 <td style="color: ${pnlColor}; font-weight: 700; font-family: monospace;">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</td>
                 <td>
                   <select class="form-select journal-tag-select" style="font-size: 0.72rem; padding: 2px 4px; min-width: 105px;">
                     <option value="" ${!currentTag ? 'selected' : ''}>-- No Tag --</option>
-                    <option value="Breakout" ${currentTag === 'Breakout' ? 'selected' : ''}>Breakout</option>
-                    <option value="Pullback" ${currentTag === 'Pullback' ? 'selected' : ''}>Pullback</option>
-                    <option value="MeanReversion" ${currentTag === 'MeanReversion' ? 'selected' : ''}>MeanReversion</option>
-                    <option value="Scalp" ${currentTag === 'Scalp' ? 'selected' : ''}>Scalp</option>
-                    <option value="Other" ${currentTag === 'Other' ? 'selected' : ''}>Other</option>
+                    ${tagOptions.map(tg => `<option value="${esc(tg)}" ${currentTag === tg ? 'selected' : ''}>${esc(tg)}</option>`).join('')}
                   </select>
                 </td>
                 <td>
@@ -805,40 +938,6 @@
               </tr>
             `;
           }).join('');
-
-          // Bind save buttons
-          tbody.querySelectorAll('.journal-save-btn').forEach(btn => {
-            btn.addEventListener('click', async (e) => {
-              const row = e.target.closest('tr');
-              if (!row) return;
-              const tradeId = parseInt(row.dataset.tradeId);
-              const tagSelect = row.querySelector('.journal-tag-select');
-              const notesInput = row.querySelector('.journal-notes-input');
-              const setupTag = tagSelect ? tagSelect.value : '';
-              const notes = notesInput ? notesInput.value : '';
-
-              btn.disabled = true;
-              btn.textContent = '⏳';
-              try {
-                const r = await this.app.apiFetch('/api/trades/journal', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ id: tradeId, setupTag, notes })
-                });
-                if (r.ok) {
-                  this.app.showToast(`Journal saved for Trade #${tradeId}`, 'success', 2000);
-                  renderJournal();
-                } else {
-                  this.app.showToast('Failed to save journal entry', 'error');
-                }
-              } catch (err) {
-                this.app.showToast(`Error: ${err.message}`, 'error');
-              } finally {
-                btn.disabled = false;
-                btn.textContent = '💾 Save';
-              }
-            });
-          });
         } catch (e) {
           console.error('Failed to render journal:', e);
         }
@@ -896,7 +995,7 @@
         { title: 'Chart: Area', category: 'Chart Type', icon: '🏔', action: () => this.setChartType('area') },
 
         // Drawing Tools
-        { title: 'Tool: Pointer / Pan (V)', category: 'Tool', icon: '↖', action: () => this.selectTool('cursor') },
+        { title: 'Tool: Pointer / Pan (Esc)', category: 'Tool', icon: '↖', action: () => this.selectTool('cursor') },
         { title: 'Tool: Trend Line (T)', category: 'Tool', icon: '╱', action: () => this.selectTool('trendline') },
         { title: 'Tool: Horizontal Line (H)', category: 'Tool', icon: '―', action: () => this.selectTool('horizontal') },
         { title: 'Tool: Parallel Channel', category: 'Tool', icon: '⫽', action: () => this.selectTool('channel') },
@@ -919,15 +1018,14 @@
         { title: '📈 Open Paper Trading Terminal', category: 'Dock', icon: '📈', action: () => this.openDockTab('paper-trading') },
         { title: '⚖ Compare Symbol with Active Chart', category: 'Action', icon: '⚖', action: () => document.getElementById('btn-compare-symbol')?.click() },
         { title: '📦 Full Backup Workspace JSON', category: 'Action', icon: '📦', action: () => document.getElementById('btn-export-backup')?.click() },
-        { title: '🧲 Toggle Magnet Mode', category: 'Action', icon: '🧲', action: () => document.getElementById('btn-magnet-toggle')?.click() },
+        { title: '🧲 Toggle Magnet Mode (M)', category: 'Action', icon: '🧲', action: () => document.getElementById('btn-magnet-toggle')?.click() },
         { title: '⛶ Maximize Main Chart Pane (Hide Subpanes, Alt+F)', category: 'Action', icon: '⛶', action: () => window.OmniStudioApp?.toggleMaximizeMainChart?.() },
         { title: '⛶ Toggle Fullscreen', category: 'Action', icon: '⛶', action: () => document.getElementById('btn-fullscreen')?.click() }
       ];
 
       let selectedIndex = 0;
       let currentMatches = [];
-
-      const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const esc = this.esc.bind(this);
 
       const getAllCommands = () => {
         const dynamicCommands = [...COMMANDS];
@@ -949,6 +1047,24 @@
         }
         return dynamicCommands;
       };
+
+      const updateSelectionInPlace = () => {
+        resultsContainer.querySelectorAll('.cmd-palette-item').forEach((el, idx) => {
+          const isSel = idx === selectedIndex;
+          el.classList.toggle('selected', isSel);
+          if (isSel) el.scrollIntoView({ block: 'nearest' });
+        });
+      };
+
+      resultsContainer.addEventListener('click', (e) => {
+        const el = e.target.closest('.cmd-palette-item');
+        if (!el) return;
+        const idx = parseInt(el.dataset.idx, 10);
+        if (currentMatches[idx]) {
+          dialog.close();
+          currentMatches[idx].action();
+        }
+      });
 
       const renderMatches = () => {
         const query = (input.value || '').trim().toLowerCase();
@@ -973,16 +1089,6 @@
             <span class="cmd-palette-category">${esc(cmd.category)}</span>
           </div>
         `).join('');
-
-        resultsContainer.querySelectorAll('.cmd-palette-item').forEach(el => {
-          el.addEventListener('click', () => {
-            const idx = parseInt(el.dataset.idx, 10);
-            if (currentMatches[idx]) {
-              dialog.close();
-              currentMatches[idx].action();
-            }
-          });
-        });
       };
 
       const openPalette = () => {
@@ -1015,17 +1121,13 @@
           e.preventDefault();
           if (currentMatches.length > 0) {
             selectedIndex = (selectedIndex + 1) % currentMatches.length;
-            renderMatches();
-            const selectedEl = resultsContainer.querySelector('.cmd-palette-item.selected');
-            selectedEl?.scrollIntoView({ block: 'nearest' });
+            updateSelectionInPlace();
           }
         } else if (e.key === 'ArrowUp') {
           e.preventDefault();
           if (currentMatches.length > 0) {
             selectedIndex = (selectedIndex - 1 + currentMatches.length) % currentMatches.length;
-            renderMatches();
-            const selectedEl = resultsContainer.querySelector('.cmd-palette-item.selected');
-            selectedEl?.scrollIntoView({ block: 'nearest' });
+            updateSelectionInPlace();
           }
         } else if (e.key === 'Enter') {
           e.preventDefault();
@@ -1069,6 +1171,7 @@
 
     openDockTab(dockName) {
       const dock = document.getElementById('bottom-dock');
+      const toggleBtn = document.getElementById('btn-toggle-bottom-dock');
       const isMobile = window.innerWidth <= 900;
       if (isMobile) {
         document.getElementById('studio-sidebar')?.classList.remove('mobile-open');
@@ -1085,6 +1188,7 @@
       } else if (dock) {
         dock.classList.remove('collapsed');
       }
+      if (toggleBtn) toggleBtn.textContent = '▼';
 
       document.querySelectorAll('.dock-tab-btn').forEach(b => {
         const isActive = b.dataset.dock === dockName;
@@ -1102,25 +1206,40 @@
         this.renderJournal();
       }
       if (dockName === 'portfolio') {
-        if (typeof renderPortfolioDashboard === 'function') {
-          renderPortfolioDashboard();
-        } else if (window.OmniStudioApp && typeof window.OmniStudioApp.renderPortfolio === 'function') {
+        if (window.OmniStudioApp && typeof window.OmniStudioApp.renderPortfolio === 'function') {
           window.OmniStudioApp.renderPortfolio();
         }
       }
       if (dockName === 'calendar') {
         if (window.OmniStudioApp && typeof window.OmniStudioApp.loadAndRenderCalendar === 'function') {
           window.OmniStudioApp.loadAndRenderCalendar();
-        } else if (typeof window.loadEconomicCalendar === 'function') {
-          window.loadEconomicCalendar();
-        } else if (typeof loadEconomicCalendar === 'function') {
-          loadEconomicCalendar();
         }
       }
       if (dockName === 'ai-studio' && window.OmniVeniceAI?.onTabOpened) {
         window.OmniVeniceAI.onTabOpened();
       }
       window.dispatchEvent(new Event('resize'));
+      setTimeout(() => {
+        if (this.app?.state?.panes) {
+          this.app.state.panes.forEach(p => p && p.resize && p.resize());
+        }
+        window.dispatchEvent(new Event('resize'));
+      }, 210);
+    },
+
+    updateCompareBadge() {
+      const badge = document.getElementById('compare-overlay-badge');
+      const lbl = document.getElementById('lbl-compare-symbol');
+      const activePane = this.app?.state?.panes?.[this.app?.state?.activeSlotIndex];
+      const series = activePane?.compareSeries;
+      if (!badge || !lbl) return;
+      if (!Array.isArray(series) || series.length === 0) {
+        badge.classList.add('hidden');
+        lbl.textContent = '';
+        return;
+      }
+      lbl.textContent = `⚖ ${series.map(s => s.symbol).join(', ')}`;
+      badge.classList.remove('hidden');
     },
 
     // --- 6. Timezone & Quick Tools Wireup ---
@@ -1128,16 +1247,19 @@
       // 1. Timezone selector
       const tzSelect = document.getElementById('select-chart-timezone');
       if (tzSelect) {
-        const savedTz = localStorage.getItem('ocs.timezone_offset');
-        if (savedTz !== null) {
+        let savedTz = null;
+        try { savedTz = localStorage.getItem('ocs.timezone_offset'); } catch (_) {}
+        const parsedTz = savedTz !== null ? parseFloat(savedTz) : NaN;
+        if (Number.isFinite(parsedTz)) {
           tzSelect.value = savedTz;
-          window.OmniTimezoneOffsetHours = parseFloat(savedTz);
+          window.OmniTimezoneOffsetHours = parsedTz;
         } else {
           window.OmniTimezoneOffsetHours = 0;
         }
 
         tzSelect.addEventListener('change', () => {
           const val = parseFloat(tzSelect.value);
+          if (!Number.isFinite(val)) return;
           window.OmniTimezoneOffsetHours = val;
           safeSetItem('ocs.timezone_offset', tzSelect.value);
           if (this.app.state?.panes) {
@@ -1147,8 +1269,22 @@
         });
       }
 
-      // 2. Compare Symbol button
+      // 2. Compare Symbol button & Clear badge
+      const COMPARE_COLORS = ['#f59e0b', '#06b6d4', '#a855f7', '#ec4899'];
       const btnCompare = document.getElementById('btn-compare-symbol');
+      const btnClearCompare = document.getElementById('btn-clear-compare');
+
+      if (btnClearCompare) {
+        btnClearCompare.addEventListener('click', () => {
+          const activePane = this.app?.state?.panes?.[this.app?.state?.activeSlotIndex];
+          if (activePane && typeof activePane.clearCompareSeries === 'function') {
+            activePane.clearCompareSeries();
+          }
+          this.updateCompareBadge();
+          this.app?.showToast?.('შედარებითი გრაფიკი გასუფთავდა', 'info');
+        });
+      }
+
       if (btnCompare) {
         btnCompare.addEventListener('click', async () => {
           const activePane = this.app.state?.panes[this.app.state.activeSlotIndex];
@@ -1159,11 +1295,16 @@
           const compareSym = sym.trim().toUpperCase();
 
           try {
-            const resp = await this.app.apiFetch(`/api/klines?symbol=${encodeURIComponent(compareSym)}&interval=${activePane.options.interval}&limit=1000`);
+            const resp = await this.app.apiFetch(`/api/klines?symbol=${encodeURIComponent(compareSym)}&interval=${encodeURIComponent(activePane.options.interval)}&limit=1000`);
+            if (!resp.ok) {
+              throw new Error(`HTTP ${resp.status}`);
+            }
             const data = await resp.json();
             if (data.candles && data.candles.length > 0) {
-              activePane.addCompareSeries(compareSym, data.candles, { color: '#f59e0b', lineWidth: 1.8 });
-              this.app.showToast(`შედარებითი გრაფიკი დაემატა: ${compareSym} (ნარინჯისფერი ხაზი)`, 'success');
+              const colorIdx = (activePane.compareSeries?.length || 0) % COMPARE_COLORS.length;
+              activePane.addCompareSeries(compareSym, data.candles, { color: COMPARE_COLORS[colorIdx], lineWidth: 1.8 });
+              this.updateCompareBadge();
+              this.app.showToast(`შედარებითი გრაფიკი დაემატა: ${compareSym}`, 'success');
             } else {
               this.app.showToast(`მონაცემები ვერ მოიძებნა: ${compareSym}`, 'error');
             }
@@ -1172,6 +1313,7 @@
           }
         });
       }
+      this.updateCompareBadge();
 
       // 3. Undo / Redo Drawing buttons
       const btnUndo = document.getElementById('btn-undo-drawing');

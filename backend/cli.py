@@ -5,12 +5,11 @@ OmniChart Studio - Hermes Agent CLI Tool
 
 Provides complete terminal automation & query control for:
 - Workspace & Live Browser State
-- Market Data (OHLCV, Depth, Futures, Tickers, Multi-Symbol Screener)
-- Technical Analysis Engine (RSI, EMA, MACD, BB, ATR, SuperTrend, Bloodbath & Tattoo Sentiment)
-- Live Browser Chart Actions (Switch symbol/TF, Layout, Indicators, Drawings, Dock Tabs)
+- Market Data (OHLCV, Depth, Tickers)
+- Technical Analysis Engine (RSI, EMA, MACD, ATR, SuperTrend, Bloodbath & Tattoo Sentiment)
+- Live Browser Chart Actions (Switch symbol/TF, Layout, Style, Indicators, Drawings, Dock Tabs)
 - Paper Trading Terminal (Open, Close, Update, Journal)
 - Smart Price Alerts
-- Custom Pine/JS Script Studio
 - Venice.ai Analysis & 1-Click Chart Action Bridge
 """
 
@@ -18,33 +17,58 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 import time
-import urllib.error
-import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from backend.database import (
-    init_db, get_workspaces, save_workspace, activate_workspace,
-    get_drawings, save_drawing, delete_drawing,
-    get_custom_scripts, save_custom_script, delete_custom_script,
-    get_paper_trades, open_paper_trade, activate_pending_trade, delete_paper_trade,
+    init_db, get_workspaces, save_workspace,
+    save_drawing, delete_drawing,
+    get_paper_trades, open_paper_trade,
     update_paper_trade_levels, close_paper_trade, update_paper_trade_journal,
     get_alerts, add_alert, delete_alert,
-    get_watchlist, add_watchlist_symbol, remove_watchlist_symbol,
     _UNSET
 )
 from backend.market_data import (
-    get_klines, get_orderbook_walls, get_watchlist_tickers, get_futures_metrics,
+    get_klines, get_orderbook_walls, get_watchlist_tickers,
     _get_ssl_context
 )
 
-SERVER_BASE_URL = "http://127.0.0.1:8788"
+SERVER_BASE_URL = (os.environ.get("OMNICHART_SERVER_URL") or "http://127.0.0.1:8788").rstrip("/")
+
+BUILTIN_AI_PROMPTS = {
+    "full_setup": "Perform a comprehensive technical analysis with key support/resistance levels, market structure, and a structured trade setup.",
+    "orderbook_whale": "Analyze orderbook depth, bid/ask walls, liquidity imbalance, and likely sweep/reaction zones.",
+    "mtf_smc": "Analyze multi-timeframe Smart Money Concepts (Order Blocks, FVG, BOS/CHoCH, liquidity pools) and high-probability entries.",
+    "pine_generator": "Generate a clean OmniChart Studio Script Studio JavaScript/Pine-style indicator script with clear inputs and plots.",
+    "portfolio_coach": "Review current market risk, open exposure, position sizing, and stop-loss / take-profit risk management.",
+}
+
+
+def _price_precision(price: float) -> int:
+    ap = abs(float(price or 0.0))
+    if ap == 0:
+        return 2
+    if ap < 0.0001:
+        return 8
+    if ap < 0.01:
+        return 6
+    if ap < 1.0:
+        return 4
+    if ap < 100.0:
+        return 3
+    return 2
+
+
+def _adapt_round(val: float, ref_price: Optional[float] = None) -> float:
+    dec = _price_precision(ref_price if ref_price is not None else val)
+    return round(float(val), dec)
 
 
 # --- HTTP Server Communication Helpers ---
@@ -100,7 +124,7 @@ def calc_rsi(values: List[float], period: int = 14) -> List[Optional[float]]:
     res: List[Optional[float]] = [None] * period
 
     if avg_loss == 0.0:
-        res.append(100.0)
+        res.append(50.0 if avg_gain == 0.0 else 100.0)
     else:
         rs = avg_gain / avg_loss
         res.append(100.0 - (100.0 / (1.0 + rs)))
@@ -109,7 +133,7 @@ def calc_rsi(values: List[float], period: int = 14) -> List[Optional[float]]:
         avg_gain = (avg_gain * (period - 1) + gains[i]) / float(period)
         avg_loss = (avg_loss * (period - 1) + losses[i]) / float(period)
         if avg_loss == 0.0:
-            res.append(100.0)
+            res.append(50.0 if avg_gain == 0.0 else 100.0)
         else:
             rs = avg_gain / avg_loss
             res.append(100.0 - (100.0 / (1.0 + rs)))
@@ -117,7 +141,7 @@ def calc_rsi(values: List[float], period: int = 14) -> List[Optional[float]]:
 
 
 def calc_atr(candles: List[Dict[str, Any]], period: int = 14) -> List[Optional[float]]:
-    if len(candles) <= period:
+    if period <= 0 or len(candles) < period:
         return [None] * len(candles)
     trs = [candles[0]["high"] - candles[0]["low"]]
     for i in range(1, len(candles)):
@@ -219,7 +243,7 @@ def calc_mfi(candles: List[Dict[str, Any]], period: int = 14) -> List[Optional[f
                 neg_flow += raw_mf
 
         if neg_flow == 0.0:
-            res.append(100.0)
+            res.append(50.0 if pos_flow == 0.0 else 100.0)
         else:
             mr = pos_flow / neg_flow
             res.append(100.0 - (100.0 / (1.0 + mr)))
@@ -267,7 +291,7 @@ def calc_supertrend(candles: List[Dict[str, Any]], atr_period: int = 10, factor:
 
 
 def calc_sentiment_extreme(candles: List[Dict[str, Any]]) -> float:
-    """Calculates Bloodbath & Tattoo Sentiment Index (0 - 100) using institutional 5-pillar model."""
+    """Calculates Bloodbath & Tattoo Sentiment Index (0 - 100) using 4 spot price/momentum/volume/streak pillars."""
     n = len(candles)
     if n < 30:
         return 50.0
@@ -407,7 +431,8 @@ def cmd_market(args: argparse.Namespace):
                 print(f"  O={c['open']:<10} H={c['high']:<10} L={c['low']:<10} C={c['close']:<10} V={c.get('volume', 0):<10}")
 
     elif action == "orderbook":
-        res = get_orderbook_walls(symbol=symbol, limit=args.limit or 20)
+        ob_limit = max(1, min(1000, int(args.limit if args.limit is not None else 20)))
+        res = get_orderbook_walls(symbol=symbol, limit=ob_limit)
         if args.json:
             print(json.dumps(res, indent=2, ensure_ascii=False))
         else:
@@ -420,14 +445,15 @@ def cmd_market(args: argparse.Namespace):
                     return p, q, round(p * q, 2)
                 return 0, 0, 0
 
+            show_n = min(ob_limit, 50)
             print(f"\n🧱 Orderbook Depth for {symbol}")
             print(f"Spread: ${res.get('spread', 0)} ({res.get('spreadPct', 0)}%) | Whale Threshold: ${res.get('whaleThreshold', 0)}")
-            print("Top Bids:")
-            for b in res.get("bids", [])[:5]:
+            print(f"Top Bids ({show_n}):")
+            for b in res.get("bids", [])[:show_n]:
                 bp, bq, bt = _extract_ob_row(b)
                 print(f"  🟢 ${bp:<10} Qty: {bq:<10} Total: ${bt:<12}")
-            print("Top Asks:")
-            for a in res.get("asks", [])[:5]:
+            print(f"Top Asks ({show_n}):")
+            for a in res.get("asks", [])[:show_n]:
                 ap, aq, at = _extract_ob_row(a)
                 print(f"  🔴 ${ap:<10} Qty: {aq:<10} Total: ${at:<12}")
 
@@ -449,28 +475,35 @@ def cmd_market(args: argparse.Namespace):
         res = get_klines(symbol=symbol, interval=tf, limit=300)
         candles = res.get("candles", [])
         if len(candles) < 30:
-            print(f"Error: Not enough candle data for {symbol} ({len(candles)} bars)")
-            return
+            err_msg = f"Not enough candle data for {symbol} ({len(candles)} bars)"
+            if args.json:
+                print(json.dumps({"ok": False, "error": err_msg}, ensure_ascii=False))
+            else:
+                print(f"Error: {err_msg}", file=sys.stderr)
+            sys.exit(1)
 
         closes = [c["close"] for c in candles]
         cur_price = closes[-1]
         prev_close = closes[-2]
-        chg_pct = ((cur_price - prev_close) / prev_close) * 100.0
+        chg_pct = ((cur_price - prev_close) / prev_close) * 100.0 if prev_close else 0.0
 
         rsi_vals = calc_rsi(closes, 14)
-        last_rsi = rsi_vals[-1] or 50.0
+        last_rsi = rsi_vals[-1] if rsi_vals[-1] is not None else 50.0
 
-        ema20 = calc_ema(closes, 20)[-1] or cur_price
-        ema50 = calc_ema(closes, 50)[-1] or cur_price
-        ema200 = calc_ema(closes, 200)[-1] if len(closes) >= 200 else None
+        e20 = calc_ema(closes, 20)[-1]
+        ema20 = e20 if e20 is not None else cur_price
+        e50 = calc_ema(closes, 50)[-1]
+        ema50 = e50 if e50 is not None else cur_price
+        e200 = calc_ema(closes, 200)[-1] if len(closes) >= 200 else None
+        ema200 = e200 if e200 is not None else None
 
         macd_l, macd_s, macd_h = calc_macd(closes, 12, 26, 9)
-        last_ml = macd_l[-1] or 0.0
-        last_ms = macd_s[-1] or 0.0
-        last_mh = macd_h[-1] or 0.0
+        last_ml = macd_l[-1] if macd_l[-1] is not None else 0.0
+        last_ms = macd_s[-1] if macd_s[-1] is not None else 0.0
+        last_mh = macd_h[-1] if macd_h[-1] is not None else 0.0
 
         st_trend, st_dir = calc_supertrend(candles, 10, 3.0)
-        last_st = st_trend[-1] or cur_price
+        last_st = st_trend[-1] if st_trend[-1] is not None else cur_price
         last_sdir = st_dir[-1]
 
         sentiment_score = calc_sentiment_extreme(candles)
@@ -498,6 +531,8 @@ def cmd_market(args: argparse.Namespace):
         elif score <= -2: rating = "SELL 🔴"
         else: rating = "NEUTRAL ⚪"
 
+        p_dec = _price_precision(cur_price)
+        macd_dec = max(2, p_dec)
         analysis_dict = {
             "symbol": symbol,
             "interval": tf,
@@ -506,11 +541,11 @@ def cmd_market(args: argparse.Namespace):
             "rating": rating,
             "score": score,
             "rsi14": round(last_rsi, 1),
-            "ema20": round(ema20, 2),
-            "ema50": round(ema50, 2),
-            "ema200": round(ema200, 2) if ema200 else None,
-            "macd": {"line": round(last_ml, 2), "signal": round(last_ms, 2), "hist": round(last_mh, 2)},
-            "superTrend": {"value": round(last_st, 2), "bullish": last_sdir == 1},
+            "ema20": _adapt_round(ema20, cur_price),
+            "ema50": _adapt_round(ema50, cur_price),
+            "ema200": _adapt_round(ema200, cur_price) if ema200 is not None else None,
+            "macd": {"line": round(last_ml, macd_dec), "signal": round(last_ms, macd_dec), "hist": round(last_mh, macd_dec)},
+            "superTrend": {"value": _adapt_round(last_st, cur_price), "bullish": last_sdir == 1},
             "bloodbathTattooSentiment": sentiment_score
         }
 
@@ -520,14 +555,14 @@ def cmd_market(args: argparse.Namespace):
             print(f"\n=======================================================")
             print(f"🔬 Technical Analysis: {symbol} ({tf})")
             print("=======================================================")
-            print(f"Price        : ${cur_price} ({'+' if chg_pct >= 0 else ''}{chg_pct:.2f}%)")
+            print(f"Price        : ${cur_price:.{p_dec}f} ({'+' if chg_pct >= 0 else ''}{chg_pct:.2f}%)")
             print(f"Rating       : {rating} (Confluence Score: {score}/5)")
             print(f"RSI (14)     : {last_rsi:.1f} {'⚠️ Overbought' if last_rsi >= 70 else '🟢 Oversold' if last_rsi <= 30 else ''}")
-            print(f"EMA 20 / 50  : ${ema20:.2f} / ${ema50:.2f} ({'Bullish' if ema20 > ema50 else 'Bearish'})")
-            if ema200:
-                print(f"EMA 200      : ${ema200:.2f} ({'Above Long-term Trend' if cur_price >= ema200 else 'Below Long-term Trend'})")
-            print(f"MACD (12,26,9): Line={last_ml:.2f}, Signal={last_ms:.2f}, Hist={last_mh:.2f} ({'🟢 Bull' if last_mh >= 0 else '🔴 Bear'})")
-            print(f"SuperTrend   : ${last_st:.2f} ({'🟢 Bull Trend' if last_sdir == 1 else '🔴 Bear Trend'})")
+            print(f"EMA 20 / 50  : ${ema20:.{p_dec}f} / ${ema50:.{p_dec}f} ({'Bullish' if ema20 > ema50 else 'Bearish'})")
+            if ema200 is not None:
+                print(f"EMA 200      : ${ema200:.{p_dec}f} ({'Above Long-term Trend' if cur_price >= ema200 else 'Below Long-term Trend'})")
+            print(f"MACD (12,26,9): Line={last_ml:.{macd_dec}f}, Signal={last_ms:.{macd_dec}f}, Hist={last_mh:.{macd_dec}f} ({'🟢 Bull' if last_mh >= 0 else '🔴 Bear'})")
+            print(f"SuperTrend   : ${last_st:.{p_dec}f} ({'🟢 Bull Trend' if last_sdir == 1 else '🔴 Bear Trend'})")
             print(f"Bloodbath & Tattoo: {sentiment_score}/100 ({'🩸 Capitulation Buy' if sentiment_score <= 15 else '💀 Tattoo Euphoria Sell' if sentiment_score >= 85 else 'Neutral'})")
             print("=======================================================\n")
 
@@ -569,14 +604,19 @@ def cmd_chart(args: argparse.Namespace):
 
     elif action == "style":
         ct = args.style_type
+        pane_target = getattr(args, "pane", None)
         workspaces = get_workspaces()
         if workspaces:
             active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0])
             panes = active_ws.get("panes", [])
             for p in panes:
-                p["chartType"] = ct
+                if pane_target is None or p.get("paneIndex") == pane_target:
+                    p["chartType"] = ct
             save_workspace(active_ws)
-        sent = send_browser_command("SET_CHART_TYPE", {"chartType": ct})
+        cmd_params = {"chartType": ct}
+        if pane_target is not None:
+            cmd_params["pane"] = pane_target
+        sent = send_browser_command("SET_CHART_TYPE", cmd_params)
         print(f"Set chart style to {ct} -> {'Live browser updated ✅' if sent else 'Saved to DB'}")
 
     elif action == "indicator":
@@ -591,12 +631,49 @@ def cmd_chart(args: argparse.Namespace):
             "MTF_RSI", "FUNDING_RATE", "OPEN_INTEREST", "LS_RATIO", "VOLUME",
             "CVD_ABSORPTION", "VOL_SQUEEZE", "MC_B",
         }
+        default_params_map = {
+            "LIQUIDITY_MAP": {
+                "displayMode": "smart", "maxLevels": 4, "leverageTier": "all",
+                "showVoids": True, "showHud": True, "lookbackBars": 180,
+            },
+            "EMA21_DIV": {
+                "emaLength": 21, "lookback": 180, "extremePercentile": 90,
+                "minDivDropPct": 12, "signalMode": "both", "showTp1": True,
+                "showBuySignals": True, "showGlow": True, "showHud": True,
+            },
+            "SMC_PRO": {
+                "swingLength": 5, "maxOb": 5, "maxFvg": 6,
+                "showFvg": True, "showOb": True, "showStructure": True, "showHud": True,
+            },
+            "ANCHORED_VWAP": {
+                "lookback": 120, "anchorMode": "both", "showBands": True, "showHud": True,
+            },
+            "MTF_RADAR": {"timeframes": ["15m", "1h", "4h", "1D", "1W"]},
+            "CVD_ABSORPTION": {"emaLength": 20, "showOnMainChart": True},
+            "VOL_SQUEEZE": {"length": 20, "bbMult": 2.0, "kcMult": 1.5, "showOnMainChart": True},
+            "MC_A": {"showRibbon": True, "showHud": True},
+            "MC_B": {
+                "wtChannelLen": 9, "wtAvgLen": 12, "wtMaLen": 4,
+                "obLevel": 53, "osLevel": -53, "mfiLen": 60, "showOnMainChart": True,
+            },
+            "MC_SR": {"pivotLen": 8, "showHud": True},
+            "MC_DBSI": {"showHud": True},
+            "KDJ": {
+                "period": 9, "signal": 3, "overbought": 80, "oversold": 20,
+                "kColor": "#f97316", "dColor": "#84cc16", "jColor": "#d946ef", "showBg": True,
+            },
+        }
+        default_params = dict(default_params_map.get(ind_type, {}))
+
         workspaces = get_workspaces()
         if workspaces:
             active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0])
             panes = active_ws.get("panes", [])
             for p in panes:
                 if p.get("paneIndex") == pane_idx:
+                    if ind_type == "VOLUME":
+                        p["showVolume"] = enable
+                        continue
                     inds = p.get("indicators")
                     if isinstance(inds, dict):
                         inds[ind_type] = enable
@@ -608,96 +685,6 @@ def cmd_chart(args: argparse.Namespace):
                         if existing is not None:
                             existing["enabled"] = enable
                         elif enable:
-                            default_params = {}
-                            if ind_type == "LIQUIDITY_MAP":
-                                default_params = {
-                                    "displayMode": "smart",
-                                    "maxLevels": 4,
-                                    "leverageTier": "all",
-                                    "showVoids": True,
-                                    "showHud": True,
-                                    "lookbackBars": 180,
-                                }
-                            elif ind_type == "EMA21_DIV":
-                                default_params = {
-                                    "emaLength": 21,
-                                    "lookback": 180,
-                                    "extremePercentile": 90,
-                                    "minDivDropPct": 12,
-                                    "signalMode": "both",
-                                    "showTp1": True,
-                                    "showBuySignals": True,
-                                    "showGlow": True,
-                                    "showHud": True,
-                                }
-                            elif ind_type == "SMC_PRO":
-                                default_params = {
-                                    "swingLength": 5,
-                                    "maxOb": 5,
-                                    "maxFvg": 6,
-                                    "showFvg": True,
-                                    "showOb": True,
-                                    "showStructure": True,
-                                    "showHud": True,
-                                }
-                            elif ind_type == "ANCHORED_VWAP":
-                                default_params = {
-                                    "lookback": 120,
-                                    "anchorMode": "both",
-                                    "showBands": True,
-                                    "showHud": True,
-                                }
-                            elif ind_type == "MTF_RADAR":
-                                default_params = {
-                                    "timeframes": ["15m", "1h", "4h", "1D", "1W"],
-                                }
-                            elif ind_type == "CVD_ABSORPTION":
-                                default_params = {
-                                    "emaLength": 20,
-                                    "showOnMainChart": True,
-                                }
-                            elif ind_type == "VOL_SQUEEZE":
-                                default_params = {
-                                    "length": 20,
-                                    "bbMult": 2.0,
-                                    "kcMult": 1.5,
-                                    "showOnMainChart": True,
-                                }
-                            elif ind_type == "MC_A":
-                                default_params = {
-                                    "showRibbon": True,
-                                    "showHud": True,
-                                }
-                            elif ind_type == "MC_B":
-                                default_params = {
-                                    "wtChannelLen": 9,
-                                    "wtAvgLen": 12,
-                                    "wtMaLen": 4,
-                                    "obLevel": 53,
-                                    "osLevel": -53,
-                                    "mfiLen": 60,
-                                    "showOnMainChart": True,
-                                }
-                            elif ind_type == "MC_SR":
-                                default_params = {
-                                    "pivotLen": 8,
-                                    "showHud": True,
-                                }
-                            elif ind_type == "MC_DBSI":
-                                default_params = {
-                                    "showHud": True,
-                                }
-                            elif ind_type == "KDJ":
-                                default_params = {
-                                    "period": 9,
-                                    "signal": 3,
-                                    "overbought": 80,
-                                    "oversold": 20,
-                                    "kColor": "#f97316",
-                                    "dColor": "#84cc16",
-                                    "jColor": "#d946ef",
-                                    "showBg": True,
-                                }
                             inds.append({
                                 "id": f"{ind_type.lower()}_cli",
                                 "type": ind_type,
@@ -706,7 +693,12 @@ def cmd_chart(args: argparse.Namespace):
                                 "params": default_params
                             })
             save_workspace(active_ws)
-        sent = send_browser_command("TOGGLE_INDICATOR", {"type": ind_type, "enable": enable, "pane": pane_idx})
+        sent = send_browser_command("TOGGLE_INDICATOR", {
+            "type": ind_type,
+            "enable": enable,
+            "pane": pane_idx,
+            "params": default_params,
+        })
         print(f"Toggle indicator {ind_type} (enable={enable}) -> {'Live browser updated ✅' if sent else 'Saved to DB'}")
 
     elif action == "draw":
@@ -716,9 +708,25 @@ def cmd_chart(args: argparse.Namespace):
         label = args.label or f"Level @ {p1}"
         color = args.color or "#38bdf8"
 
-        points = [{"time": 0, "price": p1}]
+        t1 = 0
+        t2 = 0
+        if drw_type != "horizontal":
+            now_ts = int(time.time())
+            t1 = now_ts - 24 * 3600
+            t2 = now_ts
+            try:
+                k_bars = get_klines(sym, "1h", limit=30).get("candles") or []
+                if len(k_bars) >= 2:
+                    t1 = int(k_bars[max(0, len(k_bars) - 20)]["time"])
+                    t2 = int(k_bars[-1]["time"])
+            except Exception:
+                pass
+
+        points = [{"time": t1, "price": p1}]
         if args.price2 is not None:
-            points.append({"time": 0, "price": float(args.price2)})
+            points.append({"time": t2 if drw_type != "horizontal" else 0, "price": float(args.price2)})
+        elif drw_type != "horizontal":
+            points.append({"time": t2, "price": p1})
 
         drawing_obj = {
             "id": f"cli_drw_{int(time.time() * 1000)}_{int(os.getpid())}",
@@ -732,7 +740,7 @@ def cmd_chart(args: argparse.Namespace):
             "points": points
         }
         save_drawing(drawing_obj)
-        sent = send_browser_command("ADD_DRAWING", {"drawing": drawing_obj})
+        sent = send_browser_command("ADD_DRAWING", {"drawing": drawing_obj, "persisted": True})
         print(f"Drawing added [{drw_type}] {label} @ ${p1} on {sym} -> {'Live browser rendered ✅' if sent else 'Saved to DB'}")
 
     elif action == "clear-drawings":
@@ -758,14 +766,14 @@ def cmd_trade(args: argparse.Namespace):
         else:
             print(f"\n📈 Paper Trades ({len(trades)} records)")
             for t in trades:
-                pnl = t.get("realizedPnl", t.get("realized_pnl")) if t.get("status") == "CLOSED" else "OPEN"
+                pnl = t.get("realizedPnl", t.get("realized_pnl")) if t.get("status") == "CLOSED" else t.get("status", "OPEN")
                 sz = t.get("sizeUsd", t.get("size_usd", 0))
                 ep = t.get("entryPrice", t.get("entry_price", 0))
                 print(f"  #{t['id']} [{t['status']}] {t['side']} {t['symbol']} | Size: ${sz} | Entry: ${ep} | PnL: {pnl}")
 
     elif action == "open":
         sym = (args.symbol or "BTCUSDT").upper().strip()
-        entry_p = float(args.entry) if args.entry else 0.0
+        entry_p = float(args.entry) if args.entry is not None else 0.0
         if not entry_p:
             try:
                 k = get_klines(sym, "1h", limit=5)
@@ -780,9 +788,9 @@ def cmd_trade(args: argparse.Namespace):
             "side": args.side.upper().strip(),
             "orderType": args.order_type.upper().strip(),
             "entryPrice": entry_p,
-            "slPrice": float(args.sl) if args.sl else None,
-            "tpPrice": float(args.tp) if args.tp else None,
-            "sizeUsd": float(args.size or 1000.0)
+            "slPrice": float(args.sl) if args.sl is not None else None,
+            "tpPrice": float(args.tp) if args.tp is not None else None,
+            "sizeUsd": float(args.size) if args.size is not None else 1000.0
         }
         res = open_paper_trade(payload)
         send_browser_command("RELOAD_ALL")
@@ -823,7 +831,9 @@ def cmd_trade(args: argparse.Namespace):
         print(f"Updated trade #{args.id} levels (success={ok})")
 
     elif action == "journal":
-        res = update_paper_trade_journal(int(args.id), setup_tag=args.tag or "", notes=args.notes or "")
+        tag_arg = _UNSET if args.tag is None else args.tag
+        notes_arg = _UNSET if args.notes is None else args.notes
+        res = update_paper_trade_journal(int(args.id), setup_tag=tag_arg, notes=notes_arg)
         send_browser_command("RELOAD_ALL")
         print(f"Updated journal notes for trade #{args.id}")
 
@@ -877,6 +887,7 @@ def cmd_alert(args: argparse.Namespace):
 
 
 def cmd_ai(args: argparse.Namespace):
+    init_db()
     api_key = args.api_key or os.getenv("VENICE_API_KEY")
 
     action = args.ai_action
@@ -903,7 +914,8 @@ def cmd_ai(args: argparse.Namespace):
                         if caps.get("supportsWebSearch"): flags.append("WebSearch 🌐")
                         print(f"  • {m['id']:<26} | {spec.get('name', m['id']):<24} [{', '.join(flags)}]")
         except Exception as e:
-            print(f"Error fetching Venice models: {e}")
+            print(f"Error fetching Venice models: {e}", file=sys.stderr)
+            sys.exit(1)
 
     elif action == "analyze":
         sym = (args.symbol or "BTCUSDT").upper().strip()
@@ -919,11 +931,13 @@ def cmd_ai(args: argparse.Namespace):
                 "model": model
             })
             print(f"Dispatched AI analysis to live browser ({sym}) -> {'Success ✅' if sent else 'Failed'}")
+            if not sent:
+                sys.exit(1)
             return
 
         if not api_key:
-            print("Error: Venice API Key required. Set VENICE_API_KEY environment variable or pass --api-key.")
-            return
+            print("Error: Venice API Key required. Set VENICE_API_KEY environment variable or pass --api-key.", file=sys.stderr)
+            sys.exit(1)
 
         # Prepare context from market data
         res = get_klines(symbol=sym, interval=tf, limit=100)
@@ -933,7 +947,13 @@ def cmd_ai(args: argparse.Namespace):
 
         ctx_str = f"Symbol: {sym}, TF: {tf}, Price: ${last_c['close'] if last_c else 'N/A'}, Bloodbath & Tattoo Sentiment: {sentiment}/100."
 
-        user_prompt = args.prompt or f"Perform a comprehensive technical analysis on {sym} ({tf}) with support/resistance levels and trade plan."
+        raw_prompt = (args.prompt or "").strip()
+        if raw_prompt in BUILTIN_AI_PROMPTS:
+            user_prompt = BUILTIN_AI_PROMPTS[raw_prompt]
+        elif raw_prompt:
+            user_prompt = raw_prompt
+        else:
+            user_prompt = f"Perform a comprehensive technical analysis on {sym} ({tf}) with support/resistance levels and trade plan."
 
         req_body = {
             "model": model,
@@ -962,29 +982,47 @@ def cmd_ai(args: argparse.Namespace):
                 resp_json = json.loads(resp.read().decode("utf-8"))
                 reply = resp_json.get("choices", [{}])[0].get("message", {}).get("content", "")
                 print(reply)
-
-                # Draw on chart if requested
-                if args.draw and "<omnichart-actions>" in reply:
-                    part = reply.split("<omnichart-actions>")[1].split("</omnichart-actions>")[0].strip()
-                    actions = json.loads(part)
-                    now_ts = int(time.time())
-                    for idx, lvl in enumerate(actions.get("levels", [])):
-                        p = float(lvl["price"])
-                        drw = {
-                            "id": f"ai_lvl_{idx}_{now_ts}",
-                            "symbol": sym,
-                            "type": "horizontal",
-                            "toolType": "horizontal",
-                            "label": lvl.get("label", "AI Level"),
-                            "color": lvl.get("color", "#38bdf8"),
-                            "lineWidth": 2.0,
-                            "points": [{"time": 0, "price": p}]
-                        }
-                        save_drawing(drw)
-                        send_browser_command("ADD_DRAWING", {"drawing": drw})
-                    print(f"\n📐 Drew {len(actions.get('levels', []))} AI levels onto {sym} chart!")
         except Exception as e:
-            print(f"Error querying Venice AI: {e}")
+            print(f"Error querying Venice AI: {e}", file=sys.stderr)
+            sys.exit(1)
+
+        # Draw on chart if requested (parse last <omnichart-actions> block safely)
+        if args.draw:
+            matches = re.findall(r"<omnichart-actions>([\s\S]*?)</omnichart-actions>", reply, re.IGNORECASE)
+            if matches:
+                part = matches[-1].strip()
+                part = re.sub(r"^```(?:json)?\s*|\s*```$", "", part, flags=re.IGNORECASE).strip()
+                try:
+                    actions = json.loads(part)
+                except Exception as parse_err:
+                    print(f"Warning: Could not parse <omnichart-actions> JSON: {parse_err}", file=sys.stderr)
+                    return
+                now_ts = int(time.time())
+                drawn_count = 0
+                for idx, lvl in enumerate(actions.get("levels", []) or []):
+                    try:
+                        p = float(lvl["price"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if not math.isfinite(p) or p <= 0:
+                        continue
+                    lbl = lvl.get("label", "AI Level")
+                    col = lvl.get("color", "#38bdf8")
+                    drw = {
+                        "id": f"ai_lvl_{idx}_{now_ts}",
+                        "symbol": sym,
+                        "type": "horizontal",
+                        "toolType": "horizontal",
+                        "label": lbl,
+                        "color": col,
+                        "lineWidth": 2.0,
+                        "style": {"color": col, "label": lbl, "lineWidth": 2.0},
+                        "points": [{"time": 0, "price": p}]
+                    }
+                    save_drawing(drw)
+                    send_browser_command("ADD_DRAWING", {"drawing": drw, "persisted": True})
+                    drawn_count += 1
+                print(f"\n📐 Drew {drawn_count} AI levels onto {sym} chart!")
 
 
 def main():
@@ -1016,12 +1054,14 @@ def main():
     p_c_layout.add_argument("layout_type", choices=["1x1", "1x2", "2x1", "2x2"], help="Grid layout")
 
     p_c_style = sub_chart.add_parser("style", help="Change chart candle style")
-    p_c_style.add_argument("style_type", choices=["candles", "heikin", "renko", "linebreak", "line", "area"], help="Style")
+    p_c_style.add_argument("style_type", choices=["candles", "hollow", "heikin", "renko", "linebreak", "line", "area"], help="Style")
+    p_c_style.add_argument("--pane", type=int, default=None, help="Pane slot index (defaults to all panes)")
 
     p_c_ind = sub_chart.add_parser("indicator", help="Toggle technical indicator on active pane")
-    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, KDJ, MACD, SUPERTREND, APEX_CYCLE, LIQUIDITY_MAP, EMA21_DIV, SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE, MC_A, MC_B, MC_SR, MC_DBSI, SENTIMENT_EXTREME, BB, GAUSSIAN)")
-    p_c_ind.add_argument("--on", action="store_true", default=True, help="Turn on")
-    p_c_ind.add_argument("--off", action="store_true", help="Turn off")
+    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, KDJ, MACD, SUPERTREND, APEX_CYCLE, LIQUIDITY_MAP, EMA21_DIV, SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE, MC_A, MC_B, MC_SR, MC_DBSI, SENTIMENT_EXTREME, BB, GAUSSIAN, VOLUME)")
+    ind_grp = p_c_ind.add_mutually_exclusive_group()
+    ind_grp.add_argument("--on", action="store_true", help="Turn on (default)")
+    ind_grp.add_argument("--off", action="store_true", help="Turn off")
     p_c_ind.add_argument("--pane", type=int, default=0, help="Pane slot index")
 
     p_c_draw = sub_chart.add_parser("draw", help="Add vector drawing to chart")
@@ -1049,7 +1089,7 @@ def main():
 
     p_t_open = sub_trade.add_parser("open", help="Open new paper trade")
     p_t_open.add_argument("--symbol", default="BTCUSDT")
-    p_t_open.add_argument("--side", choices=["BUY", "SELL"], default="BUY")
+    p_t_open.add_argument("--side", choices=["BUY", "SELL", "LONG", "SHORT"], default="BUY")
     p_t_open.add_argument("--size", type=float, default=1000.0)
     p_t_open.add_argument("--order-type", choices=["MARKET", "LIMIT"], default="MARKET")
     p_t_open.add_argument("--entry", type=float)
@@ -1118,12 +1158,24 @@ def main():
     elif args.command == "market":
         cmd_market(args)
     elif args.command == "chart":
+        if not args.chart_action:
+            p_chart.print_help()
+            sys.exit(2)
         cmd_chart(args)
     elif args.command == "trade":
+        if not args.trade_action:
+            p_trade.print_help()
+            sys.exit(2)
         cmd_trade(args)
     elif args.command == "alert":
+        if not args.alert_action:
+            p_alert.print_help()
+            sys.exit(2)
         cmd_alert(args)
     elif args.command == "ai":
+        if not args.ai_action:
+            p_ai.print_help()
+            sys.exit(2)
         cmd_ai(args)
 
 

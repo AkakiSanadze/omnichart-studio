@@ -4,6 +4,12 @@
  * Supports built-in indicators and custom Pine-style JS scripts.
  */
 
+const _OMNI_INDICATORS_SCRIPT_SRC = (
+  typeof document !== 'undefined' && document.currentScript && document.currentScript.src
+)
+  ? document.currentScript.src
+  : (typeof location !== 'undefined' && location.origin ? `${location.origin}/indicators_engine.js?v=53` : '');
+
 const IndicatorsEngine = (function () {
   'use strict';
 
@@ -80,29 +86,46 @@ const IndicatorsEngine = (function () {
 
   function wma(series, period) {
     if (!series || !series.length) return [];
-    const res = new Array(series.length).fill(null);
+    const n = series.length;
+    const res = new Array(n).fill(null);
     if (!period || period <= 0) return res;
     const denom = (period * (period + 1)) / 2;
-    for (let i = period - 1; i < series.length; i++) {
-      let num = 0;
-      let valid = true;
-      for (let j = 0; j < period; j++) {
-        const v = series[i - (period - 1 - j)];
-        if (v === null || v === undefined || isNaN(v)) { valid = false; break; }
-        num += v * (j + 1);
+    let plainSum = 0;
+    let weightedSum = 0;
+    let validCount = 0;
+    for (let i = 0; i < n; i++) {
+      const v = series[i];
+      if (v === null || v === undefined || isNaN(v)) {
+        plainSum = 0;
+        weightedSum = 0;
+        validCount = 0;
+        continue;
       }
-      if (valid) res[i] = num / denom;
+      if (validCount < period) {
+        validCount++;
+        plainSum += v;
+        weightedSum += v * validCount;
+        if (validCount === period) {
+          res[i] = weightedSum / denom;
+        }
+      } else {
+        const drop = series[i - period];
+        weightedSum = weightedSum - plainSum + v * period;
+        plainSum = plainSum - drop + v;
+        res[i] = weightedSum / denom;
+      }
     }
     return res;
   }
 
-  // Standard Deviation
+  // Standard Deviation (O(N) sliding window with fallback variance clamp)
   function stdev(series, period) {
     if (!series || !series.length) return [];
-    const res = new Array(series.length).fill(null);
+    const n = series.length;
+    const res = new Array(n).fill(null);
     if (!period || period <= 0) return res;
     const ma = sma(series, period);
-    for (let i = period - 1; i < series.length; i++) {
+    for (let i = period - 1; i < n; i++) {
       const avg = ma[i];
       if (avg === null) continue;
       let varianceSum = 0;
@@ -117,30 +140,40 @@ const IndicatorsEngine = (function () {
 
   function highest(series, len) {
     if (!series || !series.length) return [];
-    const res = new Array(series.length).fill(null);
+    const n = series.length;
+    const res = new Array(n).fill(null);
     if (!len || len <= 0) return res;
-    for (let i = len - 1; i < series.length; i++) {
-      let maxVal = -Infinity;
-      for (let j = 0; j < len; j++) {
-        const v = series[i - j];
-        if (v !== null && v !== undefined && !isNaN(v) && v > maxVal) maxVal = v;
+    const deque = [];
+    for (let i = 0; i < n; i++) {
+      while (deque.length > 0 && deque[0] <= i - len) deque.shift();
+      const v = series[i];
+      if (v !== null && v !== undefined && !isNaN(v)) {
+        while (deque.length > 0 && series[deque[deque.length - 1]] <= v) deque.pop();
+        deque.push(i);
       }
-      res[i] = maxVal === -Infinity ? null : maxVal;
+      if (i >= len - 1 && deque.length > 0) {
+        res[i] = series[deque[0]];
+      }
     }
     return res;
   }
 
   function lowest(series, len) {
     if (!series || !series.length) return [];
-    const res = new Array(series.length).fill(null);
+    const n = series.length;
+    const res = new Array(n).fill(null);
     if (!len || len <= 0) return res;
-    for (let i = len - 1; i < series.length; i++) {
-      let minVal = Infinity;
-      for (let j = 0; j < len; j++) {
-        const v = series[i - j];
-        if (v !== null && v !== undefined && !isNaN(v) && v < minVal) minVal = v;
+    const deque = [];
+    for (let i = 0; i < n; i++) {
+      while (deque.length > 0 && deque[0] <= i - len) deque.shift();
+      const v = series[i];
+      if (v !== null && v !== undefined && !isNaN(v)) {
+        while (deque.length > 0 && series[deque[deque.length - 1]] >= v) deque.pop();
+        deque.push(i);
       }
-      res[i] = minVal === Infinity ? null : minVal;
+      if (i >= len - 1 && deque.length > 0) {
+        res[i] = series[deque[0]];
+      }
     }
     return res;
   }
@@ -487,15 +520,26 @@ const IndicatorsEngine = (function () {
   // --- 3. Oscillators / Sub-pane Indicators ---
 
   function rsi(series, period = 14) {
-    const res = new Array(series.length).fill(null);
+    if (!series || !series.length || !period || period <= 0) return [];
+    const n = series.length;
+    const res = new Array(n).fill(null);
+
+    // Find first contiguous block of (period + 1) valid finite values
+    let runLen = 0;
     let firstValidIdx = -1;
-    for (let k = 0; k < series.length; k++) {
-      if (series[k] !== null && !isNaN(series[k])) {
-        firstValidIdx = k;
-        break;
+    for (let k = 0; k < n; k++) {
+      const v = series[k];
+      if (v !== null && v !== undefined && !isNaN(v)) {
+        runLen++;
+        if (runLen === period + 1) {
+          firstValidIdx = k - period;
+          break;
+        }
+      } else {
+        runLen = 0;
       }
     }
-    if (firstValidIdx === -1 || series.length - firstValidIdx <= period) {
+    if (firstValidIdx === -1) {
       return res;
     }
 
@@ -616,15 +660,26 @@ const IndicatorsEngine = (function () {
       const isBull = c.close >= c.open;
       const barH = c.high;
       const barL = c.low;
-      const range = Math.max(barH - barL, binSize * 0.2);
+      const range = barH - barL;
 
-      // Distribute volume proportionally to overlapping bins
-      for (let b = 0; b < numBins; b++) {
+      if (range <= 0) {
+        let b = Math.floor((c.close - minPrice) / binSize);
+        b = Math.max(0, Math.min(numBins - 1, b));
+        const bin = bins[b];
+        if (isBull) bin.bullVol += vol;
+        else bin.bearVol += vol;
+        bin.totalVol += vol;
+        grandTotalVol += vol;
+        continue;
+      }
+
+      const startBin = Math.max(0, Math.floor((barL - minPrice) / binSize));
+      const endBin = Math.min(numBins - 1, Math.floor((barH - minPrice) / binSize));
+      for (let b = startBin; b <= endBin; b++) {
         const bin = bins[b];
         const overlap = Math.max(0, Math.min(barH, bin.high) - Math.max(barL, bin.low));
         if (overlap > 0) {
-          const ratio = overlap / range;
-          const assignedVol = vol * ratio;
+          const assignedVol = vol * (overlap / range);
           if (isBull) bin.bullVol += assignedVol;
           else bin.bearVol += assignedVol;
           bin.totalVol += assignedVol;
@@ -684,6 +739,21 @@ const IndicatorsEngine = (function () {
     };
   }
 
+  function _hasBlockedEscapeToken(code) {
+    // Strip comments and string literals before scanning for prototype/module escape tokens
+    const stripped = String(code || '')
+      .replace(/\/\/[^\n]*/g, ' ')
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, '""');
+    if (/\b(?:constructor|__proto__|prototype)\b/.test(stripped)) {
+      return 'Access to constructor/__proto__/prototype is blocked in sandbox';
+    }
+    if (/\bimport\s*\(/.test(stripped)) {
+      return 'Dynamic import() is blocked in sandbox';
+    }
+    return null;
+  }
+
   function _injectSandboxGuards(code, maxIterations = 200000, maxMs = 1500) {
     const header = `
       let __ops = 0;
@@ -698,109 +768,246 @@ const IndicatorsEngine = (function () {
       };
     `;
 
-    let transformed = code;
-    try {
-      let out = "";
+    function transformBody(src) {
+      let out = '';
       let i = 0;
-      const len = transformed.length;
+      const len = src.length;
+      const loopRe = /(?:for|while)\s*\(/y;
+      const doRe = /do(?=\s*\{|\s+[^\s]|\s*;)/y;
+
       while (i < len) {
+        const ch = src[i];
         // Line comment
-        if (transformed[i] === '/' && transformed[i + 1] === '/') {
-          const nextNl = transformed.indexOf('\n', i + 2);
+        if (ch === '/' && src[i + 1] === '/') {
+          const nextNl = src.indexOf('\n', i + 2);
           if (nextNl === -1) {
-            out += transformed.slice(i);
+            out += src.slice(i);
             break;
-          } else {
-            out += transformed.slice(i, nextNl + 1);
-            i = nextNl + 1;
-            continue;
           }
+          out += src.slice(i, nextNl + 1);
+          i = nextNl + 1;
+          continue;
         }
         // Block comment
-        if (transformed[i] === '/' && transformed[i + 1] === '*') {
-          const endComment = transformed.indexOf('*/', i + 2);
+        if (ch === '/' && src[i + 1] === '*') {
+          const endComment = src.indexOf('*/', i + 2);
           if (endComment === -1) {
-            out += transformed.slice(i);
+            out += src.slice(i);
             break;
-          } else {
-            out += transformed.slice(i, endComment + 2);
-            i = endComment + 2;
-            continue;
           }
+          out += src.slice(i, endComment + 2);
+          i = endComment + 2;
+          continue;
         }
-        // Strings
-        if (transformed[i] === '"' || transformed[i] === "'" || transformed[i] === '`') {
-          const quote = transformed[i];
+        // Single/double quoted strings
+        if (ch === '"' || ch === "'") {
+          const quote = ch;
           out += quote;
           i++;
           while (i < len) {
-            const ch = transformed[i];
-            out += ch;
+            const sc = src[i];
+            out += sc;
             i++;
-            if (ch === '\\' && i < len) {
-              out += transformed[i];
+            if (sc === '\\' && i < len) {
+              out += src[i];
               i++;
-            } else if (ch === quote) {
+            } else if (sc === quote) {
               break;
             }
           }
           continue;
         }
-
-        const sub = transformed.slice(i);
-        const match = sub.match(/^(\b(?:for|while)\s*)\(/);
-        if (match) {
-          const prefix = match[1];
-          out += prefix + "(";
-          i += match[0].length;
-          let depth = 1;
-          while (i < len && depth > 0) {
-            const ch = transformed[i];
-            if (ch === '(') depth++;
-            else if (ch === ')') depth--;
-            if (depth === 0) break;
-            out += ch;
-            i++;
-          }
-          if (depth === 0 && i < len) {
-            out += ")";
-            i++;
-            let k = i;
-            while (k < len && /\s/.test(transformed[k])) k++;
-            if (k < len && transformed[k] === '{') {
-              out += transformed.slice(i, k + 1) + " __loopGuard(); ";
-              i = k + 1;
-            } else if (k < len && transformed[k] !== ';') {
-              out += transformed.slice(i, k) + " { __loopGuard(); ";
-              i = k;
-              let semi = transformed.indexOf(';', i);
-              if (semi !== -1) {
-                out += transformed.slice(i, semi + 1) + " } ";
-                i = semi + 1;
+        // Template literals (recurse into ${...} interpolations so loops inside backticks are guarded)
+        if (ch === '`') {
+          out += '`';
+          i++;
+          while (i < len) {
+            const tc = src[i];
+            if (tc === '\\' && i + 1 < len) {
+              out += tc + src[i + 1];
+              i += 2;
+              continue;
+            }
+            if (tc === '$' && src[i + 1] === '{') {
+              out += '${';
+              i += 2;
+              let exprDepth = 1;
+              const exprStart = i;
+              while (i < len && exprDepth > 0) {
+                const ec = src[i];
+                if (ec === '"' || ec === "'") {
+                  const q = ec;
+                  i++;
+                  while (i < len) {
+                    if (src[i] === '\\') { i += 2; continue; }
+                    if (src[i] === q) { i++; break; }
+                    i++;
+                  }
+                  continue;
+                }
+                if (ec === '{') exprDepth++;
+                else if (ec === '}') exprDepth--;
+                if (exprDepth === 0) break;
+                i++;
               }
-            } else if (k < len && transformed[k] === ';') {
-              out += transformed.slice(i, k) + " { __loopGuard(); }";
+              out += transformBody(src.slice(exprStart, i));
+              if (i < len && src[i] === '}') {
+                out += '}';
+                i++;
+              }
+              continue;
+            }
+            out += tc;
+            i++;
+            if (tc === '`') break;
+          }
+          continue;
+        }
+
+        const prevBoundary = i === 0 || !/[A-Za-z0-9_$.]/.test(src[i - 1]);
+        if (prevBoundary) {
+          loopRe.lastIndex = i;
+          const match = loopRe.exec(src);
+          if (match) {
+            out += match[0];
+            i += match[0].length;
+            let depth = 1;
+            while (i < len && depth > 0) {
+              const lc = src[i];
+              if (lc === '"' || lc === "'" || lc === '`') {
+                const q = lc;
+                out += q;
+                i++;
+                while (i < len) {
+                  const sc = src[i];
+                  out += sc;
+                  i++;
+                  if (sc === '\\' && i < len) {
+                    out += src[i];
+                    i++;
+                  } else if (sc === q) {
+                    break;
+                  }
+                }
+                continue;
+              }
+              if (lc === '(') depth++;
+              else if (lc === ')') depth--;
+              if (depth === 0) break;
+              out += lc;
+              i++;
+            }
+            if (depth === 0 && i < len) {
+              out += ')';
+              i++;
+              let k = i;
+              while (k < len && /\s/.test(src[k])) k++;
+              if (k < len && src[k] === '{') {
+                out += src.slice(i, k + 1) + ' __loopGuard(); ';
+                i = k + 1;
+              } else if (k < len && src[k] !== ';') {
+                out += src.slice(i, k) + ' { __loopGuard(); ';
+                i = k;
+                const semi = src.indexOf(';', i);
+                if (semi !== -1) {
+                  out += src.slice(i, semi + 1) + ' } ';
+                  i = semi + 1;
+                }
+              } else if (k < len && src[k] === ';') {
+                out += src.slice(i, k) + ' { __loopGuard(); }';
+                i = k + 1;
+              }
+            }
+            continue;
+          }
+
+          doRe.lastIndex = i;
+          const doMatch = doRe.exec(src);
+          if (doMatch) {
+            let k = i + doMatch[0].length;
+            while (k < len && /\s/.test(src[k])) k++;
+            if (k < len && src[k] === '{') {
+              out += 'do { __loopGuard(); ';
               i = k + 1;
+              continue;
+            } else if (k < len && src[k] === ';') {
+              out += 'do { __loopGuard(); }';
+              i = k + 1;
+              continue;
             }
           }
-          continue;
         }
 
-        const doMatch = sub.match(/^(\bdo\s*\{)/);
-        if (doMatch) {
-          out += "do { __loopGuard(); ";
-          i += doMatch[0].length;
-          continue;
-        }
-
-        out += transformed[i];
+        out += ch;
         i++;
       }
-      transformed = out;
+      return out;
+    }
+
+    let transformed = String(code || '');
+    try {
+      transformed = transformBody(transformed);
     } catch (e) {
       // Keep fallback
     }
     return header + '\n' + transformed;
+  }
+
+  function _resolveSupertrendArgs(candles, args) {
+    let c = candles, period = 10, factor = 3.0;
+    if (args.length === 2) {
+      factor = Number(args[0]) || 3.0;
+      period = Number(args[1]) || 10;
+    } else if (args.length >= 3) {
+      c = Array.isArray(args[0]) ? args[0] : candles;
+      period = Number(args[1]) || 10;
+      factor = Number(args[2]) || 3.0;
+    } else if (args.length === 1 && typeof args[0] === 'number') {
+      period = Number(args[0]) || 10;
+    }
+    return supertrend(c, period, factor);
+  }
+
+  function _matchBuiltinPine(trimmed, candles, params) {
+    const isPineScript = trimmed.includes('//@version') || trimmed.includes('// @version') || trimmed.startsWith('indicator(') || trimmed.includes('study(');
+    if (!isPineScript) return null;
+    if (trimmed.includes('GM_V2_KDJ') || trimmed.includes('study("KDJ') || trimmed.includes("study('KDJ") || (trimmed.includes('bcwsma') && trimmed.includes('pJ'))) {
+      return calculateKDJ(candles, params);
+    }
+    if (trimmed.includes('Adaptive EFV Indicator') || trimmed.includes('AdaptEFV')) {
+      return calculateAdaptiveEFV(candles, params);
+    }
+    if (trimmed.includes('Advanced Multi-Timeframe Fractal Harmonic Indicator')) {
+      return calculateFractalHarmonic(candles, params);
+    }
+    if (trimmed.includes('Enhanced Bitcoin Boiling Point Indicator')) {
+      return calculateBoilingPoint(candles, params);
+    }
+    if (trimmed.includes('BTC Confluence Indicator with Pi Cycle 2')) {
+      return calculateBtcConfluencePi(candles, params);
+    }
+    if (trimmed.includes('BTC Confluence Indicator')) {
+      return calculateBtcConfluence(candles, params);
+    }
+    if (trimmed.includes('Global Liquidity Index for Crypto')) {
+      return calculateGlobalLiquidity(candles, params);
+    }
+    if (trimmed.includes('Global M2 Money Supply (USD) with 10 SMA')) {
+      return calculateGlobalM2(candles, params);
+    }
+    if (trimmed.includes('Undervalued-Overvalued Indicator') || trimmed.includes('UV-OV')) {
+      return calculateUVOV(candles, params);
+    }
+    if (trimmed.includes('Bitcoin Halving Cycle Profit') || trimmed.includes('drawHalving')) {
+      return calculateHalvingProfit(candles, params);
+    }
+    if (trimmed.includes('Bloodbath & Tattoo Sentiment') || trimmed.includes('SENTIMENT_EXTREME')) {
+      return calculateSentimentExtreme(candles, params);
+    }
+    if (trimmed.includes('APEX_CYCLE') || trimmed.includes('Apex Cycle Adaptive')) {
+      return calculateApexCycle(candles, params);
+    }
+    return null;
   }
 
   // --- 5. Pine-Script Style Custom DSL Sandbox ---
@@ -809,48 +1016,21 @@ const IndicatorsEngine = (function () {
       return { success: true, overlay: false, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [] };
     }
 
-    const trimmed = (code || '').trim();
+    const rawCode = String(code || '');
+    const trimmed = rawCode.trim();
 
-    // Fast-path dispatcher for user custom Pine indicators (only when raw Pine Script syntax is provided)
-    const isPineScript = trimmed.includes('//@version') || trimmed.includes('// @version') || trimmed.startsWith('indicator(') || trimmed.includes('study(');
-    if (isPineScript) {
-      if (trimmed.includes('GM_V2_KDJ') || trimmed.includes('study("KDJ') || trimmed.includes("study('KDJ") || (trimmed.includes('bcwsma') && trimmed.includes('pJ'))) {
-        return calculateKDJ(candles, params);
-      }
-      if (trimmed.includes('Adaptive EFV Indicator') || trimmed.includes('AdaptEFV')) {
-        return calculateAdaptiveEFV(candles, params);
-      }
-      if (trimmed.includes('Advanced Multi-Timeframe Fractal Harmonic Indicator')) {
-        return calculateFractalHarmonic(candles, params);
-      }
-      if (trimmed.includes('Enhanced Bitcoin Boiling Point Indicator')) {
-        return calculateBoilingPoint(candles, params);
-      }
-      if (trimmed.includes('BTC Confluence Indicator with Pi Cycle 2')) {
-        return calculateBtcConfluencePi(candles, params);
-      }
-      if (trimmed.includes('BTC Confluence Indicator')) {
-        return calculateBtcConfluence(candles, params);
-      }
-      if (trimmed.includes('Global Liquidity Index for Crypto')) {
-        return calculateGlobalLiquidity(candles, params);
-      }
-      if (trimmed.includes('Global M2 Money Supply (USD) with 10 SMA')) {
-        return calculateGlobalM2(candles, params);
-      }
-      if (trimmed.includes('Undervalued-Overvalued Indicator') || trimmed.includes('UV-OV')) {
-        return calculateUVOV(candles, params);
-      }
-      if (trimmed.includes('Bitcoin Halving Cycle Profit') || trimmed.includes('drawHalving')) {
-        return calculateHalvingProfit(candles, params);
-      }
-      if (trimmed.includes('Bloodbath & Tattoo Sentiment') || trimmed.includes('SENTIMENT_EXTREME')) {
-        return calculateSentimentExtreme(candles, params);
-      }
-      if (trimmed.includes('APEX_CYCLE') || trimmed.includes('Apex Cycle Adaptive')) {
-        return calculateApexCycle(candles, params);
-      }
+    // Fast-path dispatcher for built-in Pine Script indicators
+    const builtinRes = _matchBuiltinPine(trimmed, candles, params);
+    if (builtinRes) return builtinRes;
+
+    const escapeErr = _hasBlockedEscapeToken(rawCode);
+    if (escapeErr) {
+      return { success: false, error: escapeErr, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: [] };
     }
+
+    const frozenCandles = candles.map(c => Object.freeze({
+      time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume
+    }));
 
     const closes = getCloses(candles);
     const opens = getOpens(candles);
@@ -951,8 +1131,26 @@ const IndicatorsEngine = (function () {
       stochRsi: (s, rsiLen, stochLen, k, d) => stochRsi(s, rsiLen, stochLen, k, d),
       bcwsma: (s, len, m) => bcwsma(s, len, m),
       kdj: (period, signal) => kdj(candles, period || 9, signal || 3),
-      cci: (src, len) => cci(Array.isArray(src) && src.length && src[0].high ? src : candles, typeof src === 'number' ? src : len),
-      mfi: (src, len) => mfi(Array.isArray(src) && src.length && src[0].high ? src : candles, typeof src === 'number' ? src : len),
+      cci: (src, len) => {
+        if (typeof src === 'number') return cci(candles, src);
+        if (Array.isArray(src) && src.length && src[0] && typeof src[0].high === 'number') return cci(src, len || 20);
+        if (Array.isArray(src)) {
+          const p = len || 20;
+          const ma = sma(src, p);
+          const out = new Array(src.length).fill(null);
+          for (let i = p - 1; i < src.length; i++) {
+            const avg = ma[i];
+            if (avg === null) continue;
+            let devSum = 0;
+            for (let j = 0; j < p; j++) devSum += Math.abs(src[i - j] - avg);
+            const md = devSum / p;
+            out[i] = md === 0 ? 0 : (src[i] - avg) / (0.015 * md);
+          }
+          return out;
+        }
+        return cci(candles, len || 20);
+      },
+      mfi: (src, len) => mfi(Array.isArray(src) && src.length && src[0] && typeof src[0].high === 'number' ? src : candles, typeof src === 'number' ? src : (len || 14)),
       change: (s, len) => change(s, len),
       crossover: (s1, s2) => crossover(s1, s2),
       crossunder: (s1, s2) => crossunder(s1, s2),
@@ -961,7 +1159,6 @@ const IndicatorsEngine = (function () {
       lowest: (s, len) => lowest(s, len),
       pivothigh: (s, left, right) => pivothigh(s, left, right),
       pivotlow: (s, left, right) => pivotlow(s, left, right),
-      accdist: accdist(candles),
       dmi: (len) => {
         const res = adx(candles, len);
         const arr = [res.plusDI, res.minusDI, res.adx];
@@ -972,21 +1169,16 @@ const IndicatorsEngine = (function () {
       },
       roc: (s, len) => roc(s, len),
       correlation: (s1, s2, len) => correlation(s1, s2, len),
-      supertrend: (...args) => {
-        let c = candles, period = 10, factor = 3.0;
-        if (args.length === 2) {
-          factor = Number(args[0]) || 3.0;
-          period = Number(args[1]) || 10;
-        } else if (args.length >= 3) {
-          c = Array.isArray(args[0]) ? args[0] : candles;
-          period = Number(args[1]) || 10;
-          factor = Number(args[2]) || 3.0;
-        } else if (args.length === 1 && typeof args[0] === 'number') {
-          period = Number(args[0]) || 10;
-        }
-        return supertrend(c, period, factor);
-      }
+      supertrend: (...args) => _resolveSupertrendArgs(candles, args)
     };
+    let _lazyAccdist = null;
+    Object.defineProperty(taDef, 'accdist', {
+      enumerable: true,
+      get() {
+        if (_lazyAccdist === null) _lazyAccdist = accdist(candles);
+        return _lazyAccdist;
+      }
+    });
 
     // Helper functions exposed directly inside user scripts
     const sandboxEnv = {
@@ -1001,7 +1193,7 @@ const IndicatorsEngine = (function () {
       ohlc4: ohlc4,
       time: timestamps,
       bar_index: candles.map((_, i) => i),
-      candles: candles,
+      candles: frozenCandles,
       params: params || {},
 
       // Namespaces
@@ -1032,20 +1224,7 @@ const IndicatorsEngine = (function () {
       accdist: () => accdist(candles),
       roc: (s, len) => roc(s, len),
       correlation: (s1, s2, len) => correlation(s1, s2, len),
-      supertrend: (...args) => {
-        let c = candles, period = 10, factor = 3.0;
-        if (args.length === 2) {
-          factor = Number(args[0]) || 3.0;
-          period = Number(args[1]) || 10;
-        } else if (args.length >= 3) {
-          c = Array.isArray(args[0]) ? args[0] : candles;
-          period = Number(args[1]) || 10;
-          factor = Number(args[2]) || 3.0;
-        } else if (args.length === 1 && typeof args[0] === 'number') {
-          period = Number(args[0]) || 10;
-        }
-        return supertrend(c, period, factor);
-      },
+      supertrend: (...args) => _resolveSupertrendArgs(candles, args),
 
       // Trading Strategy API (Pine strategy.entry / strategy.close + buy() / sell())
       strategy: {
@@ -1229,7 +1408,7 @@ const IndicatorsEngine = (function () {
     };
 
     try {
-      const safeCode = _injectSandboxGuards(code);
+      const safeCode = _injectSandboxGuards(rawCode);
       // Bind the sandbox through a `with` scope instead of function parameters.
       // As parameters, any script declaring `const buy` / `const sell` collided
       // with the sandbox's own buy()/sell() helpers: "Identifier 'buy' has
@@ -1238,7 +1417,9 @@ const IndicatorsEngine = (function () {
         'window', 'globalThis', 'self', 'top', 'parent', 'frames',
         'document', 'localStorage', 'sessionStorage', 'indexedDB',
         'caches', 'fetch', 'XMLHttpRequest', 'WebSocket', 'navigator',
-        'cookieStore', 'eval'
+        'cookieStore', 'eval', 'Function', 'AsyncFunction', 'GeneratorFunction',
+        'Proxy', 'Reflect', 'Worker', 'importScripts', 'location', 'open',
+        'postMessage', 'global', 'process', 'require'
       ];
       const scriptFn = new Function(
         '__sandbox',
@@ -1248,11 +1429,112 @@ const IndicatorsEngine = (function () {
       scriptFn.call(Object.create(null), sandboxEnv);
       const isOverlay = params.overlay !== undefined
         ? !!params.overlay
-        : (code.includes('overlay: true') || code.includes('overlay=true') || code.includes('overlay = true'));
+        : (rawCode.includes('overlay: true') || rawCode.includes('overlay=true') || rawCode.includes('overlay = true'));
       return { success: true, overlay: isOverlay, plots, hlines, bands, shapes, lines, labels, fills, bgcolors, alertConditions, buySignals, sellSignals, closeSignals };
     } catch (err) {
       return { success: false, error: err.message, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: [] };
     }
+  }
+
+  // --- Isolated Browser Blob Web Worker Execution ---
+  let _scriptWorker = null;
+  let _scriptWorkerSeq = 0;
+  const _scriptWorkerPending = new Map();
+
+  function _resetScriptWorker(reason) {
+    if (_scriptWorker) {
+      try { _scriptWorker.terminate(); } catch (_) {}
+      _scriptWorker = null;
+    }
+    for (const [, entry] of _scriptWorkerPending) {
+      clearTimeout(entry.timer);
+      entry.resolve({
+        success: false,
+        error: reason || 'Script worker terminated',
+        plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: []
+      });
+    }
+    _scriptWorkerPending.clear();
+  }
+
+  function _ensureScriptWorker() {
+    if (_scriptWorker) return _scriptWorker;
+    if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined' || !_OMNI_INDICATORS_SCRIPT_SRC) {
+      return null;
+    }
+    try {
+      const workerBootstrap = [
+        `importScripts(${JSON.stringify(_OMNI_INDICATORS_SCRIPT_SRC)});`,
+        `['fetch','XMLHttpRequest','WebSocket','EventSource','BroadcastChannel','importScripts','navigator','caches','indexedDB','localStorage','sessionStorage'].forEach(function(k){`,
+        `  try { Object.defineProperty(self, k, { value: undefined, configurable: false, writable: false }); } catch (e) { try { self[k] = undefined; } catch (e2) {} }`,
+        `});`,
+        `self.onmessage = function(ev) {`,
+        `  var d = ev.data || {};`,
+        `  try {`,
+        `    var res = IndicatorsEngine.runCustomScript(d.code, d.candles, d.params || {});`,
+        `    self.postMessage({ id: d.id, res: res });`,
+        `  } catch (err) {`,
+        `    self.postMessage({ id: d.id, res: { success: false, error: (err && err.message) ? err.message : String(err), plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: [] } });`,
+        `  }`,
+        `};`
+      ].join('\n');
+      const blob = new Blob([workerBootstrap], { type: 'application/javascript' });
+      const blobUrl = URL.createObjectURL(blob);
+      const w = new Worker(blobUrl);
+      URL.revokeObjectURL(blobUrl);
+      w.onmessage = (ev) => {
+        const msg = ev.data || {};
+        const pending = _scriptWorkerPending.get(msg.id);
+        if (!pending) return;
+        clearTimeout(pending.timer);
+        _scriptWorkerPending.delete(msg.id);
+        pending.resolve(msg.res);
+      };
+      w.onerror = (err) => {
+        _resetScriptWorker((err && err.message) ? err.message : 'Worker execution error');
+      };
+      _scriptWorker = w;
+      return w;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function runCustomScriptAsync(code, candles, params = {}, timeoutMs = 1500) {
+    if (!candles || candles.length === 0) {
+      return Promise.resolve({ success: true, overlay: false, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [] });
+    }
+    const rawCode = String(code || '');
+    const trimmed = rawCode.trim();
+    const builtinRes = _matchBuiltinPine(trimmed, candles, params);
+    if (builtinRes) return Promise.resolve(builtinRes);
+
+    const escapeErr = _hasBlockedEscapeToken(rawCode);
+    if (escapeErr) {
+      return Promise.resolve({ success: false, error: escapeErr, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: [] });
+    }
+
+    const w = _ensureScriptWorker();
+    if (!w) {
+      return Promise.resolve(runCustomScript(rawCode, candles, params));
+    }
+
+    return new Promise((resolve) => {
+      const id = ++_scriptWorkerSeq;
+      const timer = setTimeout(() => {
+        if (_scriptWorkerPending.has(id)) {
+          _resetScriptWorker(`Script execution timed out (> ${timeoutMs}ms)`);
+        }
+      }, timeoutMs);
+      _scriptWorkerPending.set(id, { resolve, timer });
+      try {
+        w.postMessage({ id, code: rawCode, candles, params });
+      } catch (_) {
+        clearTimeout(timer);
+        _scriptWorkerPending.delete(id);
+        resolve(runCustomScript(rawCode, candles, params));
+      }
+    });
   }
 
   function stochRsi(series, rsiPeriod = 14, stochPeriod = 14, kSmooth = 3, dSmooth = 3) {
@@ -1353,11 +1635,11 @@ const IndicatorsEngine = (function () {
   // Parabolic SAR (Stop and Reverse)
   function parabolicSar(candles, step = 0.02, maxStep = 0.20) {
     const res = new Array(candles.length).fill(null);
-    if (candles.length < 2) return res;
+    if (!candles || candles.length < 2) return res;
 
-    let isBull = candles[1].close >= candles[0].close;
+    let isBull = candles[0].close >= candles[0].open;
     let sar = isBull ? candles[0].low : candles[0].high;
-    let ep = isBull ? candles[1].high : candles[1].low;
+    let ep = isBull ? candles[0].high : candles[0].low;
     let af = step;
 
     res[0] = { sar, isBull };
@@ -1372,7 +1654,7 @@ const IndicatorsEngine = (function () {
 
         if (candles[i].low < sar) {
           isBull = false;
-          sar = ep;
+          sar = Math.max(ep, candles[i].high, candles[i - 1].high);
           ep = candles[i].low;
           af = step;
         } else {
@@ -1388,7 +1670,7 @@ const IndicatorsEngine = (function () {
 
         if (candles[i].high > sar) {
           isBull = true;
-          sar = ep;
+          sar = Math.min(ep, candles[i].low, candles[i - 1].low);
           ep = candles[i].high;
           af = step;
         } else {
@@ -1448,22 +1730,28 @@ const IndicatorsEngine = (function () {
     const beta = (1 - Math.cos((2 * Math.PI) / effPeriod)) / (Math.pow(1.41421356, 2.0 / safePoles) - 1);
     const alpha = -beta + Math.sqrt(beta * beta + 2 * beta);
 
-    let stage = new Array(len);
-    let firstVal = 0;
+    let firstValidIdx = -1;
     for (let i = 0; i < len; i++) {
-      if (series[i] !== null && !isNaN(series[i])) {
-        firstVal = series[i];
+      if (series[i] !== null && series[i] !== undefined && !isNaN(series[i])) {
+        firstValidIdx = i;
         break;
       }
     }
-    for (let i = 0; i < len; i++) {
-      stage[i] = (series[i] !== null && !isNaN(series[i])) ? series[i] : firstVal;
+    if (firstValidIdx === -1) return new Array(len).fill(null);
+
+    let stage = new Array(len).fill(null);
+    let lastValid = series[firstValidIdx];
+    for (let i = firstValidIdx; i < len; i++) {
+      if (series[i] !== null && series[i] !== undefined && !isNaN(series[i])) {
+        lastValid = series[i];
+      }
+      stage[i] = lastValid;
     }
 
     for (let p = 0; p < safePoles; p++) {
-      const next = new Array(len);
-      let prev = firstVal;
-      for (let i = 0; i < len; i++) {
+      const next = new Array(len).fill(null);
+      let prev = stage[firstValidIdx];
+      for (let i = firstValidIdx; i < len; i++) {
         const val = stage[i];
         prev = alpha * val + (1 - alpha) * prev;
         next[i] = prev;
@@ -1504,7 +1792,7 @@ const IndicatorsEngine = (function () {
       for (let i = 0; i < len; i++) {
         const pastIdx = Math.max(0, i - lagOffset);
         src[i] = closes[i] + (closes[i] - closes[pastIdx]);
-        trSrc[i] = tr[i] + (tr[i] - tr[pastIdx]);
+        trSrc[i] = Math.max(0, tr[i] + (tr[i] - tr[pastIdx]));
       }
     }
 
@@ -1519,7 +1807,7 @@ const IndicatorsEngine = (function () {
 
     for (let i = 0; i < len; i++) {
       if (middle[i] !== null && filtTr[i] !== null) {
-        const bandWidth = filtTr[i] * mult;
+        const bandWidth = Math.max(0, filtTr[i]) * mult;
         upper[i] = middle[i] + bandWidth;
         lower[i] = middle[i] - bandWidth;
         direction[i] = closes[i] >= middle[i] ? 1 : -1;
@@ -2079,22 +2367,24 @@ const IndicatorsEngine = (function () {
 
       let isBullish = false;
       let isBearish = false;
-      if (Math.abs(legXA) > 0 && Math.abs(legAB) > 0) {
+      if (Math.abs(legXA) > 0 && Math.abs(legAB) > 0 && Math.abs(legBC) > 0) {
         const abRatio = Math.abs(legAB / legXA);
-        const bcRatio = Math.abs(legBC / (legAB || 1));
-        const cdRatio = Math.abs(legCD / (legBC || 1));
+        const bcRatio = Math.abs(legBC / legAB);
+        const cdRatio = Math.abs(legCD / legBC);
         isBullish = (legXA > 0 && legAB > 0 && legBC > 0 && legCD > 0) &&
           (abRatio >= fib2 && abRatio <= fib3) &&
           (bcRatio >= fib1 && bcRatio <= fib3) &&
           (cdRatio >= fib2 && cdRatio <= fib3);
+      }
 
-        const invXA = lows[i - 3] - highs[i - 4];
-        const invAB = lows[i - 3] - highs[i - 2];
-        const invBC = lows[i - 1] - highs[i - 2];
-        const invCD = lows[i - 1] - closes[i];
-        const invAbRatio = Math.abs(invAB / (invXA || 1));
-        const invBcRatio = Math.abs(invBC / (invAB || 1));
-        const invCdRatio = Math.abs(invCD / (invBC || 1));
+      const invXA = lows[i - 3] - highs[i - 4];
+      const invAB = lows[i - 3] - highs[i - 2];
+      const invBC = lows[i - 1] - highs[i - 2];
+      const invCD = lows[i - 1] - closes[i];
+      if (Math.abs(invXA) > 0 && Math.abs(invAB) > 0 && Math.abs(invBC) > 0) {
+        const invAbRatio = Math.abs(invAB / invXA);
+        const invBcRatio = Math.abs(invBC / invAB);
+        const invCdRatio = Math.abs(invCD / invBC);
         isBearish = (invXA < 0 && invAB < 0 && invBC < 0 && invCD < 0) &&
           (invAbRatio >= fib2 && invAbRatio <= fib3) &&
           (invBcRatio >= fib1 && invBcRatio <= fib3) &&
@@ -2753,7 +3043,7 @@ const IndicatorsEngine = (function () {
   }
 
   // 10. Bloodbath & Tattoo Sentiment Index (overlay=false with optional main-chart projections)
-  function calculateSentimentExtreme(candles, params = {}) {
+  function calculateSentimentExtreme(candles, params = {}, futuresMetrics = null) {
     if (!candles || candles.length === 0) {
       return {
         success: true,
@@ -2775,13 +3065,15 @@ const IndicatorsEngine = (function () {
       };
     }
 
-    const length = Number(params.length) || 20;
-    const rsiLen = Number(params.rsiLength) || 14;
-    const bloodLevel = Number(params.bloodLevel !== undefined ? params.bloodLevel : 15);
-    const tattooLevel = Number(params.tattooLevel !== undefined ? params.tattooLevel : 85);
-    const wickConfirm = params.wickConfirm !== false;
-    const showOnMainChart = params.showOnMainChart !== false;
-    const useDerivatives = params.useDerivatives !== false;
+    const effParams = params || {};
+    const effFutures = futuresMetrics || effParams.futuresMetrics || null;
+    const length = Number(effParams.length) || 20;
+    const rsiLen = Number(effParams.rsiLength) || 14;
+    const bloodLevel = Number(effParams.bloodLevel !== undefined ? effParams.bloodLevel : 15);
+    const tattooLevel = Number(effParams.tattooLevel !== undefined ? effParams.tattooLevel : 85);
+    const wickConfirm = effParams.wickConfirm !== false;
+    const showOnMainChart = effParams.showOnMainChart !== false;
+    const useDerivatives = effParams.useDerivatives !== false;
 
     const n = candles.length;
     const closes = getCloses(candles);
@@ -2808,11 +3100,11 @@ const IndicatorsEngine = (function () {
 
     // --- Pillar 5 (Optional): Funding rate modifier ---
     let fundingSeries = null;
-    if (useDerivatives && params.futuresMetrics && Array.isArray(params.futuresMetrics.funding) && params.futuresMetrics.funding.length > 0) {
-      const frRes = calculateFundingRate(candles, params.futuresMetrics.funding);
+    if (useDerivatives && effFutures && Array.isArray(effFutures.funding) && effFutures.funding.length > 0) {
+      const frRes = calculateFundingRate(candles, effFutures.funding);
       fundingSeries = frRes.rates;
-    } else if (useDerivatives && Array.isArray(params.fundingRates) && params.fundingRates.length === n) {
-      fundingSeries = params.fundingRates;
+    } else if (useDerivatives && Array.isArray(effParams.fundingRates) && effParams.fundingRates.length === n) {
+      fundingSeries = effParams.fundingRates;
     }
 
     // Sentiment index arrays
@@ -3009,8 +3301,11 @@ const IndicatorsEngine = (function () {
         while (fIdx < fundingPoints.length - 1 && fundingPoints[fIdx + 1].time <= cTime) {
           fIdx++;
         }
-        if (fundingPoints[fIdx]) {
-          rates[i] = typeof fundingPoints[fIdx].rate === 'number' ? fundingPoints[fIdx].rate : parseFloat(fundingPoints[fIdx].rate || 0.0001);
+        if (fundingPoints[fIdx] && cTime >= fundingPoints[fIdx].time) {
+          const parsed = typeof fundingPoints[fIdx].rate === 'number'
+            ? fundingPoints[fIdx].rate
+            : parseFloat(fundingPoints[fIdx].rate);
+          rates[i] = Number.isFinite(parsed) ? parsed : 0.0001;
         }
       }
     } else {
@@ -3022,7 +3317,7 @@ const IndicatorsEngine = (function () {
 
     return {
       rates,
-      currentRate: rates[n - 1] || 0.0001
+      currentRate: rates[n - 1] ?? 0.0001
     };
   }
 
@@ -3039,7 +3334,7 @@ const IndicatorsEngine = (function () {
         while (oIdx < oiPoints.length - 1 && oiPoints[oIdx + 1].time <= cTime) {
           oIdx++;
         }
-        if (oiPoints[oIdx]) {
+        if (oiPoints[oIdx] && cTime >= oiPoints[oIdx].time) {
           const oiVal = typeof oiPoints[oIdx].oi === 'number' ? oiPoints[oIdx].oi : parseFloat(oiPoints[oIdx].oi || 0);
           const usdVal = typeof oiPoints[oIdx].oiValue === 'number' ? oiPoints[oIdx].oiValue : parseFloat(oiPoints[oIdx].oiValue || (oiVal * candles[i].close));
           values[i] = oiVal;
@@ -3058,8 +3353,8 @@ const IndicatorsEngine = (function () {
     return {
       values,
       usdValues,
-      currentOI: values[n - 1] || 0,
-      currentUsd: usdValues[n - 1] || 0
+      currentOI: values[n - 1] ?? 0,
+      currentUsd: usdValues[n - 1] ?? 0
     };
   }
 
@@ -3077,7 +3372,7 @@ const IndicatorsEngine = (function () {
         while (lIdx < lsPoints.length - 1 && lsPoints[lIdx + 1].time <= cTime) {
           lIdx++;
         }
-        if (lsPoints[lIdx]) {
+        if (lsPoints[lIdx] && cTime >= lsPoints[lIdx].time) {
           const r = typeof lsPoints[lIdx].ratio === 'number' ? lsPoints[lIdx].ratio : parseFloat(lsPoints[lIdx].ratio || 1.0);
           const lp = typeof lsPoints[lIdx].longPct === 'number' ? lsPoints[lIdx].longPct : parseFloat(lsPoints[lIdx].longPct || 0.5);
           const sp = typeof lsPoints[lIdx].shortPct === 'number' ? lsPoints[lIdx].shortPct : parseFloat(lsPoints[lIdx].shortPct || 0.5);
@@ -3100,7 +3395,7 @@ const IndicatorsEngine = (function () {
       ratios,
       longPcts,
       shortPcts,
-      currentRatio: ratios[n - 1] || 1.0
+      currentRatio: ratios[n - 1] ?? 1.0
     };
   }
 
@@ -3210,7 +3505,8 @@ const IndicatorsEngine = (function () {
 
     const longLiqUsd = new Float64Array(numBins);
     const shortLiqUsd = new Float64Array(numBins);
-    const levAccum = Array.from({ length: numBins }, () => ({ 10: 0, 25: 0, 50: 0, 100: 0 }));
+    const longLevAccum = Array.from({ length: numBins }, () => ({ 10: 0, 25: 0, 50: 0, 100: 0 }));
+    const shortLevAccum = Array.from({ length: numBins }, () => ({ 10: 0, 25: 0, 50: 0, 100: 0 }));
     const matrix = [];
 
     let oiPtr = 0;
@@ -3241,10 +3537,10 @@ const IndicatorsEngine = (function () {
         if (longLiqUsd[b] > 0) {
           if (c.low <= bLow) {
             longLiqUsd[b] = 0;
-            levAccum[b][10] *= 0.1;
-            levAccum[b][25] *= 0.1;
-            levAccum[b][50] *= 0.1;
-            levAccum[b][100] *= 0.1;
+            longLevAccum[b][10] *= 0.1;
+            longLevAccum[b][25] *= 0.1;
+            longLevAccum[b][50] *= 0.1;
+            longLevAccum[b][100] *= 0.1;
           } else if (c.low <= bMid) {
             longLiqUsd[b] *= 0.25;
           } else if (i - startIdx > 80) {
@@ -3255,10 +3551,10 @@ const IndicatorsEngine = (function () {
         if (shortLiqUsd[b] > 0) {
           if (c.high >= bHigh) {
             shortLiqUsd[b] = 0;
-            levAccum[b][10] *= 0.1;
-            levAccum[b][25] *= 0.1;
-            levAccum[b][50] *= 0.1;
-            levAccum[b][100] *= 0.1;
+            shortLevAccum[b][10] *= 0.1;
+            shortLevAccum[b][25] *= 0.1;
+            shortLevAccum[b][50] *= 0.1;
+            shortLevAccum[b][100] *= 0.1;
           } else if (c.high >= bMid) {
             shortLiqUsd[b] *= 0.25;
           } else if (i - startIdx > 80) {
@@ -3271,12 +3567,12 @@ const IndicatorsEngine = (function () {
       const quoteVol = Math.max(0, (c.volume || 0) * c.close);
       const relVol = avgVol > 0 ? Math.min(2.6, Math.max(0.35, (c.volume || 0) / avgVol)) : 1.0;
 
-      // Local swing high/low bars attract concentrated stop/leverage activity
-      const prevC = i > 0 ? candles[i - 1] : null;
-      const nextC = i + 1 < n ? candles[i + 1] : null;
+      // Causal local swing high/low check using bar i-2, i-1, i (no i+1 lookahead)
+      const prev2 = i >= 2 ? candles[i - 2] : null;
+      const prev1 = i >= 1 ? candles[i - 1] : null;
       const isSwingPivot = Boolean(
-        prevC && nextC &&
-        ((c.high >= prevC.high && c.high >= nextC.high) || (c.low <= prevC.low && c.low <= nextC.low))
+        prev2 && prev1 &&
+        ((prev1.high >= prev2.high && prev1.high >= c.high) || (prev1.low <= prev2.low && prev1.low <= c.low))
       );
       const pivotBoost = isSwingPivot ? 1.45 : 1.0;
 
@@ -3299,7 +3595,7 @@ const IndicatorsEngine = (function () {
       if (c.close >= c.open) longShare += 0.05;
       else longShare -= 0.05;
 
-      if (frList.length > 0 && frList[frPtr]) {
+      if (frList.length > 0 && frList[frPtr] && cTime >= frList[0].time) {
         const fr = Number(frList[frPtr].rate || 0);
         if (fr > 0.00015) longShare += 0.04;
         else if (fr < -0.00015) longShare -= 0.04;
@@ -3317,7 +3613,7 @@ const IndicatorsEngine = (function () {
           if (bL >= 0) {
             const addUsd = barBudgetUsd * longShare * t.weight;
             longLiqUsd[bL] += addUsd;
-            levAccum[bL][t.lev] += addUsd;
+            longLevAccum[bL][t.lev] += addUsd;
           }
         }
 
@@ -3327,7 +3623,7 @@ const IndicatorsEngine = (function () {
           if (bS >= 0) {
             const addUsd = barBudgetUsd * shortShare * t.weight;
             shortLiqUsd[bS] += addUsd;
-            levAccum[bS][t.lev] += addUsd;
+            shortLevAccum[bS][t.lev] += addUsd;
           }
         }
       }
@@ -3393,11 +3689,12 @@ const IndicatorsEngine = (function () {
 
       let dominantLev = 'OB';
       if (liqUsd >= obUsd[b] * 0.5) {
+        const sideAccum = longActive >= shortActive ? longLevAccum[b] : shortLevAccum[b];
         let bestLev = 50;
         let bestVal = -1;
         for (const levKey of [100, 50, 25, 10]) {
-          if (levAccum[b][levKey] > bestVal) {
-            bestVal = levAccum[b][levKey];
+          if (sideAccum[levKey] > bestVal) {
+            bestVal = sideAccum[levKey];
             bestLev = levKey;
           }
         }
@@ -4363,9 +4660,11 @@ const IndicatorsEngine = (function () {
     // Calculate Sharpe and Sortino Ratios from daily/bar returns
     const returns = [];
     for (let k = 1; k < equityCurve.length; k++) {
-      const prevEq = equityCurve[k - 1].equity || 1;
-      const curEq = equityCurve[k].equity || 1;
-      returns.push((curEq - prevEq) / prevEq);
+      const prevEq = equityCurve[k - 1].equity;
+      const curEq = equityCurve[k].equity;
+      if (prevEq > 0) {
+        returns.push((curEq - prevEq) / prevEq);
+      }
     }
     // Per-bar returns: annualise by the real bar spacing (1h bars ≠ 1d bars)
     const barSeconds = (candles.length > 1)
@@ -4426,21 +4725,32 @@ const IndicatorsEngine = (function () {
       return { success: false, error: 'Parameter grid is empty' };
     }
 
-    // Cartesian product of parameter values
-    function cartesian(keyIdx = 0, current = {}) {
-      if (keyIdx === keys.length) return [Object.assign({}, current)];
-      const key = keys[keyIdx];
-      const values = Array.isArray(paramGrid[key]) ? paramGrid[key] : [paramGrid[key]];
-      const out = [];
-      for (const val of values) {
-        current[key] = val;
-        out.push(...cartesian(keyIdx + 1, current));
-      }
-      return out;
+    const CAP = 64;
+    let totalCombinations = 1;
+    for (const k of keys) {
+      const vals = Array.isArray(paramGrid[k]) ? paramGrid[k] : [paramGrid[k]];
+      totalCombinations *= Math.max(1, vals.length);
     }
 
-    const combinations = cartesian();
-    const maxCombinations = Math.min(combinations.length, 64);
+    // Bounded Cartesian product of parameter values (never allocates > CAP objects)
+    const combinations = [];
+    function cartesian(keyIdx = 0, current = {}) {
+      if (combinations.length >= CAP) return;
+      if (keyIdx === keys.length) {
+        combinations.push(Object.assign({}, current));
+        return;
+      }
+      const key = keys[keyIdx];
+      const values = Array.isArray(paramGrid[key]) ? paramGrid[key] : [paramGrid[key]];
+      for (const val of values) {
+        if (combinations.length >= CAP) break;
+        current[key] = val;
+        cartesian(keyIdx + 1, current);
+      }
+    }
+
+    cartesian();
+    const maxCombinations = combinations.length;
     const results = [];
 
     for (let c = 0; c < maxCombinations; c++) {
@@ -4468,8 +4778,8 @@ const IndicatorsEngine = (function () {
     return {
       success: true,
       totalRuns: results.length,
-      totalCombinations: combinations.length,
-      truncated: combinations.length > 64,
+      totalCombinations,
+      truncated: totalCombinations > CAP,
       best: results[0] || null,
       results
     };
@@ -4979,8 +5289,8 @@ const IndicatorsEngine = (function () {
     }
     const n = candles.length;
     const swingLength = Math.max(2, Math.min(15, parseInt(params.swingLength ?? 5, 10) || 5));
-    const maxOb = Math.max(1, Math.min(8, parseInt(params.maxOb ?? 3, 10) || 3));
-    const maxFvg = Math.max(1, Math.min(10, parseInt(params.maxFvg ?? 4, 10) || 4));
+    const maxOb = Math.max(1, Math.min(8, parseInt(params.maxOb ?? 5, 10) || 5));
+    const maxFvg = Math.max(1, Math.min(10, parseInt(params.maxFvg ?? 6, 10) || 6));
     const showFvg = params.showFvg !== false;
     const showOb = params.showOb !== false;
     const showStructure = params.showStructure !== false;
@@ -4995,8 +5305,8 @@ const IndicatorsEngine = (function () {
     let trend = 0; // 1 bull, -1 bear
     let lastSwingHigh = null;
     let lastSwingLow = null;
-    const orderBlocks = [];
-    const fvgs = [];
+    let activeOrderBlocks = [];
+    let activeFvgs = [];
     const structureEvents = [];
 
     for (let i = swingLength * 2; i < n; i++) {
@@ -5017,24 +5327,33 @@ const IndicatorsEngine = (function () {
         lastSwingLow = { bar: p, price: lows[p], broken: false };
       }
 
-      // 2) Mitigate existing Order Blocks & FVGs causally at bar i
-      for (const ob of orderBlocks) {
-        if (ob.mitigated || i <= ob.bar + 1) continue;
-        if (ob.side === 'BULL' && lows[i] < ob.bottom) ob.mitigated = true;
-        else if (ob.side === 'BEAR' && highs[i] > ob.top) ob.mitigated = true;
-      }
-      for (const gap of fvgs) {
-        if (gap.mitigated || i <= gap.bar + 1) continue;
-        if (gap.side === 'BULL') {
-          if (lows[i] <= gap.bottom) gap.mitigated = true;
-          else if (lows[i] < gap.top) gap.top = lows[i];
-        } else {
-          if (highs[i] >= gap.top) gap.mitigated = true;
-          else if (highs[i] > gap.bottom) gap.bottom = highs[i];
+      // 2) Mitigate active Order Blocks & FVGs causally at bar i (O(active) instead of O(all))
+      const nextObs = [];
+      for (const ob of activeOrderBlocks) {
+        if (i > ob.bar + 1) {
+          if (ob.side === 'BULL' && lows[i] < ob.bottom) continue;
+          if (ob.side === 'BEAR' && highs[i] > ob.top) continue;
         }
+        nextObs.push(ob);
       }
+      activeOrderBlocks = nextObs;
 
-      // 3) Structure Break (BOS / CHoCH) + Order Block Formation
+      const nextFvgs = [];
+      for (const gap of activeFvgs) {
+        if (i > gap.bar + 1) {
+          if (gap.side === 'BULL') {
+            if (lows[i] <= gap.bottom) continue;
+            if (lows[i] < gap.top) gap.top = lows[i];
+          } else {
+            if (highs[i] >= gap.top) continue;
+            if (highs[i] > gap.bottom) gap.bottom = highs[i];
+          }
+        }
+        nextFvgs.push(gap);
+      }
+      activeFvgs = nextFvgs;
+
+      // 3) Structure Break (BOS / CHoCH) + Order Block Formation (checking intermediate mitigation obIdx+1..i)
       if (lastSwingHigh && !lastSwingHigh.broken && closes[i] > lastSwingHigh.price) {
         lastSwingHigh.broken = true;
         const evType = trend === -1 ? 'CHoCH' : 'BOS';
@@ -5046,7 +5365,6 @@ const IndicatorsEngine = (function () {
           toBar: i,
           price: lastSwingHigh.price
         });
-        // Find last opposing bearish candle before impulse up
         let obIdx = -1;
         const searchStart = Math.max(0, lastSwingHigh.bar);
         for (let m = i - 1; m >= searchStart; m--) {
@@ -5061,7 +5379,13 @@ const IndicatorsEngine = (function () {
         if (obIdx >= 0) {
           const top = Math.max(opens[obIdx], highs[obIdx]);
           const bottom = lows[obIdx];
-          orderBlocks.push({ side: 'BULL', bar: obIdx, top, bottom, mitigated: false, mid: (top + bottom) / 2 });
+          let mitigated = false;
+          for (let m = obIdx + 2; m <= i; m++) {
+            if (lows[m] < bottom) { mitigated = true; break; }
+          }
+          if (!mitigated) {
+            activeOrderBlocks.push({ side: 'BULL', bar: obIdx, top, bottom, mitigated: false, mid: (top + bottom) / 2 });
+          }
         }
       }
 
@@ -5076,7 +5400,6 @@ const IndicatorsEngine = (function () {
           toBar: i,
           price: lastSwingLow.price
         });
-        // Find last opposing bullish candle before impulse down
         let obIdx = -1;
         const searchStart = Math.max(0, lastSwingLow.bar);
         for (let m = i - 1; m >= searchStart; m--) {
@@ -5091,7 +5414,13 @@ const IndicatorsEngine = (function () {
         if (obIdx >= 0) {
           const top = highs[obIdx];
           const bottom = Math.min(opens[obIdx], lows[obIdx]);
-          orderBlocks.push({ side: 'BEAR', bar: obIdx, top, bottom, mitigated: false, mid: (top + bottom) / 2 });
+          let mitigated = false;
+          for (let m = obIdx + 2; m <= i; m++) {
+            if (highs[m] > top) { mitigated = true; break; }
+          }
+          if (!mitigated) {
+            activeOrderBlocks.push({ side: 'BEAR', bar: obIdx, top, bottom, mitigated: false, mid: (top + bottom) / 2 });
+          }
         }
       }
 
@@ -5100,7 +5429,7 @@ const IndicatorsEngine = (function () {
         const refAtr = atrArr[i] || (closes[i] * 0.005);
         const minGap = Math.max(closes[i] * 0.0005, refAtr * 0.15);
         if (lows[i] > highs[i - 2] && (lows[i] - highs[i - 2]) >= minGap) {
-          fvgs.push({
+          activeFvgs.push({
             side: 'BULL',
             bar: i - 1,
             bottom: highs[i - 2],
@@ -5108,7 +5437,7 @@ const IndicatorsEngine = (function () {
             mitigated: false
           });
         } else if (highs[i] < lows[i - 2] && (lows[i - 2] - highs[i]) >= minGap) {
-          fvgs.push({
+          activeFvgs.push({
             side: 'BEAR',
             bar: i - 1,
             bottom: highs[i],
@@ -5120,21 +5449,21 @@ const IndicatorsEngine = (function () {
     }
 
     const curPrice = closes[n - 1];
-    const activeBullObs = orderBlocks.filter(b => !b.mitigated && b.side === 'BULL')
+    const activeBullObs = activeOrderBlocks.filter(b => b.side === 'BULL')
       .sort((a, b) => Math.abs(curPrice - a.mid) - Math.abs(curPrice - b.mid))
       .slice(0, maxOb);
-    const activeBearObs = orderBlocks.filter(b => !b.mitigated && b.side === 'BEAR')
+    const activeBearObs = activeOrderBlocks.filter(b => b.side === 'BEAR')
       .sort((a, b) => Math.abs(curPrice - a.mid) - Math.abs(curPrice - b.mid))
       .slice(0, maxOb);
     const activeObs = [...activeBullObs, ...activeBearObs];
 
-    const activeBullFvgs = fvgs.filter(g => !g.mitigated && g.side === 'BULL')
+    const activeBullFvgs = activeFvgs.filter(g => g.side === 'BULL')
       .sort((a, b) => b.bar - a.bar)
       .slice(0, maxFvg);
-    const activeBearFvgs = fvgs.filter(g => !g.mitigated && g.side === 'BEAR')
+    const activeBearFvgs = activeFvgs.filter(g => g.side === 'BEAR')
       .sort((a, b) => b.bar - a.bar)
       .slice(0, maxFvg);
-    const activeFvgs = [...activeBullFvgs, ...activeBearFvgs];
+    const selectedFvgs = [...activeBullFvgs, ...activeBearFvgs];
 
     const recentEvents = structureEvents.slice(-14);
     const lastEv = recentEvents.length > 0 ? recentEvents[recentEvents.length - 1] : null;
@@ -5148,7 +5477,7 @@ const IndicatorsEngine = (function () {
       params: { swingLength, maxOb, maxFvg, showFvg, showOb, showStructure, showHud },
       trend,
       orderBlocks: activeObs,
-      fvgs: activeFvgs,
+      fvgs: selectedFvgs,
       structureEvents: recentEvents,
       summary: {
         trend,
@@ -5193,18 +5522,19 @@ const IndicatorsEngine = (function () {
       const lower1 = new Array(n).fill(null);
       const upper2 = new Array(n).fill(null);
       const lower2 = new Array(n).fill(null);
-      let cumPV = 0;
+      // Weighted Welford's online algorithm avoids IEEE-754 catastrophic cancellation
       let cumV = 0;
-      let cumP2V = 0;
+      let mean = 0;
+      let m2 = 0;
       for (let i = anchorIdx; i < n; i++) {
         const c = candles[i];
         const tp = (Number(c.high) + Number(c.low) + Number(c.close)) / 3;
         const vol = Math.max(1e-8, Number(c.volume) || 1);
-        cumPV += tp * vol;
         cumV += vol;
-        cumP2V += tp * tp * vol;
-        const mean = cumPV / cumV;
-        const variance = Math.max(0, (cumP2V / cumV) - mean * mean);
+        const delta = tp - mean;
+        mean += (vol / cumV) * delta;
+        m2 += vol * delta * (tp - mean);
+        const variance = cumV > 0 ? Math.max(0, m2 / cumV) : 0;
         const sd = Math.sqrt(variance);
         vwapLine[i] = mean;
         upper1[i] = mean + sd;
@@ -5224,15 +5554,15 @@ const IndicatorsEngine = (function () {
     // Bounce / Rejection Signals near Anchored VWAPs
     const bounceSignals = new Array(n).fill(false);
     const rejectSignals = new Array(n).fill(false);
-    for (let i = Math.min(hiIdx, loIdx) + 3; i < n; i++) {
+    for (let i = 3; i < n; i++) {
       const c = candles[i];
-      if (lowAnchored && lowAnchored.vwap[i] !== null) {
+      if (lowAnchored && i >= lowAnchored.anchorIdx + 3 && lowAnchored.vwap[i] !== null) {
         const v = lowAnchored.vwap[i];
         if (Number(c.low) <= v * 1.003 && Number(c.close) > v && Number(c.close) > Number(c.open) && Number(candles[i - 1].close) >= v * 0.992) {
           bounceSignals[i] = true;
         }
       }
-      if (highAnchored && highAnchored.vwap[i] !== null) {
+      if (highAnchored && i >= highAnchored.anchorIdx + 3 && highAnchored.vwap[i] !== null) {
         const v = highAnchored.vwap[i];
         if (Number(c.high) >= v * 0.997 && Number(c.close) < v && Number(c.close) < Number(c.open) && Number(candles[i - 1].close) <= v * 1.008) {
           rejectSignals[i] = true;
@@ -5283,11 +5613,17 @@ const IndicatorsEngine = (function () {
     const tfSec = getTfSeconds(targetTf);
     if (!Array.isArray(candles) || candles.length < 10 || !tfSec) return [];
     const baseSec = candles.length >= 2 ? Math.max(60, Number(candles[1].time) - Number(candles[0].time)) : 3600;
-    if (tfSec <= baseSec) return candles;
+    if (tfSec < baseSec) return [];
+    if (tfSec === baseSec) return candles;
+    const isWeekly = String(targetTf || '').toLowerCase() === '1w';
+    const weekOffset = 4 * 86400; // 1970-01-05 Monday 00:00 UTC
     const grouped = [];
     let cur = null;
     for (const c of candles) {
-      const bucket = Math.floor(Number(c.time) / tfSec) * tfSec;
+      const t = Number(c.time);
+      const bucket = isWeekly
+        ? Math.floor(Math.max(0, t - weekOffset) / tfSec) * tfSec + weekOffset
+        : Math.floor(t / tfSec) * tfSec;
       if (!cur || cur.time !== bucket) {
         if (cur) grouped.push(cur);
         cur = {
@@ -5436,7 +5772,7 @@ const IndicatorsEngine = (function () {
       return { success: false, error: 'Insufficient candles (need at least 20)' };
     }
     const n = candles.length;
-    const emaLength = Math.max(5, Math.min(100, parseInt(params.emaLength ?? 21, 10) || 21));
+    const emaLength = Math.max(5, Math.min(100, parseInt(params.emaLength ?? 20, 10) || 20));
     const showOnMainChart = params.showOnMainChart !== false;
 
     const opens = candles.map(c => Number(c.open));
@@ -5886,7 +6222,8 @@ const IndicatorsEngine = (function () {
       if (p >= swing + 10 && wt2[p] !== null) {
         let isL = true, isH = true;
         for (let k = p - swing; k <= p + swing; k++) {
-          if (k === p || wt2[k] === null) { isL = false; isH = false; break; }
+          if (k === p) continue;
+          if (wt2[k] === null) { isL = false; isH = false; break; }
           if (wt2[k] < wt2[p]) isL = false;
           if (wt2[k] > wt2[p]) isH = false;
         }
@@ -6091,47 +6428,50 @@ const IndicatorsEngine = (function () {
       const cl = closes[i], pcl = closes[i - 1];
       const op = candles[i].open;
 
-      // 34 core momentum/trend indicators (+2 macro penalty gives official -5..34 range!)
-      const checks = [
-        [cl > op, cl < op],
-        [cl > pcl, cl < pcl],
-        [ema5[i] !== null && cl > ema5[i], ema5[i] !== null && cl < ema5[i]],
-        [ema9[i] !== null && cl > ema9[i], ema9[i] !== null && cl < ema9[i]],
-        [ema13[i] !== null && cl > ema13[i], ema13[i] !== null && cl < ema13[i]],
-        [ema21[i] !== null && cl > ema21[i], ema21[i] !== null && cl < ema21[i]],
-        [ema34[i] !== null && cl > ema34[i], ema34[i] !== null && cl < ema34[i]],
-        [ema50[i] !== null && cl > ema50[i], ema50[i] !== null && cl < ema50[i]],
-        [ema5[i] !== null && ema21[i] !== null && ema5[i] > ema21[i], ema5[i] !== null && ema21[i] !== null && ema5[i] < ema21[i]],
-        [ema9[i] !== null && ema34[i] !== null && ema9[i] > ema34[i], ema9[i] !== null && ema34[i] !== null && ema9[i] < ema34[i]],
-        [ema21[i] !== null && ema50[i] !== null && ema21[i] > ema50[i], ema21[i] !== null && ema50[i] !== null && ema21[i] < ema50[i]],
-        [sma10[i] !== null && cl > sma10[i], sma10[i] !== null && cl < sma10[i]],
-        [sma20[i] !== null && cl > sma20[i], sma20[i] !== null && cl < sma20[i]],
-        [sma50[i] !== null && cl > sma50[i], sma50[i] !== null && cl < sma50[i]],
-        [ema100[i] !== null && cl > ema100[i], ema100[i] !== null && cl < ema100[i]],
-        [ema200[i] !== null && cl > ema200[i], ema200[i] !== null && cl < ema200[i]],
-        [(rsi7[i] ?? 50) > 52, (rsi7[i] ?? 50) < 48],
-        [(rsi14[i] ?? 50) > 52, (rsi14[i] ?? 50) < 48],
-        [(rsi21[i] ?? 50) > 51, (rsi21[i] ?? 50) < 49],
-        [rsi14[i] !== null && rsi14[i - 1] !== null && rsi14[i] > rsi14[i - 1], rsi14[i] !== null && rsi14[i - 1] !== null && rsi14[i] < rsi14[i - 1]],
-        [(macdStd.hist[i] ?? 0) > 0, (macdStd.hist[i] ?? 0) < 0],
-        [(macdStd.macd[i] ?? 0) > (macdStd.signal[i] ?? 0), (macdStd.macd[i] ?? 0) < (macdStd.signal[i] ?? 0)],
-        [(macdFast.hist[i] ?? 0) > 0, (macdFast.hist[i] ?? 0) < 0],
-        [(stoch14.k[i] ?? 50) > (stoch14.d[i] ?? 50), (stoch14.k[i] ?? 50) < (stoch14.d[i] ?? 50)],
-        [(srsi.k[i] ?? 50) > (srsi.d[i] ?? 50), (srsi.k[i] ?? 50) < (srsi.d[i] ?? 50)],
-        [(cci14[i] ?? 0) > 0, (cci14[i] ?? 0) < 0],
-        [(cci20[i] ?? 0) > 0, (cci20[i] ?? 0) < 0],
-        [(wr14[i] ?? -50) > -45, (wr14[i] ?? -50) < -55],
-        [adx14.plusDI[i] !== null && adx14.minusDI[i] !== null && adx14.plusDI[i] > adx14.minusDI[i], adx14.plusDI[i] !== null && adx14.minusDI[i] !== null && adx14.minusDI[i] > adx14.plusDI[i]],
-        [(mfi14[i] ?? 50) > 52, (mfi14[i] ?? 50) < 48],
-        [(cmf20[i] ?? 0) > 0, (cmf20[i] ?? 0) < 0],
-        [(ao[i] ?? 0) > 0, (ao[i] ?? 0) < 0],
-        [(roc5[i] ?? 0) > 0 && (roc12[i] ?? 0) > 0, (roc5[i] ?? 0) < 0 && (roc12[i] ?? 0) < 0],
-        [(wt1[i] ?? 0) > (wt2[i] ?? 0) && (mfiWave[i] ?? -1) > 0, (wt1[i] ?? 0) < (wt2[i] ?? 0) && (mfiWave[i] ?? 1) < 0]
-      ];
-      for (const [isBull, isBear] of checks) {
-        if (isBull) b += 1;
-        if (isBear) s += 1;
+      // 34 core momentum/trend indicators evaluated inline (zero per-bar array allocation)
+      if (cl > op) b++; else if (cl < op) s++;
+      if (cl > pcl) b++; else if (cl < pcl) s++;
+      if (ema5[i] !== null) { if (cl > ema5[i]) b++; else if (cl < ema5[i]) s++; }
+      if (ema9[i] !== null) { if (cl > ema9[i]) b++; else if (cl < ema9[i]) s++; }
+      if (ema13[i] !== null) { if (cl > ema13[i]) b++; else if (cl < ema13[i]) s++; }
+      if (ema21[i] !== null) { if (cl > ema21[i]) b++; else if (cl < ema21[i]) s++; }
+      if (ema34[i] !== null) { if (cl > ema34[i]) b++; else if (cl < ema34[i]) s++; }
+      if (ema50[i] !== null) { if (cl > ema50[i]) b++; else if (cl < ema50[i]) s++; }
+      if (ema5[i] !== null && ema21[i] !== null) { if (ema5[i] > ema21[i]) b++; else if (ema5[i] < ema21[i]) s++; }
+      if (ema9[i] !== null && ema34[i] !== null) { if (ema9[i] > ema34[i]) b++; else if (ema9[i] < ema34[i]) s++; }
+      if (ema21[i] !== null && ema50[i] !== null) { if (ema21[i] > ema50[i]) b++; else if (ema21[i] < ema50[i]) s++; }
+      if (sma10[i] !== null) { if (cl > sma10[i]) b++; else if (cl < sma10[i]) s++; }
+      if (sma20[i] !== null) { if (cl > sma20[i]) b++; else if (cl < sma20[i]) s++; }
+      if (sma50[i] !== null) { if (cl > sma50[i]) b++; else if (cl < sma50[i]) s++; }
+      if (ema100[i] !== null) { if (cl > ema100[i]) b++; else if (cl < ema100[i]) s++; }
+      if (ema200[i] !== null) { if (cl > ema200[i]) b++; else if (cl < ema200[i]) s++; }
+      const r7 = rsi7[i] ?? 50; if (r7 > 52) b++; else if (r7 < 48) s++;
+      const r14 = rsi14[i] ?? 50; if (r14 > 52) b++; else if (r14 < 48) s++;
+      const r21 = rsi21[i] ?? 50; if (r21 > 51) b++; else if (r21 < 49) s++;
+      if (rsi14[i] !== null && rsi14[i - 1] !== null) { if (rsi14[i] > rsi14[i - 1]) b++; else if (rsi14[i] < rsi14[i - 1]) s++; }
+      const mhStd = macdStd.hist[i] ?? 0; if (mhStd > 0) b++; else if (mhStd < 0) s++;
+      const mlStd = macdStd.macd[i] ?? 0, msStd = macdStd.signal[i] ?? 0;
+      if (mlStd > msStd) b++; else if (mlStd < msStd) s++;
+      const mhFast = macdFast.hist[i] ?? 0; if (mhFast > 0) b++; else if (mhFast < 0) s++;
+      const sk14 = stoch14.k[i] ?? 50, sd14 = stoch14.d[i] ?? 50;
+      if (sk14 > sd14) b++; else if (sk14 < sd14) s++;
+      const srk = srsi.k[i] ?? 50, srd = srsi.d[i] ?? 50;
+      if (srk > srd) b++; else if (srk < srd) s++;
+      const c14 = cci14[i] ?? 0; if (c14 > 0) b++; else if (c14 < 0) s++;
+      const c20 = cci20[i] ?? 0; if (c20 > 0) b++; else if (c20 < 0) s++;
+      const w14 = wr14[i] ?? -50; if (w14 > -45) b++; else if (w14 < -55) s++;
+      if (adx14.plusDI[i] !== null && adx14.minusDI[i] !== null) {
+        if (adx14.plusDI[i] > adx14.minusDI[i]) b++;
+        else if (adx14.minusDI[i] > adx14.plusDI[i]) s++;
       }
+      const m14 = mfi14[i] ?? 50; if (m14 > 52) b++; else if (m14 < 48) s++;
+      const cm20 = cmf20[i] ?? 0; if (cm20 > 0) b++; else if (cm20 < 0) s++;
+      const aoVal = ao[i] ?? 0; if (aoVal > 0) b++; else if (aoVal < 0) s++;
+      const r5 = roc5[i] ?? 0, r12 = roc12[i] ?? 0;
+      if (r5 > 0 && r12 > 0) b++; else if (r5 < 0 && r12 < 0) s++;
+      const wtA = wt1[i] ?? 0, wtB = wt2[i] ?? 0;
+      if (wtA > wtB && (mfiWave[i] ?? -1) > 0) b++;
+      if (wtA < wtB && (mfiWave[i] ?? 1) < 0) s++;
 
       // Bonus / negative baseline shift (-5..34 scale matching official DBSI)
       const obvBull = obvLine[i] > (obvEma[i] ?? obvLine[i]) && vols[i] >= (volSma[i] || 0) * 0.85;
@@ -6201,6 +6541,7 @@ const IndicatorsEngine = (function () {
     ichimoku,
     computeVPVR,
     runCustomScript,
+    runCustomScriptAsync,
     runStrategyBacktest,
     optimizeStrategy,
     // Custom Pine Indicators (Ported)
