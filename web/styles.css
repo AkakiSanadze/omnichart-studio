@@ -6647,5 +6647,198 @@ body[data-theme="light"] .ws-dirty-badge {
   transform: translateX(15px);
 }
 
+/* ==========================================================================
+   Universal Strategy Tester Pro
+   ========================================================================== */
+.bt-search-input {
+  width: 135px;
+  padding: 0.28rem 0.5rem;
+  font-size: 0.76rem;
+}
+
+.bt-strategy-select {
+  min-width: 215px;
+  max-width: 280px;
+}
+
+.bt-signal-select {
+  min-width: 165px;
+  max-width: 240px;
+}
+
+.bt-tf-select {
+  min-width: 92px;
+}
+
+.bt-action-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.bt-advanced-options {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 0.65rem 0.75rem;
+}
+
+.bt-advanced-options.hidden {
+  display: none !important;
+}
+
+.bt-adv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 0.75rem;
+}
+
+.bt-adv-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  background: var(--bg-main);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 0.65rem;
+}
+
+.bt-adv-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.bt-adv-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.65rem;
+  align-items: center;
+}
+
+.bt-adv-fields label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+.bt-adv-fields .form-input,
+.bt-adv-fields .form-select {
+  font-size: 0.73rem;
+  padding: 2px 6px;
+  min-width: 64px;
+}
+
+.bt-adv-fields input[type="number"] {
+  width: 66px;
+}
+
+.bt-filter-params {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.bt-check-lbl {
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-main) !important;
+}
+
+.metric-sub {
+  display: block;
+  font-size: 0.65rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.bt-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 0.35rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.bt-subtabs::-webkit-scrollbar {
+  display: none;
+}
+
+.bt-subtab {
+  background: var(--bg-main);
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  border-radius: var(--radius-sm);
+  padding: 0.32rem 0.65rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.bt-subtab:hover {
+  color: var(--text-main);
+  border-color: var(--border-highlight);
+}
+
+.bt-subtab.active {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  font-weight: 700;
+}
+
+.bt-subpanel {
+  display: none;
+}
+
+.bt-subpanel.active {
+  display: block;
+}
+
+.bt-trades-table td,
+.bt-compare-table td {
+  font-size: 0.73rem;
+  white-space: nowrap;
+}
+
+.bt-compare-table tbody tr {
+  cursor: pointer;
+}
+
+.bt-reason-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  background: rgba(148, 163, 184, 0.15);
+  color: var(--text-sub);
+}
+
+.bt-reason-pill.tp {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+
+.bt-reason-pill.sl {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+}
+
+.bt-reason-pill.trail {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+
+
 
 

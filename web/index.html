@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=56">
+  <link rel="stylesheet" href="styles.css?v=57">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -408,30 +408,150 @@
           <!-- 3. Strategy Tester Tab -->
           <div class="dock-panel" id="panel-strategy-tester">
             <div class="backtest-layout">
+              <!-- Primary Controls Bar -->
               <div class="backtest-controls-bar">
                 <div class="field-inline">
-                  <label>Strategy:</label>
-                  <select id="select-backtest-strategy" class="form-select">
-                    <option value="btc_apex_adaptive">🏆 BTC Apex Cycle Adaptive (Pro)</option>
-                    <option value="ema_cross">EMA Crossover (Fast/Slow)</option>
-                    <option value="rsi_reversal">RSI 30/70 Reversal</option>
-                    <option value="supertrend">SuperTrend Trend Following</option>
-                    <option value="sentiment_extreme">🩸💀 Bloodbath & Tattoo Contrarian Reversal</option>
-                    <option value="current_editor">Script from Studio Editor</option>
+                  <input type="text" id="input-bt-ind-search" class="form-input bt-search-input" placeholder="🔍 ინდიკატორი..." autocomplete="off" title="ინდიკატორის სწრაფი ფილტრი">
+                  <select id="select-backtest-strategy" class="form-select bt-strategy-select" title="აირჩიეთ ინდიკატორი ან სკრიპტი"></select>
+                </div>
+                <div class="field-inline">
+                  <label for="select-backtest-signal-mode">სიგნალი:</label>
+                  <select id="select-backtest-signal-mode" class="form-select bt-signal-select"></select>
+                </div>
+                <div class="field-inline">
+                  <label for="select-backtest-tf">TF:</label>
+                  <select id="select-backtest-tf" class="form-select bt-tf-select" title="ბექთესტის ტაიმფრეიმი">
+                    <option value="active" selected>Active Chart</option>
+                    <option value="1m">1m</option>
+                    <option value="5m">5m</option>
+                    <option value="15m">15m</option>
+                    <option value="1h">1h</option>
+                    <option value="4h">4h</option>
+                    <option value="1D">1D</option>
+                    <option value="3D">3D</option>
+                    <option value="1W">1W</option>
                   </select>
                 </div>
                 <div id="strategy-settings-bar" class="field-inline strategy-settings-bar"></div>
-                <button id="btn-run-backtest" class="btn btn-primary">⚡ Run Backtest</button>
-                <button id="btn-toggle-backtest-trades" class="btn btn-toolbar btn-sm" title="Show/Hide Trades on Chart">📍 Trades</button>
-                <button id="btn-export-backtest-csv" class="btn btn-toolbar btn-sm" title="Export Backtest Trades CSV">📥 CSV</button>
-                <button id="btn-optimize-strategy" class="btn btn-accent btn-sm" title="Parameter Grid Search Optimizer">⚙ Optimize</button>
-                <span class="subtext" id="backtest-status-msg">Click 'Run Backtest' to test strategy performance on active candles</span>
+                <div class="bt-action-btns">
+                  <button id="btn-run-backtest" class="btn btn-primary btn-sm" type="button">⚡ Run Backtest</button>
+                  <button id="btn-toggle-bt-options" class="btn btn-toolbar btn-sm" type="button" title="რისკ-მენეჯმენტი, SL/TP, Leverage და მეორე ფილტრი">⚙️ Risk &amp; Filter ▾</button>
+                  <button id="btn-apply-bt-to-chart" class="btn btn-toolbar btn-sm" type="button" title="ინდიკატორის პარამეტრებით და ტრეიდების ჩარტზე გადატანა">📌 ჩარტზე</button>
+                  <button id="btn-toggle-backtest-trades" class="btn btn-toolbar btn-sm" type="button" title="Show/Hide Trades on Chart">📍 Trades</button>
+                  <button id="btn-export-backtest-csv" class="btn btn-toolbar btn-sm" type="button" title="Export Backtest Trades CSV">📥 CSV</button>
+                </div>
+                <span class="subtext" id="backtest-status-msg">აირჩიეთ ნებისმიერი ინდიკატორი (64) და დააჭირეთ 'Run Backtest'</span>
               </div>
 
+              <!-- Collapsible Pro Risk, Execution & 2nd Confirmation Filter Panel -->
+              <div id="bt-advanced-options" class="bt-advanced-options hidden">
+                <div class="bt-adv-grid">
+                  <div class="bt-adv-group">
+                    <span class="bt-adv-title">⚡ მიმართულება &amp; შესრულება</span>
+                    <div class="bt-adv-fields">
+                      <label>Direction:
+                        <select id="bt-opt-direction" class="form-select">
+                          <option value="both" selected>Long + Short</option>
+                          <option value="long">Long Only</option>
+                          <option value="short">Short Only</option>
+                        </select>
+                      </label>
+                      <label class="bt-check-lbl" title="საპირისპირო სიგნალზე პოზიციის შებრუნება">
+                        <input type="checkbox" id="bt-opt-flip" checked>
+                        <span>Flip on Reverse</span>
+                      </label>
+                      <label>Range:
+                        <select id="bt-opt-range-mode" class="form-select">
+                          <option value="all" selected>All Bars</option>
+                          <option value="last_n">Last N Bars</option>
+                          <option value="date">Date Range</option>
+                        </select>
+                      </label>
+                      <label id="bt-opt-last-n-wrap" class="hidden">Bars:
+                        <input type="number" id="bt-opt-last-n" class="form-input" value="300" min="20" max="5000" step="50">
+                      </label>
+                      <label id="bt-opt-date-start-wrap" class="hidden">From:
+                        <input type="date" id="bt-opt-start-date" class="form-input">
+                      </label>
+                      <label id="bt-opt-date-end-wrap" class="hidden">To:
+                        <input type="date" id="bt-opt-end-date" class="form-input">
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="bt-adv-group">
+                    <span class="bt-adv-title">💰 კაპიტალი, ზომა &amp; საკომისიო</span>
+                    <div class="bt-adv-fields">
+                      <label>Capital ($):
+                        <input type="number" id="bt-opt-capital" class="form-input" value="10000" min="50" step="500">
+                      </label>
+                      <label>Size Mode:
+                        <select id="bt-opt-size-mode" class="form-select">
+                          <option value="fixed" selected>Fixed $</option>
+                          <option value="pct_equity">% of Equity</option>
+                        </select>
+                      </label>
+                      <label>Size:
+                        <input type="number" id="bt-opt-size-val" class="form-input" value="1000" min="1" step="100">
+                      </label>
+                      <label>Leverage ×:
+                        <input type="number" id="bt-opt-leverage" class="form-input" value="1" min="1" max="20" step="1">
+                      </label>
+                      <label>Fee %:
+                        <input type="number" id="bt-opt-fee" class="form-input" value="0.06" min="0" max="2" step="0.01">
+                      </label>
+                      <label>Slippage %:
+                        <input type="number" id="bt-opt-slippage" class="form-input" value="0.02" min="0" max="2" step="0.01">
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="bt-adv-group">
+                    <span class="bt-adv-title">🛡️ Stop Loss / Take Profit / Trailing</span>
+                    <div class="bt-adv-fields">
+                      <label>SL Mode:
+                        <select id="bt-opt-sl-mode" class="form-select">
+                          <option value="off" selected>Off</option>
+                          <option value="pct">Fixed %</option>
+                          <option value="atr">ATR ×</option>
+                        </select>
+                      </label>
+                      <label>SL Val:
+                        <input type="number" id="bt-opt-sl-val" class="form-input" value="2.0" min="0.1" max="50" step="0.25">
+                      </label>
+                      <label>TP Mode:
+                        <select id="bt-opt-tp-mode" class="form-select">
+                          <option value="off" selected>Off</option>
+                          <option value="pct">Fixed %</option>
+                          <option value="rr">Risk:Reward (R)</option>
+                          <option value="atr">ATR ×</option>
+                        </select>
+                      </label>
+                      <label>TP Val:
+                        <input type="number" id="bt-opt-tp-val" class="form-input" value="4.0" min="0.1" max="100" step="0.25">
+                      </label>
+                      <label>Trailing %:
+                        <input type="number" id="bt-opt-trailing" class="form-input" value="0" min="0" max="50" step="0.25" title="0 = გამორთულია">
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="bt-adv-group">
+                    <span class="bt-adv-title">🔍 მეორე დამადასტურებელი ფილტრი</span>
+                    <div class="bt-adv-fields">
+                      <select id="bt-opt-filter" class="form-select" style="min-width: 220px;"></select>
+                      <div id="bt-opt-filter-params" class="bt-filter-params"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- KPI Summary Cards -->
               <div class="backtest-metrics-grid">
                 <div class="metric-card">
                   <span class="metric-label">Net Profit</span>
                   <span class="metric-value" id="bt-net-profit">--</span>
+                  <span class="metric-sub" id="bt-buy-hold-cmp">Buy &amp; Hold: --</span>
                 </div>
                 <div class="metric-card">
                   <span class="metric-label">Win Rate</span>
@@ -450,65 +570,156 @@
                   <span class="metric-value" id="bt-total-trades">--</span>
                 </div>
                 <div class="metric-card">
-                  <span class="metric-label">Sharpe Ratio</span>
-                  <span class="metric-value" id="bt-sharpe-ratio">--</span>
+                  <span class="metric-label">Expectancy</span>
+                  <span class="metric-value" id="bt-expectancy">--</span>
                 </div>
                 <div class="metric-card">
-                  <span class="metric-label">Sortino Ratio</span>
-                  <span class="metric-value" id="bt-sortino-ratio">--</span>
+                  <span class="metric-label">Sharpe / Sortino</span>
+                  <span class="metric-value" id="bt-sharpe-ratio">--</span>
                 </div>
               </div>
 
-              <div class="equity-curve-card">
-                <div class="equity-curve-header">
-                  <span>Equity Growth ($10,000 Initial Capital)</span>
-                  <span class="subtext" id="equity-curve-summary"></span>
-                </div>
-                <canvas id="equity-curve-canvas" class="equity-curve-canvas" height="130"></canvas>
+              <!-- Strategy Tester Sub-Tabs -->
+              <div class="bt-subtabs" id="bt-subtabs">
+                <button type="button" class="bt-subtab active" data-bt-tab="overview">📊 Equity &amp; Buy-Hold</button>
+                <button type="button" class="bt-subtab" data-bt-tab="trades" id="bt-tab-btn-trades">📋 ტრეიდები (0)</button>
+                <button type="button" class="bt-subtab" data-bt-tab="optimizer">⚙️ ოპტიმიზაცია</button>
+                <button type="button" class="bt-subtab" data-bt-tab="compare">🏆 შედარება (Compare)</button>
               </div>
 
-              <!-- ოპტიმიზაცია (Strategy Sweep & Optimization Section) -->
-              <div class="strategy-optimizer-section" id="strategy-optimizer-section">
-                <div class="optimizer-header-bar">
-                  <div class="optimizer-title-row">
-                    <span class="optimizer-title">⚙️ ოპტიმიზაცია</span>
-                    <span id="opt-progress-line" class="opt-progress-line" style="display: none;">ოპტიმიზაცია: 0 / 0</span>
+              <!-- Sub-Panel 1: Overview & Equity Curve -->
+              <div class="bt-subpanel active" id="bt-subpanel-overview">
+                <div class="equity-curve-card">
+                  <div class="equity-curve-header">
+                    <span id="equity-curve-title">Equity Growth vs Buy &amp; Hold</span>
+                    <span class="subtext" id="equity-curve-summary"></span>
                   </div>
-                  <div class="optimizer-inputs-row">
-                    <div class="field-inline">
-                      <label for="select-optimizer-param">პარამეტრი:</label>
-                      <select id="select-optimizer-param" class="form-select"></select>
-                    </div>
-                    <div class="field-inline">
-                      <label for="input-opt-range-start">დაწყება:</label>
-                      <input type="number" id="input-opt-range-start" class="form-input" style="width: 70px;" value="5" step="any">
-                    </div>
-                    <div class="field-inline">
-                      <label for="input-opt-range-end">დასასრული:</label>
-                      <input type="number" id="input-opt-range-end" class="form-input" style="width: 70px;" value="35" step="any">
-                    </div>
-                    <div class="field-inline">
-                      <label for="input-opt-range-step">ბიჯი:</label>
-                      <input type="number" id="input-opt-range-step" class="form-input" style="width: 60px;" value="2" min="0.1" step="any">
-                    </div>
-                    <button id="btn-start-optimization" class="btn btn-accent btn-sm">ოპტიმიზაციის გაშვება</button>
-                    <button id="btn-cancel-optimization" class="btn btn-danger-soft btn-sm hidden">გაუქმება</button>
-                  </div>
+                  <canvas id="equity-curve-canvas" class="equity-curve-canvas" height="145"></canvas>
                 </div>
+              </div>
 
-                <div id="optimizer-table-container" class="optimizer-table-container" style="display: none; margin-top: 8px;">
-                  <table class="optimizer-results-table" id="optimizer-results-table">
+              <!-- Sub-Panel 2: Detailed Trade List -->
+              <div class="bt-subpanel" id="bt-subpanel-trades">
+                <div class="optimizer-table-container">
+                  <table class="optimizer-results-table bt-trades-table">
                     <thead>
                       <tr>
-                        <th>პარამეტრები</th>
-                        <th>მომგებლიანობა %</th>
-                        <th>Win-rate %</th>
-                        <th>მაქს. დრაუდაუნი %</th>
-                        <th>ტრეიდები</th>
+                        <th>#</th>
+                        <th>მხარე</th>
+                        <th>შესვლა</th>
+                        <th>გამოსვლა</th>
+                        <th>ზომა ($)</th>
+                        <th>PnL ($)</th>
+                        <th>PnL %</th>
+                        <th>მიზეზი</th>
                       </tr>
                     </thead>
-                    <tbody id="optimizer-results-tbody"></tbody>
+                    <tbody id="bt-trades-tbody">
+                      <tr><td colspan="8" class="text-center text-muted" style="padding: 1rem;">ჯერ გაუშვით ბექთესტი</td></tr>
+                    </tbody>
                   </table>
+                </div>
+              </div>
+
+              <!-- Sub-Panel 3: Universal Optimizer -->
+              <div class="bt-subpanel" id="bt-subpanel-optimizer">
+                <div class="strategy-optimizer-section" id="strategy-optimizer-section">
+                  <div class="optimizer-header-bar">
+                    <div class="optimizer-title-row">
+                      <span class="optimizer-title">⚙️ უნივერსალური ოპტიმიზატორი (ინდიკატორის პარამეტრები + SL/TP)</span>
+                      <span id="opt-progress-line" class="opt-progress-line" style="display: none;">ოპტიმიზაცია: 0 / 0</span>
+                    </div>
+                    <div class="optimizer-inputs-row">
+                      <div class="field-inline">
+                        <label for="select-optimizer-param">პარამეტრი:</label>
+                        <select id="select-optimizer-param" class="form-select"></select>
+                      </div>
+                      <div class="field-inline">
+                        <label for="input-opt-range-start">დაწყება:</label>
+                        <input type="number" id="input-opt-range-start" class="form-input" style="width: 70px;" value="5" step="any">
+                      </div>
+                      <div class="field-inline">
+                        <label for="input-opt-range-end">დასასრული:</label>
+                        <input type="number" id="input-opt-range-end" class="form-input" style="width: 70px;" value="35" step="any">
+                      </div>
+                      <div class="field-inline">
+                        <label for="input-opt-range-step">ბიჯი:</label>
+                        <input type="number" id="input-opt-range-step" class="form-input" style="width: 60px;" value="2" min="0.001" step="any">
+                      </div>
+                      <div class="field-inline">
+                        <label for="select-opt-sort">დალაგება:</label>
+                        <select id="select-opt-sort" class="form-select">
+                          <option value="netProfitPct" selected>Net Profit %</option>
+                          <option value="sharpeRatio">Sharpe Ratio</option>
+                          <option value="profitFactor">Profit Factor</option>
+                          <option value="winRate">Win Rate %</option>
+                          <option value="minDD">Min Drawdown</option>
+                        </select>
+                      </div>
+                      <button id="btn-start-optimization" class="btn btn-accent btn-sm" type="button">ოპტიმიზაციის გაშვება</button>
+                      <button id="btn-cancel-optimization" class="btn btn-danger-soft btn-sm hidden" type="button">გაუქმება</button>
+                    </div>
+                  </div>
+
+                  <div id="optimizer-table-container" class="optimizer-table-container" style="display: none; margin-top: 8px;">
+                    <table class="optimizer-results-table" id="optimizer-results-table">
+                      <thead>
+                        <tr>
+                          <th>პარამეტრები</th>
+                          <th>მომგებლიანობა %</th>
+                          <th>Win-rate %</th>
+                          <th>მაქს. დრაუდაუნი %</th>
+                          <th>Sharpe</th>
+                          <th>ტრეიდები</th>
+                        </tr>
+                      </thead>
+                      <tbody id="optimizer-results-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Sub-Panel 4: Batch Indicator Comparator -->
+              <div class="bt-subpanel" id="bt-subpanel-compare">
+                <div class="strategy-optimizer-section">
+                  <div class="optimizer-header-bar">
+                    <div class="optimizer-title-row">
+                      <span class="optimizer-title">🏆 ინდიკატორების შედარება (მიმდინარე Risk &amp; Filter პარამეტრებით)</span>
+                      <span id="bt-compare-progress" class="opt-progress-line" style="display: none;">0 / 0</span>
+                    </div>
+                    <div class="optimizer-inputs-row">
+                      <div class="field-inline">
+                        <label for="select-bt-compare-scope">ჯგუფი:</label>
+                        <select id="select-bt-compare-scope" class="form-select">
+                          <option value="favorites">⭐ ფავორიტი ინდიკატორები</option>
+                          <option value="custom">🔥 ქასტამ / Pro (22)</option>
+                          <option value="overlay">📈 გრაფიკის ფენები (34)</option>
+                          <option value="oscillator">📉 ოსცილატორები (30)</option>
+                          <option value="all" selected>🌐 ყველა ინდიკატორი (64)</option>
+                        </select>
+                      </div>
+                      <button id="btn-start-bt-compare" class="btn btn-primary btn-sm" type="button">🏆 შედარების გაშვება</button>
+                      <button id="btn-cancel-bt-compare" class="btn btn-danger-soft btn-sm hidden" type="button">გაუქმება</button>
+                    </div>
+                  </div>
+                  <div id="bt-compare-table-container" class="optimizer-table-container" style="display: none; margin-top: 8px;">
+                    <table class="optimizer-results-table bt-compare-table">
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>ინდიკატორი</th>
+                          <th>Net Profit %</th>
+                          <th>vs B&amp;H</th>
+                          <th>Win Rate</th>
+                          <th>PF</th>
+                          <th>Max DD</th>
+                          <th>Sharpe</th>
+                          <th>Trades</th>
+                        </tr>
+                      </thead>
+                      <tbody id="bt-compare-tbody"></tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             </div>
@@ -2544,10 +2755,11 @@
   </dialog>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=56"></script>
-  <script src="chart_engine.js?v=56"></script>
-  <script src="app.js?v=56"></script>
-  <script src="pro_features.js?v=56"></script>
-  <script src="venice_ai.js?v=56"></script>
+  <script src="indicators_engine.js?v=57"></script>
+  <script src="strategy_tester.js?v=57"></script>
+  <script src="chart_engine.js?v=57"></script>
+  <script src="app.js?v=57"></script>
+  <script src="pro_features.js?v=57"></script>
+  <script src="venice_ai.js?v=57"></script>
 </body>
 </html>

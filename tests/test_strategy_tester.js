@@ -1,0 +1,327 @@
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+global.window = global;
+const IndicatorsEngine = require('../web/indicators_engine.js');
+global.IndicatorsEngine = IndicatorsEngine;
+const StrategyTesterEngine = require('../web/strategy_tester.js');
+
+function generateSyntheticCandles(count = 260, basePrice = 50000) {
+  const candles = [];
+  let price = basePrice;
+  const startTime = 1700000000;
+  for (let i = 0; i < count; i++) {
+    // Oscillating trend + wave + occasional volatility spikes so all indicators trigger
+    const wave = Math.sin(i * 0.14) * 900 + Math.cos(i * 0.05) * 650;
+    const trend = Math.sin(i * 0.025) * 2400;
+    const close = Math.max(1000, basePrice + trend + wave + ((i % 13 === 0) ? -700 : 0));
+    const open = i === 0 ? basePrice : candles[i - 1].close;
+    const high = Math.max(open, close) + 180 + (i % 7) * 45;
+    const low = Math.min(open, close) - 180 - (i % 5) * 40;
+    const volume = 1200 + (i % 9) * 350 + (i % 17 === 0 ? 4800 : 0);
+    candles.push({
+      time: startTime + i * 3600,
+      open,
+      high,
+      low,
+      close,
+      volume,
+    });
+    price = close;
+  }
+  return candles;
+}
+
+function testHtmlRegistryParity() {
+  const htmlPath = path.join(__dirname, '..', 'web', 'index.html');
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  const cardMatches = [...html.matchAll(/<label class="ind-card"[\s\S]*?<input[^>]*id="(ind-[^"]+)"/g)];
+  const htmlIds = new Set();
+  for (const m of cardMatches) {
+    if (m[1]) htmlIds.add(m[1]);
+  }
+  assert.strictEqual(htmlIds.size, 64, `Expected 64 .ind-card elements in index.html, got ${htmlIds.size}`);
+
+  const registry = StrategyTesterEngine.INDICATOR_STRATEGY_REGISTRY;
+  assert.strictEqual(registry.length, 64, `Expected 64 registry entries, got ${registry.length}`);
+
+  const regIds = new Set(registry.map((r) => r.id));
+  const missingFromReg = [...htmlIds].filter((id) => !regIds.has(id));
+  const extraInReg = [...regIds].filter((id) => !htmlIds.has(id));
+  assert.deepStrictEqual(missingFromReg, [], `HTML indicators missing from StrategyTester registry: ${missingFromReg}`);
+  assert.deepStrictEqual(extraInReg, [], `Extra registry indicators not in HTML: ${extraInReg}`);
+
+  console.log('✓ 64/64 HTML .ind-card <-> StrategyTesterEngine registry parity verified');
+}
+
+function testAll64IndicatorsAndSignalModes() {
+  const candles = generateSyntheticCandles(260);
+  let totalModesTested = 0;
+
+  for (const def of StrategyTesterEngine.INDICATOR_STRATEGY_REGISTRY) {
+    assert.ok(def.id && def.name && def.category, `Invalid definition for ${def.id}`);
+    assert.ok(Array.isArray(def.signalModes) && def.signalModes.length > 0, `${def.id} must have signalModes`);
+    assert.ok(Array.isArray(def.params), `${def.id} must have params array`);
+
+    const defaultParams = {};
+    for (const p of def.params) {
+      defaultParams[p.id] = p.def;
+    }
+
+    for (const mode of def.signalModes) {
+      const sig = StrategyTesterEngine.evaluateIndicatorSignals(def.id, candles, defaultParams, mode.id);
+      assert.ok(!sig.error, `Signal eval failed for ${def.id} (${mode.id}): ${sig.error}`);
+      assert.strictEqual(sig.buySignals.length, candles.length, `${def.id}/${mode.id} buySignals length mismatch`);
+      assert.strictEqual(sig.sellSignals.length, candles.length, `${def.id}/${mode.id} sellSignals length mismatch`);
+      assert.strictEqual(sig.closeSignals.length, candles.length, `${def.id}/${mode.id} closeSignals length mismatch`);
+
+      const bt = StrategyTesterEngine.runUniversalBacktest({
+        strategyId: def.id,
+        signalMode: mode.id,
+        params: defaultParams,
+        initialCapital: 10000,
+      }, candles);
+
+      assert.strictEqual(bt.success, true, `Backtest failed for ${def.id} (${mode.id})`);
+      assert.strictEqual(bt.barsTested, candles.length);
+      assert.ok(Number.isFinite(bt.finalEquity), `Non-finite equity for ${def.id} (${mode.id})`);
+      assert.ok(Number.isFinite(bt.buyHoldPct), `Non-finite buyHoldPct for ${def.id}`);
+      assert.ok(Number.isFinite(bt.alphaPct), `Non-finite alphaPct for ${def.id}`);
+      assert.strictEqual(bt.equityCurve.length, candles.length);
+      assert.strictEqual(bt.buyHoldCurve.length, candles.length);
+      totalModesTested++;
+    }
+  }
+
+  console.log(`✓ All 64 indicators across ${totalModesTested} signal modes evaluated and backtested cleanly`);
+}
+
+function testZeroLookAheadBias() {
+  const baseCandles = generateSyntheticCandles(240);
+  const cutoff = 160;
+  const mutatedCandles = baseCandles.map((c, idx) => {
+    if (idx <= cutoff) return { ...c };
+    // Wildly alter all bars strictly after cutoff
+    return {
+      ...c,
+      open: c.open * 2.5,
+      high: c.high * 3.1,
+      low: c.low * 0.3,
+      close: c.close * 2.2,
+      volume: c.volume * 10,
+    };
+  });
+
+  const causalIds = ['ind-pivots', 'ind-anchored-vwap', 'ind-vpvr', 'ind-ema-cross', 'ind-smc-pro'];
+  for (const id of causalIds) {
+    const def = StrategyTesterEngine.getIndicatorStrategyDef(id);
+    const params = {};
+    for (const p of def.params) params[p.id] = p.def;
+
+    const sigA = StrategyTesterEngine.evaluateIndicatorSignals(id, baseCandles, params, def.signalModes[0].id);
+    const sigB = StrategyTesterEngine.evaluateIndicatorSignals(id, mutatedCandles, params, def.signalModes[0].id);
+
+    for (let i = 0; i <= cutoff; i++) {
+      assert.strictEqual(
+        sigA.buySignals[i],
+        sigB.buySignals[i],
+        `Look-ahead leak in ${id} buySignals at bar ${i} (cutoff=${cutoff})`
+      );
+      assert.strictEqual(
+        sigA.sellSignals[i],
+        sigB.sellSignals[i],
+        `Look-ahead leak in ${id} sellSignals at bar ${i} (cutoff=${cutoff})`
+      );
+      assert.strictEqual(
+        sigA.closeSignals[i],
+        sigB.closeSignals[i],
+        `Look-ahead leak in ${id} closeSignals at bar ${i} (cutoff=${cutoff})`
+      );
+    }
+
+    // Backtest entry before cutoff must also match
+    const btA = StrategyTesterEngine.runUniversalBacktest({ strategyId: id, params }, baseCandles);
+    const btB = StrategyTesterEngine.runUniversalBacktest({ strategyId: id, params }, mutatedCandles);
+    const tradesA = btA.trades.filter((t) => t.entryBar <= cutoff);
+    const tradesB = btB.trades.filter((t) => t.entryBar <= cutoff);
+    assert.strictEqual(tradesA.length, tradesB.length, `Trade entry count mismatch <= ${cutoff} for ${id}`);
+    for (let t = 0; t < tradesA.length; t++) {
+      assert.strictEqual(tradesA[t].entryBar, tradesB[t].entryBar, `Entry bar drift in ${id}`);
+      assert.strictEqual(tradesA[t].side, tradesB[t].side, `Side drift in ${id}`);
+      assert.strictEqual(tradesA[t].entryPrice, tradesB[t].entryPrice, `Entry price drift in ${id}`);
+    }
+  }
+
+  console.log('✓ Zero look-ahead bias verified for causal Pivots, Anchored VWAP, VPVR, EMA Cross & SMC Pro');
+}
+
+function testExecutionAndRiskOptions() {
+  const candles = generateSyntheticCandles(240);
+
+  // Direction filtering
+  const longOnly = StrategyTesterEngine.runUniversalBacktest({
+    strategyId: 'ind-ema-cross',
+    direction: 'long',
+  }, candles);
+  assert.ok(longOnly.shortTrades === 0, 'long-only should have 0 shortTrades');
+  assert.ok(longOnly.trades.every((t) => t.side === 'LONG'), 'All trades must be LONG');
+
+  const shortOnly = StrategyTesterEngine.runUniversalBacktest({
+    strategyId: 'ind-ema-cross',
+    direction: 'short',
+  }, candles);
+  assert.ok(shortOnly.longTrades === 0, 'short-only should have 0 longTrades');
+  assert.ok(shortOnly.trades.every((t) => t.side === 'SHORT'), 'All trades must be SHORT');
+
+  // Stop Loss modes: pct vs atr, Take Profit: rr vs atr vs pct, Trailing Stop
+  const slPctBt = StrategyTesterEngine.runUniversalBacktest({
+    strategyId: 'ind-rsi',
+    slMode: 'pct',
+    slValue: 0.8,
+    tpMode: 'rr',
+    tpValue: 1.5,
+  }, candles);
+  assert.strictEqual(slPctBt.success, true);
+
+  const slAtrBt = StrategyTesterEngine.runUniversalBacktest({
+    strategyId: 'ind-rsi',
+    slMode: 'atr',
+    slValue: 1.2,
+    tpMode: 'atr',
+    tpValue: 2.0,
+    trailingStopPct: 1.0,
+  }, candles);
+  assert.strictEqual(slAtrBt.success, true);
+
+  // Leverage and sizeMode pct_equity vs fixed
+  const fixedBt = StrategyTesterEngine.runUniversalBacktest({
+    strategyId: 'ind-supertrend',
+    sizeMode: 'fixed',
+    sizeValue: 5000,
+    leverage: 1,
+  }, candles);
+  const levBt = StrategyTesterEngine.runUniversalBacktest({
+    strategyId: 'ind-supertrend',
+    sizeMode: 'pct_equity',
+    sizeValue: 50,
+    leverage: 5,
+  }, candles);
+  assert.strictEqual(fixedBt.success, true);
+  assert.strictEqual(levBt.success, true);
+  if (fixedBt.totalTrades > 0 && levBt.totalTrades > 0) {
+    assert.notStrictEqual(fixedBt.netProfit, levBt.netProfit);
+  }
+
+  // Flip on reverse false vs true
+  const noFlip = StrategyTesterEngine.runUniversalBacktest({
+    strategyId: 'ind-ema-cross',
+    direction: 'both',
+    flipOnReverse: false,
+  }, candles);
+  assert.strictEqual(noFlip.success, true);
+
+  // Range filters: last_n & date
+  const last100 = StrategyTesterEngine.runUniversalBacktest({
+    strategyId: 'ind-ema-cross',
+    rangeMode: 'last_n',
+    lastNBars: 100,
+  }, candles);
+  assert.strictEqual(last100.barsTested, 100);
+
+  const midStart = new Date(candles[50].time * 1000).toISOString().slice(0, 10);
+  const midEnd = new Date(candles[150].time * 1000).toISOString().slice(0, 10);
+  const dateFiltered = StrategyTesterEngine.runUniversalBacktest({
+    strategyId: 'ind-ema-cross',
+    rangeMode: 'date',
+    startDate: midStart,
+    endDate: midEnd,
+  }, candles);
+  assert.strictEqual(dateFiltered.success, true);
+  assert.ok(dateFiltered.barsTested > 0 && dateFiltered.barsTested < candles.length);
+
+  console.log('✓ Direction, Flip, SL (pct/atr), TP (pct/rr/atr), Trailing Stop, Leverage, Sizing & Range filters verified');
+}
+
+function testConfirmationFiltersCustomScriptOptimizerAndCompare() {
+  const candles = generateSyntheticCandles(240);
+
+  // All 7 confirmation filters
+  assert.strictEqual(StrategyTesterEngine.CONFIRMATION_FILTERS.length, 7);
+  for (const cf of StrategyTesterEngine.CONFIRMATION_FILTERS) {
+    const mask = StrategyTesterEngine.computeConfirmationMask({ id: cf.id }, candles);
+    assert.strictEqual(mask.allowLong.length, candles.length);
+    assert.strictEqual(mask.allowShort.length, candles.length);
+
+    const bt = StrategyTesterEngine.runUniversalBacktest({
+      strategyId: 'ind-ema-cross',
+      confirmation: { id: cf.id },
+    }, candles);
+    assert.strictEqual(bt.success, true, `Backtest with confirmation ${cf.id} failed`);
+  }
+
+  // Custom editor script execution
+  const customCode = `
+    const fast = ta.ema(close, 9);
+    const slow = ta.ema(close, 21);
+    const buy = close.map((_, i) => i > 1 && fast[i] > slow[i] && fast[i - 1] <= slow[i - 1]);
+    const sell = close.map((_, i) => i > 1 && fast[i] < slow[i] && fast[i - 1] >= slow[i - 1]);
+    plot(fast, 'Fast EMA', { color: '#3b82f6' });
+    plot(slow, 'Slow EMA', { color: '#f59e0b' });
+    plotshape(buy, { text: 'BUY', location: 'belowbar', color: '#10b981' });
+    plotshape(sell, { text: 'SELL', location: 'abovebar', color: '#ef4444' });
+  `;
+  const customBt = StrategyTesterEngine.runUniversalBacktest({
+    strategyId: 'current_editor',
+  }, candles, { scriptCode: customCode });
+  assert.strictEqual(customBt.success, true, customBt.error || 'Custom script failed');
+  assert.ok(customBt.totalTrades > 0, 'Expected custom script to generate trades');
+
+  // Optimizer over indicator param & over risk param slValue
+  const optParam = StrategyTesterEngine.optimizeUniversalStrategy({
+    strategyId: 'ind-ema-cross',
+    params: { fast: 12, slow: 26 },
+  }, candles, {
+    paramName: 'fast',
+    start: 6,
+    end: 15,
+    step: 3,
+    sortBy: 'netProfit',
+  });
+  assert.strictEqual(optParam.success, true);
+  assert.strictEqual(optParam.totalRuns, 4); // 6, 9, 12, 15
+  assert.ok(optParam.best && typeof optParam.best.paramValue === 'number');
+
+  const optSl = StrategyTesterEngine.optimizeUniversalStrategy({
+    strategyId: 'ind-ema-cross',
+    slMode: 'pct',
+    slValue: 2,
+  }, candles, {
+    paramName: 'slValue',
+    start: 1,
+    end: 3,
+    step: 1,
+    sortBy: 'sharpeRatio',
+  });
+  assert.strictEqual(optSl.success, true);
+  assert.strictEqual(optSl.totalRuns, 3);
+
+  // Batch compareIndicators
+  const cmp = StrategyTesterEngine.compareIndicators(
+    ['ind-ema-cross', 'ind-rsi', 'ind-supertrend', 'ind-gaussian', 'ind-macd'],
+    { initialCapital: 10000, direction: 'both' },
+    candles
+  );
+  assert.strictEqual(cmp.success, true);
+  assert.strictEqual(cmp.rows.length, 5);
+  assert.ok(cmp.rows[0].netProfit >= cmp.rows[1].netProfit, 'Compare results should be sorted descending by netProfit');
+
+  console.log('✓ 7 Confirmation Filters, Custom Script, Optimizer (indicator + SL) & Batch Comparator verified');
+}
+
+testHtmlRegistryParity();
+testAll64IndicatorsAndSignalModes();
+testZeroLookAheadBias();
+testExecutionAndRiskOptions();
+testConfirmationFiltersCustomScriptOptimizerAndCompare();
+console.log('\nALL STRATEGY TESTER PRO TESTS PASSED!');
