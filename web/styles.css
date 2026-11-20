@@ -2634,13 +2634,19 @@ dialog.native-modal[open] .modal-box {
   font-weight: 700;
 }
 
+.chip-filter-fav.active {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #f59e0b;
+}
+
 /* Indicators Sidebar Catalog Scroll Body */
 .indicators-sidebar-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 0.5rem 0.6rem 0.85rem;
+  padding: 0 0.6rem 0.85rem;
   scroll-behavior: smooth;
 }
 
@@ -2676,13 +2682,13 @@ dialog.native-modal[open] .modal-box {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 0.3rem 0 0.35rem;
+  padding: 0.5rem 0 0.38rem;
   margin-bottom: 0.15rem;
   border-bottom: 1px solid var(--border-color);
   position: sticky;
-  top: -0.5rem;
+  top: 0;
   background: var(--bg-card);
-  z-index: 2;
+  z-index: 3;
 }
 
 .col-title-left {
@@ -2740,6 +2746,60 @@ dialog.native-modal[open] .modal-box {
 .ind-card:has(input:checked) {
   border-color: var(--color-accent);
   background: var(--color-accent-soft);
+}
+
+.ind-card.is-favorite {
+  border-left: 3px solid #f59e0b;
+}
+
+.ind-card-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+}
+
+.btn-ind-fav {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease, color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+  touch-action: manipulation;
+}
+
+.btn-ind-fav:hover {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.35);
+  transform: scale(1.08);
+}
+
+.btn-ind-fav.active {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+@media (max-width: 900px) {
+  .btn-ind-fav {
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
+    min-height: 30px;
+    font-size: 0.95rem;
+  }
 }
 
 .ind-card-left {

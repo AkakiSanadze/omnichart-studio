@@ -4078,7 +4078,8 @@
               'ocs.sidebar_width',
               'ocs.default_btc_1w_v3',
               'ocs.pwa_dismissed_at',
-              'ocs.ws_autosave'
+              'ocs.ws_autosave',
+              'ocs.favorite_indicators'
             ].forEach(k => localStorage.removeItem(k));
           }
           if (wipeSecrets) {
@@ -5854,7 +5855,7 @@
 
       let el = e.target && e.target.closest ? e.target.closest(interactiveSelector) : null;
       if (!el || el.disabled) return;
-      const labelEl = el.closest('label');
+      const labelEl = (el.tagName !== 'BUTTON') ? el.closest('label') : null;
       if (labelEl) {
         const ctrl = labelEl.control || (labelEl.htmlFor && document.getElementById(labelEl.htmlFor)) || null;
         if (!ctrl || (ctrl.type !== 'checkbox' && ctrl.type !== 'radio')) return;
@@ -7658,24 +7659,118 @@
       renderActiveIndicatorsSidebarList();
     }
 
-    // Indicator Search and Filter Chips Controls
+    // Indicator Search, Favorites & Filter Chips Controls
     const indSearchInput = document.getElementById('input-search-indicators');
     const indClearSearchBtn = document.getElementById('btn-clear-ind-search');
     const indFilterChips = document.querySelectorAll('#sb-panel-indicators .chip-filter');
-    const indCards = document.querySelectorAll('#sb-panel-indicators .ind-card');
+    const indCards = Array.from(document.querySelectorAll('#sb-panel-indicators .ind-card'));
     const indCols = document.querySelectorAll('#sb-panel-indicators .indicator-group-col');
     const indEmptyState = document.getElementById('indicators-empty-state');
 
     let currentIndFilter = 'all';
 
-    function updateIndicatorCatalogCounts() {
+    function loadFavoriteIndicators() {
+      const arr = safeGetJSON('ocs.favorite_indicators', []);
+      return new Set(Array.isArray(arr) ? arr.map(String) : []);
+    }
+
+    function saveFavoriteIndicators(favSet) {
+      safeSetItem('ocs.favorite_indicators', JSON.stringify(Array.from(favSet)));
+    }
+
+    const favoriteIndicators = loadFavoriteIndicators();
+
+    function syncFavoriteButtonsAndClasses() {
+      indCards.forEach(card => {
+        const indId = card.dataset.indId;
+        const isFav = !!(indId && favoriteIndicators.has(indId));
+        card.classList.toggle('is-favorite', isFav);
+        const btn = card.querySelector('.btn-ind-fav');
+        if (btn) {
+          btn.classList.toggle('active', isFav);
+          btn.textContent = isFav ? '⭐' : '☆';
+          btn.setAttribute('aria-pressed', isFav ? 'true' : 'false');
+          btn.title = isFav ? 'ფავორიტებიდან წაშლა' : 'ფავორიტებში დამატება';
+        }
+      });
+    }
+
+    function sortIndicatorCardsByFavorites() {
+      indCols.forEach(col => {
+        const cards = Array.from(col.querySelectorAll('.ind-card'));
+        cards.sort((a, b) => {
+          const aFav = a.classList.contains('is-favorite') ? 0 : 1;
+          const bFav = b.classList.contains('is-favorite') ? 0 : 1;
+          if (aFav !== bFav) return aFav - bFav;
+          return (parseInt(a.dataset.origOrder || '0', 10)) - (parseInt(b.dataset.origOrder || '0', 10));
+        });
+        cards.forEach(c => col.appendChild(c));
+      });
+    }
+
+    function setupIndicatorFavorites() {
+      indCards.forEach((card, idx) => {
+        card.dataset.origOrder = String(idx);
+        const inputEl = card.querySelector('input[type="checkbox"]');
+        if (inputEl && inputEl.id) {
+          card.dataset.indId = inputEl.id;
+        }
+        const tagEl = card.querySelector('.ind-tag');
+        let rightWrap = card.querySelector('.ind-card-right');
+        if (!rightWrap) {
+          rightWrap = document.createElement('div');
+          rightWrap.className = 'ind-card-right';
+          if (tagEl && tagEl.parentElement === card) {
+            card.insertBefore(rightWrap, tagEl);
+            rightWrap.appendChild(tagEl);
+          } else {
+            card.appendChild(rightWrap);
+          }
+        }
+        if (!rightWrap.querySelector('.btn-ind-fav')) {
+          const favBtn = document.createElement('button');
+          favBtn.type = 'button';
+          favBtn.className = 'btn-ind-fav';
+          favBtn.setAttribute('aria-label', 'ფავორიტებში დამატება');
+          favBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const indId = card.dataset.indId;
+            if (!indId) return;
+            if (favoriteIndicators.has(indId)) {
+              favoriteIndicators.delete(indId);
+            } else {
+              favoriteIndicators.add(indId);
+            }
+            saveFavoriteIndicators(favoriteIndicators);
+            syncFavoriteButtonsAndClasses();
+            sortIndicatorCardsByFavorites();
+            applyIndicatorFilter();
+          });
+          rightWrap.appendChild(favBtn);
+        }
+      });
+      syncFavoriteButtonsAndClasses();
+      sortIndicatorCardsByFavorites();
+    }
+
+    function cardMatchesFilter(card, flt) {
+      if (flt === 'all') return true;
+      if (flt === 'favorites') return card.classList.contains('is-favorite');
+      const cat = card.dataset.category || '';
+      return cat === flt || cat.split(' ').includes(flt);
+    }
+
+    function updateIndicatorCatalogCounts(query = '') {
+      const q = String(query || '').toLowerCase().trim();
       indFilterChips.forEach(chip => {
         const flt = chip.dataset.filter || 'all';
         const baseLabel = chip.dataset.label || chip.textContent.replace(/\s*\(\d+\)\s*$/, '').trim();
         let count = 0;
         indCards.forEach(card => {
-          const cat = card.dataset.category || '';
-          if (flt === 'all' || cat === flt || cat.split(' ').includes(flt)) {
+          const name = (card.dataset.name || card.textContent || '').toLowerCase();
+          if (q && !name.includes(q)) return;
+          if (cardMatchesFilter(card, flt)) {
             count++;
           }
         });
@@ -7689,12 +7784,13 @@
         indClearSearchBtn.style.display = query ? 'block' : 'none';
       }
 
+      updateIndicatorCatalogCounts(query);
+
       let totalVisible = 0;
       indCards.forEach(card => {
-        const cat = card.dataset.category || '';
         const name = (card.dataset.name || card.textContent || '').toLowerCase();
 
-        const matchesCategory = (currentIndFilter === 'all') || (cat === currentIndFilter) || cat.split(' ').includes(currentIndFilter);
+        const matchesCategory = cardMatchesFilter(card, currentIndFilter);
         const matchesSearch = !query || name.includes(query);
 
         const isVisible = (matchesCategory && matchesSearch);
@@ -7705,7 +7801,12 @@
       const isFiltered = (currentIndFilter !== 'all') || !!query;
       indCols.forEach(col => {
         const colCat = col.dataset.col || '';
-        const matchesCategory = (currentIndFilter === 'all' || currentIndFilter === 'custom' || currentIndFilter === 'mtf') || (colCat === currentIndFilter);
+        const matchesCategory = (
+          currentIndFilter === 'all' ||
+          currentIndFilter === 'favorites' ||
+          currentIndFilter === 'custom' ||
+          currentIndFilter === 'mtf'
+        ) || (colCat === currentIndFilter);
         const colCards = col.querySelectorAll('.ind-card');
         let visibleCount = 0;
         colCards.forEach(c => {
@@ -7721,10 +7822,21 @@
 
       if (indEmptyState) {
         indEmptyState.style.display = (totalVisible === 0) ? 'flex' : 'none';
+        if (totalVisible === 0) {
+          const emptyH4 = indEmptyState.querySelector('h4');
+          const emptyP = indEmptyState.querySelector('p');
+          if (currentIndFilter === 'favorites' && !query) {
+            if (emptyH4) emptyH4.textContent = 'ფავორიტი ინდიკატორები ჯერ არ გაქვთ';
+            if (emptyP) emptyP.textContent = 'დააჭირეთ ☆ ვარსკვლავს ნებისმიერ ინდიკატორზე, რომ აქ გამოჩნდეს.';
+          } else {
+            if (emptyH4) emptyH4.textContent = 'შესატყვისი ინდიკატორი ვერ მოიძებნა';
+            if (emptyP) emptyP.textContent = 'სცადეთ სხვა საძიებო სიტყვა (მაგ. RSI, EMA, Bollinger, Volume...)';
+          }
+        }
       }
     }
 
-    updateIndicatorCatalogCounts();
+    setupIndicatorFavorites();
     applyIndicatorFilter();
 
     if (indSearchInput) {

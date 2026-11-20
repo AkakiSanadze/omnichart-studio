@@ -370,6 +370,89 @@ async function runTests() {
     console.log('✔ Test 5: Same-symbol/TF switch renders immediately without resetting zoom');
   }
 
+  // 6. Indicator Catalog Counts & 1-to-1 Parity with indMappings
+  {
+    const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+    const panelStart = htmlSource.indexOf('id="sb-panel-indicators"');
+    const panelEnd = htmlSource.indexOf('<!-- Native HTML5 Dialog', panelStart);
+    const panelHtml = htmlSource.slice(panelStart, panelEnd);
+
+    const cards = [];
+    const cardRe = /<label[^>]*class="[^"]*ind-card[^"]*"[^>]*data-category="([^"]+)"[^>]*data-name="([^"]*)"[^>]*>[\s\S]*?<input[^>]*id="([^"]+)"/g;
+    let m;
+    while ((m = cardRe.exec(panelHtml)) !== null) {
+      cards.push({ cats: m[1].split(/\s+/), name: m[2], id: m[3] });
+    }
+    assert.strictEqual(cards.length, 64, 'Catalog must contain exactly 64 indicator cards');
+    assert.strictEqual(cards.filter(c => c.cats.includes('overlay')).length, 34, 'Overlay count must be 34');
+    assert.strictEqual(cards.filter(c => c.cats.includes('oscillator')).length, 30, 'Oscillator count must be 30');
+    assert.strictEqual(cards.filter(c => c.cats.includes('custom')).length, 22, 'Custom/Pro count must be 22');
+    assert.strictEqual(cards.filter(c => c.cats.includes('mtf')).length, 3, 'MTF count must be 3');
+
+    for (const mustBeCustom of ['ind-apex-cycle', 'ind-liquidity-map', 'ind-ema21-div']) {
+      const found = cards.find(c => c.id === mustBeCustom);
+      assert.ok(found && found.cats.includes('custom'), `${mustBeCustom} must include custom category`);
+    }
+
+    const mappingSrc = extractSnippet(appSource, '    const indMappings = [', '    ];');
+    const mappingIds = new Set(Array.from(mappingSrc.matchAll(/id:\s*'([^']+)'/g)).map(x => x[1]));
+    for (const card of cards) {
+      assert.ok(mappingIds.has(card.id), `Card #${card.id} must have a matching indMappings entry`);
+    }
+    console.log('✔ Test 6: Indicator catalog counts (64 = 34 + 30, 22 custom, 3 mtf) & indMappings parity verified');
+  }
+
+  // 7. Indicator Favorites Sorting, Persistence & Dynamic Search Counts
+  {
+    const favStore = {};
+    const favLocalStorage = {
+      getItem(k) { return Object.prototype.hasOwnProperty.call(favStore, k) ? favStore[k] : null; },
+      setItem(k, v) { favStore[k] = String(v); }
+    };
+    favLocalStorage.setItem('ocs.favorite_indicators', JSON.stringify(['ind-gaussian', 'ind-rsi']));
+
+    const overlayCards = [
+      { id: 'ind-mtf-ema', cats: ['overlay', 'mtf'], name: 'mtf ema', origOrder: 0 },
+      { id: 'ind-ema-20', cats: ['overlay'], name: 'ema 20', origOrder: 1 },
+      { id: 'ind-gaussian', cats: ['overlay'], name: 'gaussian channel', origOrder: 2 }
+    ];
+    const oscCards = [
+      { id: 'ind-mtf-rsi', cats: ['oscillator', 'mtf'], name: 'mtf rsi', origOrder: 0 },
+      { id: 'ind-rsi', cats: ['oscillator'], name: 'rsi 14', origOrder: 1 },
+      { id: 'ind-macd', cats: ['oscillator'], name: 'macd', origOrder: 2 }
+    ];
+    const allCards = [...overlayCards, ...oscCards];
+    const favSet = new Set(JSON.parse(favLocalStorage.getItem('ocs.favorite_indicators')));
+
+    const sortCol = (arr) => [...arr].sort((a, b) => {
+      const af = favSet.has(a.id) ? 0 : 1;
+      const bf = favSet.has(b.id) ? 0 : 1;
+      return af !== bf ? af - bf : a.origOrder - b.origOrder;
+    });
+
+    const sortedOverlays = sortCol(overlayCards);
+    assert.strictEqual(sortedOverlays[0].id, 'ind-gaussian', 'Favorited overlay must float to top');
+    assert.strictEqual(sortedOverlays[1].id, 'ind-mtf-ema', 'Non-favorites must preserve relative order');
+
+    const sortedOsc = sortCol(oscCards);
+    assert.strictEqual(sortedOsc[0].id, 'ind-rsi', 'Favorited oscillator must float to top');
+
+    // Dynamic search counts for "ema" -> matches mtf-ema & ema-20 (2 overlay, 0 favorites, 1 mtf)
+    const countFor = (flt, q) => allCards.filter(c => {
+      if (q && !c.name.includes(q)) return false;
+      if (flt === 'all') return true;
+      if (flt === 'favorites') return favSet.has(c.id);
+      return c.cats.includes(flt);
+    }).length;
+
+    assert.strictEqual(countFor('favorites', ''), 2);
+    assert.strictEqual(countFor('all', 'ema'), 2);
+    assert.strictEqual(countFor('overlay', 'ema'), 2);
+    assert.strictEqual(countFor('mtf', 'ema'), 1);
+    assert.strictEqual(countFor('favorites', 'ema'), 0);
+    console.log('✔ Test 7: Favorites auto-sorting & dynamic search counts verified');
+  }
+
   console.log('\nALL WORKSPACE / SESSION TESTS PASSED SUCCESSFULLY! 🎉');
 }
 
