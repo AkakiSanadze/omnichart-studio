@@ -12,6 +12,7 @@ if BASE_DIR not in sys.path:
 import backend.database as db
 import backend.market_data as md
 import backend.cli as cli
+import api.onchain as onchain_api
 
 
 def _make_sample_daily_points(days=400, accum_per_day=1500.0, tail_distrib_days=0):
@@ -125,10 +126,36 @@ class TestBtcLthInflation(unittest.TestCase):
 
     def test_unavailable_without_cache(self):
         with patch("backend.market_data._fetch_bgeometrics_lth_daily", side_effect=RuntimeError("offline")):
-            res = md.get_btc_lth_inflation(force_refresh=True, db_path=self.db_path)
+            res = md.get_btc_lth_inflation(force_refresh=True, db_path=self.db_path, allow_snapshot=False)
             self.assertFalse(res["ok"])
             self.assertEqual(res["source"], "UNAVAILABLE")
             self.assertEqual(res["points"], [])
+
+    def test_snapshot_fallback_and_vercel_wsgi(self):
+        # When live fails & no DB cache exists, allow_snapshot=True falls back to web/data/btc_lth_daily.json
+        with patch("backend.market_data._fetch_bgeometrics_lth_daily", side_effect=RuntimeError("HTTP 429")):
+            res = md.get_btc_lth_inflation(force_refresh=True, db_path=self.db_path, allow_snapshot=True)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["source"], "BGEOMETRICS_SNAPSHOT")
+            self.assertGreater(res["count"], 1000)
+
+        # Vercel WSGI endpoint api/onchain.py returns 200 JSON even under 429 via snapshot fallback
+        onchain_api._CACHE_DATA = None
+        onchain_api._CACHE_TS = 0.0
+        captured = {}
+
+        def start_resp(status, headers):
+            captured["status"] = status
+            captured["headers"] = dict(headers)
+
+        with patch("api.onchain._fetch_live_bgeometrics", side_effect=RuntimeError("HTTP 429")):
+            body_chunks = onchain_api.app({"REQUEST_METHOD": "GET", "QUERY_STRING": ""}, start_resp)
+        self.assertTrue(captured["status"].startswith("200"))
+        import json
+        payload = json.loads(b"".join(body_chunks).decode("utf-8"))
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["source"], "BGEOMETRICS_SNAPSHOT")
+        self.assertGreater(payload["count"], 1000)
 
     def test_cli_indicator_toggle_subpane(self):
         # Ensure BTC_LTH_INFLATION is treated as subpane in CLI

@@ -1477,7 +1477,22 @@ def compute_btc_lth_inflation_metrics(points: list, smooth_days: int = 365, nomi
     return {"points": out_points, "summary": summary}
 
 
-def get_btc_lth_inflation(force_refresh: bool = False, smooth_days: int = 365, db_path: str = None) -> dict:
+def _load_snapshot_btc_lth_daily():
+    snap_path = os.path.join(_BASE_DIR, "web", "data", "btc_lth_daily.json")
+    if not os.path.exists(snap_path):
+        return None
+    try:
+        with open(snap_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        pts = data.get("points") if isinstance(data, dict) else None
+        if isinstance(pts, list) and pts:
+            return {"points": pts, "updatedAt": int(data.get("updatedAt") or int(time.time()))}
+    except Exception:
+        pass
+    return None
+
+
+def get_btc_lth_inflation(force_refresh: bool = False, smooth_days: int = 365, db_path: str = None, allow_snapshot: bool = True) -> dict:
     """Return cached or freshly fetched BTC Long-Term Holder Market Inflation Rate daily dataset."""
     smooth_w = max(7, min(730, int(smooth_days or 365)))
     mem_key = f"btc_lth_raw_v1:{db_path or 'default'}"
@@ -1561,6 +1576,25 @@ def get_btc_lth_inflation(force_refresh: bool = False, smooth_days: int = 365, d
                     "points": computed["points"],
                     "warning": str(exc),
                 }
+            if allow_snapshot:
+                snap = _load_snapshot_btc_lth_daily()
+                if snap and snap.get("points"):
+                    snap_pts = snap["points"]
+                    entry = {"points": snap_pts, "source": "BGEOMETRICS_SNAPSHOT", "stale": True, "updatedAt": snap["updatedAt"]}
+                    _cache_set(mem_key, entry)
+                    computed = compute_btc_lth_inflation_metrics(snap_pts, smooth_days=smooth_w)
+                    return {
+                        "ok": True,
+                        "symbol": "BTC",
+                        "source": "BGEOMETRICS_SNAPSHOT",
+                        "stale": True,
+                        "updatedAt": snap["updatedAt"],
+                        "smoothDays": smooth_w,
+                        "count": len(computed["points"]),
+                        "summary": computed["summary"],
+                        "points": computed["points"],
+                        "warning": str(exc),
+                    }
             return {
                 "ok": False,
                 "symbol": "BTC",

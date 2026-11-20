@@ -2531,7 +2531,7 @@
         const nowSec = Math.floor(Date.now() / 1000);
         const ttlSec = 12 * 3600;
         const cached = safeGetJSON(cacheKey, null);
-        if (!forceRefresh && cached && Array.isArray(cached.points) && cached.points.length > 0 && (nowSec - (cached.updatedAt || 0)) < ttlSec) {
+        if (!forceRefresh && cached && Array.isArray(cached.points) && cached.points.length > 0 && cached.source !== 'BGEOMETRICS_SNAPSHOT' && (nowSec - (cached.updatedAt || 0)) < ttlSec) {
           return makeJsonResponse({
             ok: true,
             symbol: 'BTC',
@@ -2542,13 +2542,35 @@
             points: cached.points
           });
         }
+
+        // 1. Try Vercel Serverless proxy (/api/onchain/btc-lth-inflation) first (CDN cached, avoids browser CORS/IP rate-limit)
+        try {
+          const proxyResp = await _nativeFetch(input, options);
+          if (proxyResp && proxyResp.ok) {
+            const ct = (proxyResp.headers.get('content-type') || '').toLowerCase();
+            if (ct.includes('application/json')) {
+              const pData = await proxyResp.json();
+              if (pData && pData.ok && Array.isArray(pData.points) && pData.points.length > 0) {
+                if (pData.source !== 'BGEOMETRICS_SNAPSHOT') {
+                  safeSetJSON(cacheKey, { updatedAt: pData.updatedAt || nowSec, source: pData.source || 'BGEOMETRICS', points: pData.points });
+                }
+                return makeJsonResponse(pData);
+              }
+            }
+          }
+        } catch (_) {}
+
+        // 2. Try direct BGeometrics API from browser
+        let lastErr = 'BGeometrics upstream error';
         try {
           const [lthR, supR, issR] = await Promise.all([
             _nativeFetch('https://api.bitcoin-data.com/v1/long-term-hodler-supply-btc'),
             _nativeFetch('https://api.bitcoin-data.com/v1/supply-current'),
             _nativeFetch('https://api.bitcoin-data.com/v1/btc-issued')
           ]);
-          if (!lthR.ok || !supR.ok || !issR.ok) throw new Error('BGeometrics upstream error');
+          if (!lthR.ok || !supR.ok || !issR.ok) {
+            throw new Error(`BGeometrics HTTP ${lthR.status}/${supR.status}/${issR.status}`);
+          }
           const [lthArr, supArr, issArr] = await Promise.all([lthR.json(), supR.json(), issR.json()]);
           const byDate = new Map();
           for (const row of (Array.isArray(lthArr) ? lthArr : [])) {
@@ -2568,7 +2590,7 @@
             .filter(pt => pt.lthSupply > 0 && pt.supplyCurrent > 0 && pt.btcIssued != null)
             .sort((a, b) => a.time - b.time);
           if (points.length === 0) throw new Error('Empty BGeometrics merged dataset');
-          safeSetJSON(cacheKey, { updatedAt: nowSec, points });
+          safeSetJSON(cacheKey, { updatedAt: nowSec, source: 'BGEOMETRICS', points });
           return makeJsonResponse({
             ok: true,
             symbol: 'BTC',
@@ -2579,20 +2601,44 @@
             points
           });
         } catch (err) {
-          if (cached && Array.isArray(cached.points) && cached.points.length > 0) {
-            return makeJsonResponse({
-              ok: true,
-              symbol: 'BTC',
-              source: 'BGEOMETRICS_STALE_CACHE',
-              stale: true,
-              updatedAt: cached.updatedAt || nowSec,
-              count: cached.points.length,
-              points: cached.points,
-              warning: err.message
-            });
-          }
-          return makeJsonResponse({ ok: false, symbol: 'BTC', source: 'UNAVAILABLE', points: [], error: err.message });
+          lastErr = err?.message || lastErr;
         }
+
+        // 3. Fallback to stale localStorage cache
+        if (cached && Array.isArray(cached.points) && cached.points.length > 0) {
+          return makeJsonResponse({
+            ok: true,
+            symbol: 'BTC',
+            source: 'BGEOMETRICS_STALE_CACHE',
+            stale: true,
+            updatedAt: cached.updatedAt || nowSec,
+            count: cached.points.length,
+            points: cached.points,
+            warning: lastErr
+          });
+        }
+
+        // 4. Fallback to bundled static historical snapshot (/data/btc_lth_daily.json)
+        try {
+          const snapResp = await _nativeFetch('/data/btc_lth_daily.json');
+          if (snapResp && snapResp.ok) {
+            const snap = await snapResp.json();
+            if (snap && Array.isArray(snap.points) && snap.points.length > 0) {
+              return makeJsonResponse({
+                ok: true,
+                symbol: 'BTC',
+                source: 'BGEOMETRICS_SNAPSHOT',
+                stale: true,
+                updatedAt: snap.updatedAt || nowSec,
+                count: snap.points.length,
+                points: snap.points,
+                warning: lastErr
+              });
+            }
+          }
+        } catch (_) {}
+
+        return makeJsonResponse({ ok: false, symbol: 'BTC', source: 'UNAVAILABLE', points: [], error: lastErr });
       }
 
       return makeJsonResponse({ error: `Not found in static mode: ${path}` }, 404);
@@ -7160,7 +7206,7 @@
           _btcLthOnchainPromise = null;
           if (data && data.ok) {
             _btcLthOnchainCache = data;
-            if (data.stale) {
+            if (data.stale && data.source !== 'BGEOMETRICS_SNAPSHOT') {
               showToast('⚠️ BGeometrics API დროებით მიუწვდომელია — გამოყენებულია დაკეშირებული on-chain მონაცემები', 'warn', 4500);
             }
           } else if (data && data.error) {
