@@ -1947,3 +1947,134 @@ def import_full_backup(payload: dict, db_path: str = None) -> dict:
         WATCHLIST_VERSION += 1
     return {"success": True, "restored": counts}
 
+
+VALID_RESET_CATEGORIES = (
+    "drawings",
+    "trades",
+    "alerts",
+    "workspaces",
+    "watchlist",
+    "scripts",
+    "datasets",
+)
+
+
+def _reseed_default_workspaces(conn: sqlite3.Connection, now: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO workspaces (
+            name, is_active, layout, sync_crosshair, sync_symbol,
+            sync_timeframe, theme_json, panes_json, updated_at
+        ) VALUES (?, 1, '1x1', 1, 0, 0, ?, ?, ?)
+        """,
+        ("Default Pro Workspace", json.dumps(DEFAULT_THEME), json.dumps(DEFAULT_PANES), now),
+    )
+    conn.execute(
+        """
+        INSERT INTO workspaces (
+            name, is_active, layout, sync_crosshair, sync_symbol,
+            sync_timeframe, theme_json, panes_json, updated_at
+        ) VALUES (?, 0, '2x2', 1, 1, 0, ?, ?, ?)
+        """,
+        ("Multi-Timeframe Quad (2x2)", json.dumps(DEFAULT_THEME), json.dumps(DEFAULT_PANES), now),
+    )
+
+
+def _reseed_default_watchlist(conn: sqlite3.Connection) -> None:
+    conn.executemany(
+        """
+        INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        DEFAULT_WATCHLIST,
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '2')"
+    )
+
+
+def _reseed_default_scripts(conn: sqlite3.Connection, now: str) -> None:
+    for sc in DEFAULT_SCRIPTS:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO custom_scripts (name, overlay, code, params_json, enabled, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (sc["name"], sc["overlay"], sc["code"], json.dumps(sc["params"]), sc["enabled"], now),
+        )
+    conn.execute(
+        "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('scripts_seed_version', '1')"
+    )
+
+
+def reset_studio_data(categories: list = None, db_path: str = None) -> dict:
+    """Atomically delete selected studio data categories and re-seed factory defaults."""
+    if not isinstance(categories, list) or not categories:
+        raise ValueError("categories must be a non-empty list")
+
+    normalized = []
+    for raw in categories:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("Invalid reset category")
+        cat = raw.strip().lower()
+        if cat == "all":
+            normalized = list(VALID_RESET_CATEGORIES)
+            break
+        if cat not in VALID_RESET_CATEGORIES:
+            raise ValueError(f"Unsupported reset category: {raw}")
+        if cat not in normalized:
+            normalized.append(cat)
+
+    if not normalized:
+        raise ValueError("No valid reset categories specified")
+
+    init_db(db_path)
+    now = utc_now_iso()
+    deleted_counts = {}
+    reseeded = []
+
+    with write_tx(db_path) as conn:
+        for cat in normalized:
+            if cat == "drawings":
+                cur = conn.execute("DELETE FROM drawings")
+                deleted_counts["drawings"] = cur.rowcount
+            elif cat == "trades":
+                cur = conn.execute("DELETE FROM paper_trades")
+                deleted_counts["trades"] = cur.rowcount
+            elif cat == "alerts":
+                cur = conn.execute("DELETE FROM alerts")
+                deleted_counts["alerts"] = cur.rowcount
+            elif cat == "workspaces":
+                cur = conn.execute("DELETE FROM workspaces")
+                deleted_counts["workspaces"] = cur.rowcount
+                _reseed_default_workspaces(conn, now)
+                reseeded.append("workspaces")
+            elif cat == "watchlist":
+                cur = conn.execute("DELETE FROM watchlist")
+                deleted_counts["watchlist"] = cur.rowcount
+                _reseed_default_watchlist(conn)
+                reseeded.append("watchlist")
+            elif cat == "datasets":
+                cur = conn.execute("DELETE FROM custom_datasets")
+                deleted_counts["datasets"] = cur.rowcount
+                if "watchlist" not in normalized:
+                    conn.execute("DELETE FROM watchlist WHERE source = 'CUSTOM_DB'")
+            elif cat == "scripts":
+                cur = conn.execute("DELETE FROM custom_scripts")
+                deleted_counts["scripts"] = cur.rowcount
+                _reseed_default_scripts(conn, now)
+                reseeded.append("scripts")
+
+    global CUSTOM_DATASET_VERSION, WATCHLIST_VERSION
+    if "datasets" in normalized:
+        CUSTOM_DATASET_VERSION += 1
+    if "watchlist" in normalized or "datasets" in normalized:
+        WATCHLIST_VERSION += 1
+
+    return {
+        "success": True,
+        "reset": deleted_counts,
+        "reseeded": reseeded,
+    }
+
+

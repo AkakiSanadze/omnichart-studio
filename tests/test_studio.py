@@ -837,6 +837,96 @@ class TestOmniChartStudio(unittest.TestCase):
             server.server_close()
             db_mod.DB_PATH = orig_db_path
 
+    # 23. Selective & Full Factory Data Reset (DB + HTTP API)
+    def test_selective_and_full_reset_database_and_api(self):
+        import threading
+        import urllib.request
+        import urllib.error
+        from http.server import ThreadingHTTPServer
+        import backend.database as db_mod
+        from backend.database import (
+            save_drawing, get_drawings,
+            open_paper_trade, get_paper_trades,
+            add_alert, get_alerts,
+            save_workspace, get_workspaces,
+            add_watchlist_symbol, get_watchlist,
+            save_custom_script, get_custom_scripts,
+            save_custom_dataset, get_custom_dataset,
+            reset_studio_data,
+        )
+        from backend.server import StudioRequestHandler
+
+        # Seed user data across all categories
+        save_drawing({"id": "rst_d1", "symbol": "BTCUSDT", "toolType": "horizontal", "points": [{"time": 0, "price": 90000}]}, db_path=self.tmp_db)
+        open_paper_trade({"symbol": "BTCUSDT", "side": "LONG", "sizeUsd": 1000, "entryPrice": 85000}, db_path=self.tmp_db)
+        add_alert({"symbol": "BTCUSDT", "condition": "CROSS_ABOVE", "targetPrice": 95000}, db_path=self.tmp_db)
+        save_workspace({"name": "Custom Reset Test WS", "layout": "2x2", "isActive": True, "panes": []}, db_path=self.tmp_db)
+        add_watchlist_symbol("TESTCOINUSDT", "Test Coin", "CRYPTO", "BINANCE", db_path=self.tmp_db)
+        save_custom_script({"name": "User Reset Script", "code": "return [];", "overlay": True}, db_path=self.tmp_db)
+        save_custom_dataset("MYDATA", "1h", [{"time": 1700000000, "open": 10, "high": 12, "low": 9, "close": 11, "volume": 100}], db_path=self.tmp_db)
+
+        # 1. Selective DB reset (drawings + trades only) must preserve other tables
+        res_sel = reset_studio_data(["drawings", "trades"], db_path=self.tmp_db)
+        self.assertTrue(res_sel["success"])
+        self.assertEqual(len(get_drawings("BTCUSDT", db_path=self.tmp_db)), 0)
+        self.assertEqual(len(get_paper_trades(db_path=self.tmp_db)), 0)
+        self.assertEqual(len(get_alerts(db_path=self.tmp_db)), 1)
+        self.assertTrue(any(w["name"] == "Custom Reset Test WS" for w in get_workspaces(db_path=self.tmp_db)))
+        self.assertTrue(any(w["symbol"] == "TESTCOINUSDT" for w in get_watchlist(db_path=self.tmp_db)))
+        self.assertTrue(any(s["name"] == "User Reset Script" for s in get_custom_scripts(db_path=self.tmp_db)))
+        self.assertIsNotNone(get_custom_dataset("MYDATA", "1h", db_path=self.tmp_db))
+
+        # 2. HTTP POST /api/reset validation + full factory reset
+        orig_db_path = db_mod.DB_PATH
+        db_mod.DB_PATH = self.tmp_db
+        server = ThreadingHTTPServer(("127.0.0.1", 0), StudioRequestHandler)
+        port = server.server_port
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            # Missing confirm=true must return 400
+            req_bad = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/reset",
+                data=json.dumps({"categories": ["all"], "confirm": False}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Host": f"127.0.0.1:{port}"},
+                method="POST"
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_bad, timeout=3)
+            self.assertEqual(ctx.exception.code, 400)
+
+            # Full reset with confirm=true
+            req_ok = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/reset",
+                data=json.dumps({"categories": ["all"], "confirm": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Host": f"127.0.0.1:{port}"},
+                method="POST"
+            )
+            with urllib.request.urlopen(req_ok, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(body["success"])
+                self.assertIn("workspaces", body["reseeded"])
+                self.assertIn("watchlist", body["reseeded"])
+                self.assertIn("scripts", body["reseeded"])
+
+            # Verify defaults re-seeded & custom rows gone
+            self.assertEqual(len(get_alerts(db_path=self.tmp_db)), 0)
+            ws_names = [w["name"] for w in get_workspaces(db_path=self.tmp_db)]
+            self.assertIn("Default Pro Workspace", ws_names)
+            self.assertNotIn("Custom Reset Test WS", ws_names)
+            wl_syms = [w["symbol"] for w in get_watchlist(db_path=self.tmp_db)]
+            self.assertIn("BTCUSDT", wl_syms)
+            self.assertNotIn("TESTCOINUSDT", wl_syms)
+            self.assertEqual(get_custom_dataset("MYDATA", "1h", db_path=self.tmp_db), [])
+            script_names = [s["name"] for s in get_custom_scripts(db_path=self.tmp_db)]
+            self.assertNotIn("User Reset Script", script_names)
+            self.assertGreater(len(script_names), 0)
+        finally:
+            server.shutdown()
+            server.server_close()
+            db_mod.DB_PATH = orig_db_path
+
 
 if __name__ == "__main__":
     unittest.main()

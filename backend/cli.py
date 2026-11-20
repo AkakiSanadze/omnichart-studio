@@ -33,6 +33,7 @@ from backend.database import (
     get_paper_trades, open_paper_trade,
     update_paper_trade_levels, close_paper_trade, update_paper_trade_journal,
     get_alerts, add_alert, delete_alert,
+    reset_studio_data, VALID_RESET_CATEGORIES,
     _UNSET
 )
 from backend.market_data import (
@@ -1062,6 +1063,45 @@ def cmd_research(args: argparse.Namespace):
             print(format_markdown_report(results, comparison))
 
 
+def cmd_reset(args: argparse.Namespace):
+    if not args.yes:
+        print("Error: --yes flag is required to confirm data reset.", file=sys.stderr)
+        sys.exit(2)
+
+    if args.all:
+        categories = ["all"]
+    elif args.categories:
+        categories = [c.strip().lower() for c in args.categories.split(",") if c.strip()]
+    else:
+        print(
+            f"Error: Specify --all or --categories ({', '.join(VALID_RESET_CATEGORIES)}).",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    invalid = [c for c in categories if c != "all" and c not in VALID_RESET_CATEGORIES]
+    if invalid:
+        print(
+            f"Error: Invalid categories {invalid}. Valid: {', '.join(VALID_RESET_CATEGORIES)}, all",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    res = server_request("/api/reset", method="POST", data={"categories": categories, "confirm": True})
+    if res is None:
+        res = reset_studio_data(categories)
+
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        reset_map = res.get("reset", {})
+        reseeded = res.get("reseeded", [])
+        summary = ", ".join(f"{k}={v}" for k, v in reset_map.items())
+        print(f"🧹 Studio data reset complete ({summary}).")
+        if reseeded:
+            print(f"🌱 Re-seeded defaults: {', '.join(reseeded)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="OmniChart Studio - Hermes Agent CLI")
     subparsers = parser.add_subparsers(dest="command", help="Command namespace")
@@ -1200,6 +1240,16 @@ def main():
     p_mm.add_argument("--refresh", action="store_true")
     p_mm.add_argument("--json", action="store_true")
 
+    # 8. reset
+    p_rst = subparsers.add_parser("reset", help="Selectively or fully reset studio SQLite data")
+    p_rst.add_argument(
+        "--categories",
+        help=f"Comma-separated categories ({', '.join(VALID_RESET_CATEGORIES)})",
+    )
+    p_rst.add_argument("--all", action="store_true", help="Reset all categories (factory reset)")
+    p_rst.add_argument("--yes", action="store_true", help="Confirm destructive reset")
+    p_rst.add_argument("--json", action="store_true", help="Output raw JSON")
+
     args = parser.parse_args()
 
     if not args.command:
@@ -1235,6 +1285,8 @@ def main():
             p_res.print_help()
             sys.exit(2)
         cmd_research(args)
+    elif args.command == "reset":
+        cmd_reset(args)
 
 
 if __name__ == "__main__":

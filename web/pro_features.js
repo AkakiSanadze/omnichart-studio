@@ -99,13 +99,14 @@
             this.app.showToast(`Export failed: ${e.message}`, 'error');
           } finally {
             btnExport.disabled = false;
-            btnExport.textContent = '📦 Backup';
+            btnExport.textContent = '📦 Backup JSON';
           }
         });
       }
 
       if (btnImportTrigger && fileInput) {
         btnImportTrigger.addEventListener('click', () => {
+          this.app?.closeStudioDrawer?.(true);
           fileInput.value = '';
           fileInput.click();
         });
@@ -165,7 +166,7 @@
             this.app.showToast(`Restore failed: ${err.message}`, 'error', 4000);
           } finally {
             btnImportTrigger.disabled = false;
-            btnImportTrigger.textContent = '📥 Restore';
+            btnImportTrigger.textContent = '📥 Restore JSON';
           }
         });
       }
@@ -1019,6 +1020,7 @@
         { title: '⚖ Compare Symbol with Active Chart', category: 'Action', icon: '⚖', action: () => document.getElementById('btn-compare-symbol')?.click() },
         { title: '🧹 Clear Compare Overlays', category: 'Action', icon: '🧹', action: () => this.app.clearCompareSeries?.() },
         { title: '📦 Full Backup Workspace JSON', category: 'Action', icon: '📦', action: () => document.getElementById('btn-export-backup')?.click() },
+        { title: '🧹 მონაცემების დარესეტება (Reset Data)', category: 'Action', icon: '🧹', action: () => document.getElementById('btn-open-reset-modal')?.click() },
         { title: '🧲 Toggle Magnet Mode (M)', category: 'Action', icon: '🧲', action: () => document.getElementById('btn-magnet-toggle')?.click() },
         { title: '⛶ Maximize Main Chart Pane (Hide Subpanes, Alt+F)', category: 'Action', icon: '⛶', action: () => window.OmniStudioApp?.toggleMaximizeMainChart?.() },
         { title: '⛶ Toggle Fullscreen', category: 'Action', icon: '⛶', action: () => document.getElementById('btn-fullscreen')?.click() }
@@ -1287,6 +1289,7 @@
 
       if (btnCompare) {
         btnCompare.addEventListener('click', (e) => {
+          this.app?.closeStudioDrawer?.(true);
           if (e.shiftKey) {
             this.app.clearCompareSeries?.();
             this.updateCompareBadge();

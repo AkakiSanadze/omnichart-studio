@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=53">
+  <link rel="stylesheet" href="styles.css?v=54">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -21,6 +21,16 @@
 
   <!-- Top Navigation & Global Toolbar -->
   <header class="studio-header">
+    <button id="btn-studio-drawer-open" class="btn btn-icon btn-drawer-trigger" type="button"
+      aria-label="მთავარი მენიუ" aria-expanded="false" aria-controls="dialog-studio-drawer"
+      title="მენიუ, სესიები, განლაგება, თემები და მონაცემების რესეტი">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+        <line x1="3" y1="6" x2="21" y2="6"/>
+        <line x1="3" y1="12" x2="21" y2="12"/>
+        <line x1="3" y1="18" x2="21" y2="18"/>
+      </svg>
+    </button>
+
     <div class="brand">
       <div class="brand-badge">⚡</div>
       <div class="brand-info">
@@ -37,8 +47,8 @@
       <span class="msp-caret">▾</span>
     </button>
 
-    <!-- Active Chart Controls Bar -->
-    <div class="header-controls">
+    <!-- Active Chart Controls Bar (Clean Hybrid Header) -->
+    <div class="header-controls h-scroll-fade">
       <!-- Pinned Timeframe Bar & TV Dropdown -->
       <div class="dropdown-wrapper tf-dropdown-wrapper">
         <div class="tf-group" id="tf-selector">
@@ -74,15 +84,6 @@
         </div>
       </div>
 
-      <!-- Compare Symbol Button -->
-      <button id="btn-compare-symbol" class="btn btn-toolbar" title="Compare Symbol (შედარებითი გრაფიკი)">
-        <span class="icon">⚖</span> Compare
-      </button>
-      <span id="compare-overlay-badge" class="compare-badge-wrap hidden" title="შედარებითი სიმბოლო">
-        <span id="lbl-compare-symbol"></span>
-        <button type="button" id="btn-clear-compare" class="btn-clear-compare" title="შედარების გასუფთავება">✕</button>
-      </span>
-
       <!-- Indicators Modal Trigger -->
       <button id="btn-open-indicators" class="btn btn-toolbar" title="Manage Indicators (fx)">
         <span class="icon">ƒx</span> Indicators
@@ -93,213 +94,21 @@
         <span class="icon">✨</span> AI ანალიზი
       </button>
 
-      <div class="toolbar-divider"></div>
+      <!-- Contextual Active Pills (visible only when Compare or Replay is active) -->
+      <span id="compare-overlay-badge" class="compare-badge-wrap hidden" title="შედარებითი სიმბოლო">
+        <span id="lbl-compare-symbol"></span>
+        <button type="button" id="btn-clear-compare" class="btn-clear-compare" title="შედარების გასუფთავება">✕</button>
+      </span>
 
-      <!-- Sessions / Workspaces Manager -->
-      <div class="dropdown-wrapper" id="workspaces-wrapper">
-        <button class="btn btn-toolbar" id="btn-workspaces"
-          data-tooltip-title="სესიების მენეჯერი (Workspaces)"
-          data-tooltip-body="შეინახეთ და გადართეთ სხვადასხვა სესია: სიმბოლოები, ტაიმფრეიმები, ინდიკატორები, განლაგება (1x1/2x2) და ნახაზები.">
-          <span class="icon">💾</span> <span id="active-workspace-label">Default Pro Workspace</span> ▾
-        </button>
-        <div class="dropdown-menu workspaces-dropdown-menu hidden" id="menu-workspaces">
-          <div class="ws-menu-header">
-            <span class="ws-menu-title">სესიები (Workspaces)</span>
-            <button class="btn btn-xs btn-accent" id="btn-ws-save-current" title="მიმდინარე მდგომარეობის შენახვა">💾 შენახვა</button>
-          </div>
-          <div class="ws-list" id="ws-menu-list"></div>
-          <div class="ws-menu-create">
-            <input type="text" id="input-new-ws-name" class="form-input ws-name-input" placeholder="ახალი სესიის სახელი..." maxlength="40" />
-            <button class="btn btn-xs btn-primary" id="btn-ws-create-new">+ ახალი</button>
-          </div>
-          <div class="ws-backup-actions" style="display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid var(--border-color);">
-            <button class="btn btn-xs btn-toolbar" id="btn-export-backup" style="flex:1;" title="Export Full Backup">📦 Backup</button>
-            <button class="btn btn-xs btn-toolbar" id="btn-import-backup" style="flex:1;" title="Restore Full Backup">📥 Restore</button>
-            <input type="file" id="input-restore-backup" accept=".json" style="display:none;" />
-          </div>
-          <button class="btn btn-xs btn-toolbar" id="btn-open-sync" style="width: 100%; text-align: left; justify-content: flex-start; padding: 6px 8px; border-top: 1px solid var(--border-color); border-radius: 4px; cursor: pointer;">ღრუბლოვანი სინქრონი…</button>
-        </div>
+      <div id="replay-active-bar" class="replay-active-bar hidden" role="group" aria-label="Bar Replay Controls">
+        <span class="replay-pill-label">⏪ Replay</span>
+        <button id="btn-replay-jump" class="btn btn-icon btn-xs" type="button" title="Jump to Bar (Scissors)">✂️</button>
+        <button id="btn-replay-step" class="btn btn-icon btn-xs" type="button" title="Step 1 Bar Forward">⏩</button>
+        <button id="btn-replay-play" class="btn btn-icon btn-xs" type="button" title="Auto Play Replay">▶</button>
+        <button id="btn-replay-exit" class="btn btn-icon btn-xs replay-exit-btn" type="button" title="Exit Replay Mode">✕</button>
       </div>
 
-      <div class="toolbar-divider"></div>
-
-      <!-- Layout Splitter (1x1, 1x2, 2x1, 2x2) -->
-      <div class="layout-group" id="layout-selector">
-        <button class="btn btn-icon active" data-layout="1x1" title="Single Chart (1x1)">⬚</button>
-        <button class="btn btn-icon" data-layout="1x2" title="Vertical Split (1x2)">▥</button>
-        <button class="btn btn-icon" data-layout="2x1" title="Horizontal Split (2x1)">▤</button>
-        <button class="btn btn-icon" data-layout="2x2" title="Quad Grid (2x2)">▦</button>
-        <span id="layout-mode-badge" class="layout-mode-badge" title="Active Layout">1x1</span>
-      </div>
-
-      <!-- Multi-Chart Sync Controls -->
-      <div class="sync-group sync-disabled-1x1" id="sync-group"
-        data-tooltip-title="მულტი-ჩარტის სინქრონიზაცია (Multi-Chart Sync)"
-        data-tooltip-body="ეს პარამეტრები აკავშირებს რამდენიმე ჩარტს (1x2, 2x1, 2x2 რეჟიმებში). 1x1 რეჟიმში არააქტიურია.">
-        <span class="sync-group-label">🔗 Sync:</span>
-        <label class="sync-check"
-          data-tooltip-title="Crosshair სინქრონიზაცია"
-          data-tooltip-body="კურსორის მიტანისას დროისა და სანთლის კვეთა ერთდროულად ჩანს ყველა ჩარტზე.">
-          <input type="checkbox" id="sync-crosshair" checked>
-          <span>Cross</span>
-        </label>
-        <label class="sync-check"
-          data-tooltip-title="Symbol სინქრონიზაცია"
-          data-tooltip-body="ჩართვისას აქტიური ჩარტის სიმბოლო (მაგ. BTCUSDT) ავტომატურად გადაეცემა ყველა დანარჩენ ჩარტს.">
-          <input type="checkbox" id="sync-symbol">
-          <span>Symbol</span>
-        </label>
-        <label class="sync-check"
-          data-tooltip-title="TF (ტაიმფრეიმის) სინქრონიზაცია"
-          data-tooltip-body="ჩართვისას აქტიური ჩარტის ტაიმფრეიმი (მაგ. 1W, 1h) ავტომატურად გადაეცემა ყველა დანარჩენ ჩარტს.">
-          <input type="checkbox" id="sync-tf">
-          <span>TF</span>
-        </label>
-      </div>
-
-      <div class="toolbar-divider"></div>
-
-      <!-- Bar Replay Controls -->
-      <div class="replay-controls" id="replay-toolbar">
-        <button id="btn-replay-toggle" class="btn btn-toolbar" title="Toggle Bar Replay Mode">
-          <span class="icon">⏪</span> Replay
-        </button>
-        <button id="btn-replay-jump" class="btn btn-icon hidden" title="Jump to Bar (Scissors)">✂️</button>
-        <button id="btn-replay-step" class="btn btn-icon hidden" title="Step 1 Bar Forward">⏩</button>
-        <button id="btn-replay-play" class="btn btn-icon hidden" title="Auto Play Replay">▶</button>
-      </div>
-
-      <div class="toolbar-divider"></div>
-
-      <!-- Theme Switcher Dropdown -->
-      <div class="dropdown-wrapper">
-        <button id="btn-theme-switcher" class="btn btn-toolbar" title="თემების არჩევა (Themes)">
-          <span class="icon" id="lbl-theme-icon">🌙</span> <span id="lbl-theme-name" class="hide-mobile">Dark</span> ▾
-        </button>
-        <div class="dropdown-menu theme-menu hidden" id="menu-theme-switcher">
-          <div class="theme-menu-header">აირჩიეთ თემა (Select Theme)</div>
-          <button class="theme-option" data-theme="auto">
-            <div class="theme-opt-left">
-              <span class="theme-icon">🌓</span>
-              <div>
-                <strong>ავტომატური (Auto)</strong>
-                <small>სისტემური თემა (System OS)</small>
-              </div>
-            </div>
-            <div class="theme-swatch">
-              <span style="background: #ffffff; border: 1px solid #ccc;"></span>
-              <span style="background: #089981;"></span>
-              <span style="background: #0b0e14;"></span>
-              <span style="background: #10b981;"></span>
-            </div>
-          </button>
-
-          <button class="theme-option active" data-theme="dark">
-            <div class="theme-opt-left">
-              <span class="theme-icon">🌙</span>
-              <div>
-                <strong>Dark Pro</strong>
-                <small>TradingView Midnight</small>
-              </div>
-            </div>
-            <div class="theme-swatch">
-              <span style="background: #0b0e14;"></span>
-              <span style="background: #151922;"></span>
-              <span style="background: #10b981;"></span>
-              <span style="background: #ef4444;"></span>
-            </div>
-          </button>
-
-          <button class="theme-option" data-theme="light">
-            <div class="theme-opt-left">
-              <span class="theme-icon">☀️</span>
-              <div>
-                <strong>Light Pro</strong>
-                <small>TradingView Daylight</small>
-              </div>
-            </div>
-            <div class="theme-swatch">
-              <span style="background: #ffffff; border: 1px solid #ccc;"></span>
-              <span style="background: #f0f3fa;"></span>
-              <span style="background: #089981;"></span>
-              <span style="background: #f23645;"></span>
-            </div>
-          </button>
-
-          <button class="theme-option" data-theme="oled">
-            <div class="theme-opt-left">
-              <span class="theme-icon">🖤</span>
-              <div>
-                <strong>OLED Black</strong>
-                <small>True Pitch Black / Matrix</small>
-              </div>
-            </div>
-            <div class="theme-swatch">
-              <span style="background: #000000; border: 1px solid #333;"></span>
-              <span style="background: #141416;"></span>
-              <span style="background: #00e676;"></span>
-              <span style="background: #ff1744;"></span>
-            </div>
-          </button>
-
-          <button class="theme-option" data-theme="cyberpunk">
-            <div class="theme-opt-left">
-              <span class="theme-icon">⚡</span>
-              <div>
-                <strong>Cyberpunk Neon</strong>
-                <small>Synthwave & Electric Cyan</small>
-              </div>
-            </div>
-            <div class="theme-swatch">
-              <span style="background: #070b19;"></span>
-              <span style="background: #0e152e;"></span>
-              <span style="background: #00ffc4;"></span>
-              <span style="background: #ff007f;"></span>
-            </div>
-          </button>
-
-          <button class="theme-option" data-theme="bloomberg">
-            <div class="theme-opt-left">
-              <span class="theme-icon">🏛️</span>
-              <div>
-                <strong>Navy Bloomberg</strong>
-                <small>Wall St Institutional Navy</small>
-              </div>
-            </div>
-            <div class="theme-swatch">
-              <span style="background: #0a1226;"></span>
-              <span style="background: #101c3b;"></span>
-              <span style="background: #22c55e;"></span>
-              <span style="background: #ef4444;"></span>
-            </div>
-          </button>
-
-          <button class="theme-option" data-theme="emerald">
-            <div class="theme-opt-left">
-              <span class="theme-icon">🌲</span>
-              <div>
-                <strong>Monokai Emerald</strong>
-                <small>Calm Forest Slate & Teal</small>
-              </div>
-            </div>
-            <div class="theme-swatch">
-              <span style="background: #0f1715;"></span>
-              <span style="background: #162420;"></span>
-              <span style="background: #2dd4bf;"></span>
-              <span style="background: #fb7185;"></span>
-            </div>
-          </button>
-        </div>
-      </div>
-
-      <!-- Timezone Selector -->
-      <select id="select-chart-timezone" class="btn btn-toolbar header-tz-select" title="Chart Timezone (დროის სარტყელი)">
-        <option value="0" selected>UTC / London (GMT+0)</option>
-        <option value="-5">New York (UTC-5)</option>
-        <option value="1">Frankfurt (UTC+1)</option>
-        <option value="4">Tbilisi (UTC+4)</option>
-        <option value="9">Tokyo (UTC+9)</option>
-      </select>
+      <div class="toolbar-divider header-spacer-divider"></div>
 
       <!-- Command Palette Quick Button -->
       <button id="btn-open-cmd-palette" class="btn btn-icon" title="Command Palette (Ctrl+K / Cmd+K)">⌘K</button>
@@ -399,7 +208,7 @@
       <section class="bottom-dock collapsed" id="bottom-dock">
         <div class="dock-resize-handle" id="dock-resize-handle" title="Drag to resize dock (Double-click to reset)"></div>
         <div class="dock-header">
-          <div class="dock-tabs">
+          <div class="dock-tabs h-scroll-fade">
             <button class="dock-tab-btn active" data-dock="script-studio">💻 Pine/JS Script Studio</button>
             <button class="dock-tab-btn" data-dock="paper-trading">
               📈 Paper Trading Terminal
@@ -1032,7 +841,14 @@
     <!-- Right Collapsible Sidebar: Watchlist, Orderbook & Alerts -->
     <aside class="studio-sidebar" id="studio-sidebar">
       <div class="sidebar-resize-handle" id="sidebar-resize-handle" title="Drag to resize sidebar (Double-click to reset)"></div>
-      <div class="sidebar-tabs">
+      <div class="sidebar-mobile-header">
+        <div class="sheet-grabber" aria-hidden="true"></div>
+        <div class="sidebar-mobile-bar">
+          <span id="sidebar-mobile-title" class="sidebar-mobile-title">📋 Watchlist</span>
+          <button type="button" id="btn-close-mobile-sidebar" class="btn-mobile-sheet-close" aria-label="პანელის დახურვა" title="დახურვა">✕</button>
+        </div>
+      </div>
+      <div class="sidebar-tabs h-scroll-fade">
         <button class="sb-tab active" data-sb="watchlist" title="Watchlist">📋 Watch</button>
         <button class="sb-tab" data-sb="indicators" title="ინდიკატორები და სესიები (fx)">
           ƒx Ind
@@ -2357,11 +2173,359 @@
     <div class="ocs-tooltip-body" id="ocs-tooltip-body"></div>
   </div>
 
+  <!-- Left Slide-Out Sandwich Navigation Drawer -->
+  <dialog class="studio-drawer" id="dialog-studio-drawer" aria-label="OmniChart მთავარი მენიუ">
+    <div class="studio-drawer-scroller">
+      <nav class="studio-drawer-sheet">
+        <div class="studio-drawer-header">
+          <div class="drawer-brand-row">
+            <div class="brand-badge">⚡</div>
+            <div>
+              <strong>OmniChart Studio</strong>
+              <span class="drawer-brand-sub">მენიუ და პარამეტრები</span>
+            </div>
+          </div>
+          <button type="button" id="btn-studio-drawer-close" class="btn btn-icon drawer-close-btn" aria-label="მენიუს დახურვა" title="დახურვა (Esc)" autofocus>✕</button>
+        </div>
+
+        <div class="studio-drawer-body">
+          <!-- 1. Workspaces / Sessions -->
+          <section class="drawer-section" id="menu-workspaces">
+            <div class="drawer-section-header">
+              <span class="drawer-section-title">💾 სესიები (Workspaces)</span>
+              <span class="drawer-active-badge" id="active-workspace-label">Default Pro Workspace</span>
+            </div>
+            <div class="ws-menu-header drawer-ws-actions">
+              <span class="ws-menu-title">აქტიური სესია</span>
+              <button class="btn btn-xs btn-accent" id="btn-ws-save-current" type="button" title="მიმდინარე მდგომარეობის შენახვა">💾 შენახვა</button>
+            </div>
+            <div class="ws-list drawer-ws-list" id="ws-menu-list"></div>
+            <div class="ws-menu-create">
+              <input type="text" id="input-new-ws-name" class="form-input ws-name-input" placeholder="ახალი სესიის სახელი..." maxlength="40" />
+              <button class="btn btn-xs btn-primary" id="btn-ws-create-new" type="button">+ ახალი</button>
+            </div>
+          </section>
+
+          <!-- 2. Layout & Multi-Chart Sync -->
+          <section class="drawer-section">
+            <div class="drawer-section-header">
+              <span class="drawer-section-title">▦ განლაგება და სინქრონი</span>
+              <span id="layout-mode-badge" class="layout-mode-badge" title="Active Layout">1x1</span>
+            </div>
+            <div class="layout-group drawer-layout-group" id="layout-selector">
+              <button class="btn btn-icon active" type="button" data-layout="1x1" title="Single Chart (1x1)">⬚ <span>1x1</span></button>
+              <button class="btn btn-icon" type="button" data-layout="1x2" title="Vertical Split (1x2)">▥ <span>1x2</span></button>
+              <button class="btn btn-icon" type="button" data-layout="2x1" title="Horizontal Split (2x1)">▤ <span>2x1</span></button>
+              <button class="btn btn-icon" type="button" data-layout="2x2" title="Quad Grid (2x2)">▦ <span>2x2</span></button>
+            </div>
+            <div class="sync-group drawer-sync-group sync-disabled-1x1" id="sync-group"
+              data-tooltip-title="მულტი-ჩარტის სინქრონიზაცია (Multi-Chart Sync)"
+              data-tooltip-body="ეს პარამეტრები აკავშირებს რამდენიმე ჩარტს (1x2, 2x1, 2x2 რეჟიმებში). 1x1 რეჟიმში არააქტიურია.">
+              <span class="sync-group-label">🔗 Sync:</span>
+              <label class="sync-check"
+                data-tooltip-title="Crosshair სინქრონიზაცია"
+                data-tooltip-body="კურსორის მიტანისას დროისა და სანთლის კვეთა ერთდროულად ჩანს ყველა ჩარტზე.">
+                <input type="checkbox" id="sync-crosshair" checked>
+                <span>Cross</span>
+              </label>
+              <label class="sync-check"
+                data-tooltip-title="Symbol სინქრონიზაცია"
+                data-tooltip-body="ჩართვისას აქტიური ჩარტის სიმბოლო (მაგ. BTCUSDT) ავტომატურად გადაეცემა ყველა დანარჩენ ჩარტს.">
+                <input type="checkbox" id="sync-symbol">
+                <span>Symbol</span>
+              </label>
+              <label class="sync-check"
+                data-tooltip-title="TF (ტაიმფრეიმის) სინქრონიზაცია"
+                data-tooltip-body="ჩართვისას აქტიური ჩარტის ტაიმფრეიმი (მაგ. 1W, 1h) ავტომატურად გადაეცემა ყველა დანარჩენ ჩარტს.">
+                <input type="checkbox" id="sync-tf">
+                <span>TF</span>
+              </label>
+            </div>
+          </section>
+
+          <!-- 3. Chart Tools -->
+          <section class="drawer-section">
+            <div class="drawer-section-header">
+              <span class="drawer-section-title">🛠️ ჩარტის ინსტრუმენტები</span>
+            </div>
+            <div class="drawer-tool-grid">
+              <button id="btn-compare-symbol" class="btn btn-toolbar drawer-tool-btn" type="button" title="Compare Symbol (შედარებითი გრაფიკი)">
+                <span class="icon">⚖</span> შედარება (Compare)
+              </button>
+              <button id="btn-replay-toggle" class="btn btn-toolbar drawer-tool-btn" type="button" title="Toggle Bar Replay Mode">
+                <span class="icon">⏪</span> Bar Replay
+              </button>
+            </div>
+          </section>
+
+          <!-- 4. Appearance & Timezone -->
+          <section class="drawer-section">
+            <div class="drawer-section-header">
+              <span class="drawer-section-title">🎨 თემა და დროის სარტყელი</span>
+              <span class="drawer-theme-pill"><span id="lbl-theme-icon">🌙</span> <span id="lbl-theme-name">Dark Pro</span></span>
+            </div>
+            <div class="drawer-theme-list" id="menu-theme-switcher">
+              <button class="theme-option" type="button" data-theme="auto">
+                <div class="theme-opt-left">
+                  <span class="theme-icon">🌓</span>
+                  <div>
+                    <strong>ავტომატური (Auto)</strong>
+                    <small>სისტემური თემა (System OS)</small>
+                  </div>
+                </div>
+                <div class="theme-swatch">
+                  <span style="background: #ffffff; border: 1px solid #ccc;"></span>
+                  <span style="background: #089981;"></span>
+                  <span style="background: #0b0e14;"></span>
+                  <span style="background: #10b981;"></span>
+                </div>
+              </button>
+
+              <button class="theme-option active" type="button" data-theme="dark">
+                <div class="theme-opt-left">
+                  <span class="theme-icon">🌙</span>
+                  <div>
+                    <strong>Dark Pro</strong>
+                    <small>TradingView Midnight</small>
+                  </div>
+                </div>
+                <div class="theme-swatch">
+                  <span style="background: #0b0e14;"></span>
+                  <span style="background: #151922;"></span>
+                  <span style="background: #10b981;"></span>
+                  <span style="background: #ef4444;"></span>
+                </div>
+              </button>
+
+              <button class="theme-option" type="button" data-theme="light">
+                <div class="theme-opt-left">
+                  <span class="theme-icon">☀️</span>
+                  <div>
+                    <strong>Light Pro</strong>
+                    <small>TradingView Daylight</small>
+                  </div>
+                </div>
+                <div class="theme-swatch">
+                  <span style="background: #ffffff; border: 1px solid #ccc;"></span>
+                  <span style="background: #f0f3fa;"></span>
+                  <span style="background: #089981;"></span>
+                  <span style="background: #f23645;"></span>
+                </div>
+              </button>
+
+              <button class="theme-option" type="button" data-theme="oled">
+                <div class="theme-opt-left">
+                  <span class="theme-icon">🖤</span>
+                  <div>
+                    <strong>OLED Black</strong>
+                    <small>True Pitch Black / Matrix</small>
+                  </div>
+                </div>
+                <div class="theme-swatch">
+                  <span style="background: #000000; border: 1px solid #333;"></span>
+                  <span style="background: #141416;"></span>
+                  <span style="background: #00e676;"></span>
+                  <span style="background: #ff1744;"></span>
+                </div>
+              </button>
+
+              <button class="theme-option" type="button" data-theme="cyberpunk">
+                <div class="theme-opt-left">
+                  <span class="theme-icon">⚡</span>
+                  <div>
+                    <strong>Cyberpunk Neon</strong>
+                    <small>Synthwave & Electric Cyan</small>
+                  </div>
+                </div>
+                <div class="theme-swatch">
+                  <span style="background: #070b19;"></span>
+                  <span style="background: #0e152e;"></span>
+                  <span style="background: #00ffc4;"></span>
+                  <span style="background: #ff007f;"></span>
+                </div>
+              </button>
+
+              <button class="theme-option" type="button" data-theme="bloomberg">
+                <div class="theme-opt-left">
+                  <span class="theme-icon">🏛️</span>
+                  <div>
+                    <strong>Navy Bloomberg</strong>
+                    <small>Wall St Institutional Navy</small>
+                  </div>
+                </div>
+                <div class="theme-swatch">
+                  <span style="background: #0a1226;"></span>
+                  <span style="background: #101c3b;"></span>
+                  <span style="background: #22c55e;"></span>
+                  <span style="background: #ef4444;"></span>
+                </div>
+              </button>
+
+              <button class="theme-option" type="button" data-theme="emerald">
+                <div class="theme-opt-left">
+                  <span class="theme-icon">🌲</span>
+                  <div>
+                    <strong>Monokai Emerald</strong>
+                    <small>Calm Forest Slate & Teal</small>
+                  </div>
+                </div>
+                <div class="theme-swatch">
+                  <span style="background: #0f1715;"></span>
+                  <span style="background: #162420;"></span>
+                  <span style="background: #2dd4bf;"></span>
+                  <span style="background: #fb7185;"></span>
+                </div>
+              </button>
+            </div>
+
+            <div class="drawer-tz-row">
+              <label for="select-chart-timezone" class="drawer-tz-label">🕒 დროის სარტყელი</label>
+              <select id="select-chart-timezone" class="form-select drawer-tz-select" title="Chart Timezone (დროის სარტყელი)">
+                <option value="0" selected>UTC / London (GMT+0)</option>
+                <option value="-5">New York (UTC-5)</option>
+                <option value="1">Frankfurt (UTC+1)</option>
+                <option value="4">Tbilisi (UTC+4)</option>
+                <option value="9">Tokyo (UTC+9)</option>
+              </select>
+            </div>
+          </section>
+
+          <!-- 5. Backup, Restore & Cloud Sync -->
+          <section class="drawer-section">
+            <div class="drawer-section-header">
+              <span class="drawer-section-title">☁️ მონაცემები და სინქრონი</span>
+            </div>
+            <div class="drawer-tool-grid">
+              <button class="btn btn-toolbar drawer-tool-btn" id="btn-export-backup" type="button" title="Export Full Backup">📦 Backup JSON</button>
+              <button class="btn btn-toolbar drawer-tool-btn" id="btn-import-backup" type="button" title="Restore Full Backup">📥 Restore JSON</button>
+              <input type="file" id="input-restore-backup" accept=".json" style="display:none;" />
+            </div>
+            <button class="btn btn-toolbar drawer-full-btn" id="btn-open-sync" type="button">☁️ ღრუბლოვანი სინქრონი (GitHub Gist)…</button>
+          </section>
+
+          <!-- 6. Danger Zone: Data Reset -->
+          <section class="drawer-section drawer-danger-section">
+            <div class="drawer-section-header">
+              <span class="drawer-section-title">🧹 მონაცემების გასუფთავება</span>
+            </div>
+            <button class="btn drawer-danger-btn" id="btn-open-reset-modal" type="button">
+              <span>🗑️ მონაცემების დარესეტება (Reset Data)…</span>
+            </button>
+          </section>
+        </div>
+      </nav>
+    </div>
+  </dialog>
+
+  <!-- Native HTML5 Dialog: Selective & Full Factory Data Reset -->
+  <dialog class="native-modal" id="dialog-reset-data" aria-labelledby="reset-dialog-title" closedby="any">
+    <div class="modal-box reset-modal-box">
+      <div class="modal-header">
+        <div>
+          <h3 id="reset-dialog-title" style="margin: 0; font-size: 1rem; font-weight: 700;">🧹 მონაცემების დარესეტება (Reset Data)</h3>
+          <span class="modal-subtitle" style="font-size: 0.72rem; color: var(--text-muted); display: block; margin-top: 2px;">აირჩიეთ რა კატეგორიები გსურთ დააბრუნოთ საწყის მდგომარეობაში</span>
+        </div>
+        <button type="button" class="btn-close-dialog" id="btn-reset-dialog-close" data-close="dialog-reset-data" title="დახურვა">✕</button>
+      </div>
+      <div class="modal-body reset-modal-body">
+        <div class="reset-quick-bar">
+          <button type="button" class="btn btn-xs btn-toolbar" id="btn-reset-select-all">☑️ ყველაფრის მონიშვნა (Factory Reset)</button>
+          <button type="button" class="btn btn-xs btn-ghost" id="btn-reset-clear-all">☐ მონიშვნის მოხსნა</button>
+        </div>
+
+        <div class="reset-categories-grid" id="reset-categories-grid">
+          <label class="reset-cat-card">
+            <input type="checkbox" class="reset-category-check" data-category="drawings">
+            <div>
+              <strong>✏️ ნახაზები</strong>
+              <small>Trendlines, Fib, Zones, Levels</small>
+            </div>
+          </label>
+          <label class="reset-cat-card">
+            <input type="checkbox" class="reset-category-check" data-category="trades">
+            <div>
+              <strong>📈 Paper Trading</strong>
+              <small>ღია/დახურული პოზიციები და ჟურნალი</small>
+            </div>
+          </label>
+          <label class="reset-cat-card">
+            <input type="checkbox" class="reset-category-check" data-category="alerts">
+            <div>
+              <strong>🔔 ალერტები</strong>
+              <small>ფასისა და Apex სიგნალების ისტორია</small>
+            </div>
+          </label>
+          <label class="reset-cat-card">
+            <input type="checkbox" class="reset-category-check" data-category="workspaces">
+            <div>
+              <strong>💾 სესიები და განლაგება</strong>
+              <small>Workspaces, Panes → საწყისი BTC 1W</small>
+            </div>
+          </label>
+          <label class="reset-cat-card">
+            <input type="checkbox" class="reset-category-check" data-category="watchlist">
+            <div>
+              <strong>📋 Watchlist &amp; Datasets</strong>
+              <small>სიმბოლოების სია და CSV იმპორტები</small>
+            </div>
+          </label>
+          <label class="reset-cat-card">
+            <input type="checkbox" class="reset-category-check" data-category="scripts">
+            <div>
+              <strong>💻 Custom სკრიპტები და სეტები</strong>
+              <small>Pine/JS სკრიპტები და ინდიკატორების პრესეტები</small>
+            </div>
+          </label>
+          <label class="reset-cat-card">
+            <input type="checkbox" class="reset-category-check" data-category="ai">
+            <div>
+              <strong>🤖 AI ჩატის ისტორია</strong>
+              <small>შენახული ანალიზები და საკუთარი პრომპტები</small>
+            </div>
+          </label>
+          <label class="reset-cat-card">
+            <input type="checkbox" class="reset-category-check" data-category="ui">
+            <div>
+              <strong>🎨 UI პარამეტრები</strong>
+              <small>თემა, Timezone, Pinned TF, პანელების ზომა</small>
+            </div>
+          </label>
+        </div>
+
+        <div class="reset-protection-box">
+          <div class="reset-protection-note">
+            🛡️ <strong>API გასაღებები დაცულია:</strong> Venice AI Key და GitHub Sync Token ნაგულისხმევად შენარჩუნდება.
+          </div>
+          <label class="reset-secret-check">
+            <input type="checkbox" id="reset-include-secrets">
+            <span>🔑 ასევე წაშალე API გასაღებები (Venice AI Key &amp; GitHub Sync Token)</span>
+          </label>
+        </div>
+
+        <label class="reset-backup-check">
+          <input type="checkbox" id="reset-backup-first" checked>
+          <span>📦 წაშლამდე ავტომატურად ჩამოტვირთე Backup JSON ასლი</span>
+        </label>
+
+        <div class="reset-confirm-wrap hidden" id="reset-confirm-wrap">
+          <label for="input-reset-confirm" class="reset-confirm-label">
+            სრული რესეტის ან გასაღებების წაშლის დასადასტურებლად ჩაწერეთ <code>RESET</code>:
+          </label>
+          <input type="text" id="input-reset-confirm" class="form-input" placeholder="RESET" autocomplete="off" spellcheck="false" />
+        </div>
+      </div>
+      <div class="modal-footer reset-modal-footer">
+        <button type="button" class="btn btn-secondary" data-close="dialog-reset-data" autofocus>გაუქმება</button>
+        <button type="button" class="btn btn-danger" id="btn-confirm-reset-data" disabled>🗑️ არჩეულის დარესეტება (0)</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=53"></script>
-  <script src="chart_engine.js?v=53"></script>
-  <script src="app.js?v=53"></script>
-  <script src="pro_features.js?v=53"></script>
-  <script src="venice_ai.js?v=53"></script>
+  <script src="indicators_engine.js?v=54"></script>
+  <script src="chart_engine.js?v=54"></script>
+  <script src="app.js?v=54"></script>
+  <script src="pro_features.js?v=54"></script>
+  <script src="venice_ai.js?v=54"></script>
 </body>
 </html>

@@ -271,6 +271,27 @@ class TestVeniceAndHermesCLI(unittest.TestCase):
         self.assertEqual(res_clr.returncode, 0, msg=res_clr.stderr)
         self.assertEqual(len(get_drawings("BTCUSDT", db_path=self.tmp_db)), 0)
 
+    def test_11_cli_reset_requires_yes_and_resets_selectively(self):
+        from backend.database import save_drawing, get_drawings, add_alert, get_alerts
+        env = {**os.environ, "OMNICHART_DB_PATH": self.tmp_db, "OMNICHART_SERVER_URL": "http://127.0.0.1:1"}
+        save_drawing({"id": "cli_rst_1", "symbol": "ETHUSDT", "toolType": "horizontal", "points": [{"time": 0, "price": 3000}]}, db_path=self.tmp_db)
+        add_alert({"symbol": "ETHUSDT", "condition": "CROSS_ABOVE", "targetPrice": 3500}, db_path=self.tmp_db)
+
+        # Without --yes, CLI must refuse and keep data intact
+        cmd_no_yes = [sys.executable, os.path.join(BASE_DIR, "backend", "cli.py"), "reset", "--categories", "drawings"]
+        res_no = subprocess.run(cmd_no_yes, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        self.assertNotEqual(res_no.returncode, 0)
+        self.assertEqual(len(get_drawings("ETHUSDT", db_path=self.tmp_db)), 1)
+
+        # With --yes, CLI resets only drawings and preserves alerts
+        cmd_yes = [sys.executable, os.path.join(BASE_DIR, "backend", "cli.py"), "reset", "--categories", "drawings", "--yes", "--json"]
+        res_ok = subprocess.run(cmd_yes, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        self.assertEqual(res_ok.returncode, 0, msg=res_ok.stderr)
+        payload = json.loads(res_ok.stdout)
+        self.assertTrue(payload["success"])
+        self.assertEqual(len(get_drawings("ETHUSDT", db_path=self.tmp_db)), 0)
+        self.assertEqual(len(get_alerts(db_path=self.tmp_db)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

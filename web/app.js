@@ -2333,6 +2333,69 @@
         return makeJsonResponse({ success: true, restored: counts });
       }
 
+      if (path === '/api/reset' && method === 'POST') {
+        const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
+        if (!payload || payload.confirm !== true || !Array.isArray(payload.categories) || payload.categories.length === 0) {
+          return makeJsonResponse({ error: 'Explicit confirm=true and non-empty categories list required' }, 400);
+        }
+        const validCats = ['drawings', 'trades', 'alerts', 'workspaces', 'watchlist', 'scripts', 'datasets'];
+        let cats = payload.categories.map(c => String(c || '').trim().toLowerCase()).filter(Boolean);
+        if (cats.includes('all')) cats = validCats.slice();
+        const invalid = cats.filter(c => !validCats.includes(c));
+        if (invalid.length > 0) {
+          return makeJsonResponse({ error: `Unsupported reset category: ${invalid[0]}` }, 400);
+        }
+        const resetCounts = {};
+        const reseeded = [];
+        for (const cat of cats) {
+          if (cat === 'drawings') {
+            let removed = 0;
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+              const k = localStorage.key(i);
+              if (k && k.startsWith('ocs.drawings.')) {
+                removed += safeGetJSON(k, []).length;
+                localStorage.removeItem(k);
+              }
+            }
+            resetCounts.drawings = removed;
+          } else if (cat === 'trades') {
+            resetCounts.trades = safeGetJSON('ocs.trades', []).length;
+            safeSetItem('ocs.trades', JSON.stringify([]));
+          } else if (cat === 'alerts') {
+            resetCounts.alerts = safeGetJSON('ocs.alerts', []).length;
+            safeSetItem('ocs.alerts', JSON.stringify([]));
+          } else if (cat === 'workspaces') {
+            resetCounts.workspaces = safeGetJSON('ocs.workspaces', []).length;
+            safeSetItem('ocs.workspaces', JSON.stringify(DEFAULT_STATIC_WORKSPACES));
+            reseeded.push('workspaces');
+          } else if (cat === 'watchlist') {
+            resetCounts.watchlist = safeGetJSON('ocs.watchlist', []).length;
+            safeSetItem('ocs.watchlist', JSON.stringify(DEFAULT_STATIC_WATCHLIST));
+            safeSetItem('ocs.watchlist_seed_version', '2');
+            reseeded.push('watchlist');
+          } else if (cat === 'datasets') {
+            let removedDs = 0;
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+              const k = localStorage.key(i);
+              if (k && k.startsWith('ocs.dataset.')) {
+                localStorage.removeItem(k);
+                removedDs++;
+              }
+            }
+            if (!cats.includes('watchlist')) {
+              const wl = safeGetJSON('ocs.watchlist', []).filter(w => w.source !== 'CUSTOM_DB');
+              safeSetItem('ocs.watchlist', JSON.stringify(wl));
+            }
+            resetCounts.datasets = removedDs;
+          } else if (cat === 'scripts') {
+            resetCounts.scripts = safeGetJSON('ocs.scripts', []).length;
+            safeSetItem('ocs.scripts', JSON.stringify(DEFAULT_STATIC_SCRIPTS));
+            reseeded.push('scripts');
+          }
+        }
+        return makeJsonResponse({ success: true, reset: resetCounts, reseeded });
+      }
+
       if (path === '/api/futures' && method === 'GET') {
         const sym = (u.searchParams.get('symbol') || 'BTCUSDT').toUpperCase().trim();
         const metric = (u.searchParams.get('metric') || 'all').toLowerCase().trim();
@@ -2628,58 +2691,59 @@
     setupSystemThemeWatcher();
     const btnSwitcher = document.getElementById('btn-theme-switcher');
     const menuSwitcher = document.getElementById('menu-theme-switcher');
-    if (!btnSwitcher || !menuSwitcher) return;
+    if (!menuSwitcher) return;
 
     applyAppTheme(state.currentTheme);
 
-    function positionThemeMenu() {
-      const rect = btnSwitcher.getBoundingClientRect();
-      const menuW = Math.min(280, window.innerWidth - 16);
-      menuSwitcher.style.maxWidth = `${menuW}px`;
-      menuSwitcher.style.top = `${Math.min(window.innerHeight - 120, rect.bottom + 4)}px`;
-      if (window.innerWidth <= 600) {
-        menuSwitcher.style.left = `${Math.max(8, Math.round((window.innerWidth - menuW) / 2))}px`;
-        menuSwitcher.style.right = 'auto';
-        return;
+    if (btnSwitcher) {
+      function positionThemeMenu() {
+        const rect = btnSwitcher.getBoundingClientRect();
+        const menuW = Math.min(280, window.innerWidth - 16);
+        menuSwitcher.style.maxWidth = `${menuW}px`;
+        menuSwitcher.style.top = `${Math.min(window.innerHeight - 120, rect.bottom + 4)}px`;
+        if (window.innerWidth <= 600) {
+          menuSwitcher.style.left = `${Math.max(8, Math.round((window.innerWidth - menuW) / 2))}px`;
+          menuSwitcher.style.right = 'auto';
+          return;
+        }
+        const rightSpace = window.innerWidth - rect.right;
+        if (rightSpace >= 0 && rect.right >= menuW) {
+          menuSwitcher.style.right = `${Math.max(8, rightSpace)}px`;
+          menuSwitcher.style.left = 'auto';
+        } else {
+          menuSwitcher.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8))}px`;
+          menuSwitcher.style.right = 'auto';
+        }
       }
-      const rightSpace = window.innerWidth - rect.right;
-      if (rightSpace >= 0 && rect.right >= menuW) {
-        menuSwitcher.style.right = `${Math.max(8, rightSpace)}px`;
-        menuSwitcher.style.left = 'auto';
-      } else {
-        menuSwitcher.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8))}px`;
-        menuSwitcher.style.right = 'auto';
-      }
+
+      btnSwitcher.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isHidden = menuSwitcher.classList.contains('hidden');
+        closeAllDropdowns(menuSwitcher);
+
+        if (isHidden) {
+          positionThemeMenu();
+          menuSwitcher.classList.remove('hidden');
+        } else {
+          menuSwitcher.classList.add('hidden');
+        }
+      });
+
+      window.addEventListener('click', (e) => {
+        if (!menuSwitcher.contains(e.target) && !btnSwitcher.contains(e.target)) {
+          menuSwitcher.classList.add('hidden');
+        }
+      });
+
+      const repositionIfOpen = () => {
+        if (!menuSwitcher.classList.contains('hidden')) {
+          positionThemeMenu();
+        }
+      };
+      window.addEventListener('resize', repositionIfOpen);
+      window.addEventListener('ocs-reposition-dropdowns', repositionIfOpen);
     }
 
-    btnSwitcher.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const isHidden = menuSwitcher.classList.contains('hidden');
-      closeAllDropdowns(menuSwitcher);
-
-      if (isHidden) {
-        positionThemeMenu();
-        menuSwitcher.classList.remove('hidden');
-      } else {
-        menuSwitcher.classList.add('hidden');
-      }
-    });
-
-    window.addEventListener('click', (e) => {
-      if (!menuSwitcher.contains(e.target) && !btnSwitcher.contains(e.target)) {
-        menuSwitcher.classList.add('hidden');
-      }
-    });
-
-    const repositionIfOpen = () => {
-      if (!menuSwitcher.classList.contains('hidden')) {
-        positionThemeMenu();
-      }
-    };
-    window.addEventListener('resize', repositionIfOpen);
-    window.addEventListener('ocs-reposition-dropdowns', repositionIfOpen);
-
-    // Remove redundant direct headerControls scroll listener (handled centrally via ocs-reposition-dropdowns)
     menuSwitcher.querySelectorAll('.theme-option').forEach(opt => {
       opt.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2691,7 +2755,7 @@
             : (THEME_METAS[themeKey]?.name || themeKey);
           showToast(`თემა: ${toastName}`, 'info', 1800);
         }
-        menuSwitcher.classList.add('hidden');
+        if (btnSwitcher) menuSwitcher.classList.add('hidden');
       });
     });
   }
@@ -2801,12 +2865,15 @@
     setupMobileNavigation();
 
     setupLayoutGrid();
+    setupStudioDrawer();
     setupTopToolbar();
     setupDrawingToolbar();
     setupBottomDock();
     setupStrategyTester();
     setupSidebar();
     setupModals();
+    setupResetDataModal();
+    setupHorizontalMouseScrollers();
     setupRichTooltips();
     setupKeyboardShortcuts();
     setupTypeOnChart();
@@ -2850,6 +2917,7 @@
       playAudioPing,
       escapeHtml,
       formatPrice: formatAssetPrice,
+      closeStudioDrawer,
       openDockTab: (tab) => {
         if (window.OmniProFeatures?.openDockTab) {
           return window.OmniProFeatures.openDockTab(tab);
@@ -3165,13 +3233,11 @@
 
       // Reset replay controls when exitReplay called
       pane.onReplayExit = () => {
-        const stepBtn = document.getElementById('btn-replay-step');
-        const playBtn = document.getElementById('btn-replay-play');
-        const jumpBtn = document.getElementById('btn-replay-jump');
-        if (stepBtn) stepBtn.classList.add('hidden');
-        if (playBtn) playBtn.classList.add('hidden');
-        if (jumpBtn) jumpBtn.classList.add('hidden');
-        document.getElementById('btn-replay-toggle').classList.remove('active');
+        const replayActiveBar = document.getElementById('replay-active-bar');
+        if (replayActiveBar) replayActiveBar.classList.add('hidden');
+        const btnReplayPlay = document.getElementById('btn-replay-play');
+        if (btnReplayPlay) btnReplayPlay.textContent = '▶';
+        document.getElementById('btn-replay-toggle')?.classList.remove('active');
         clearInterval(state.replayTimer);
         state.replayTimer = null;
       };
@@ -3382,49 +3448,418 @@
     }
   }
 
-  function setupWorkspacesManager() {
-    const btn = document.getElementById('btn-workspaces');
-    const menu = document.getElementById('menu-workspaces');
-    if (!btn || !menu) return;
+  let studioDrawerControl = { open: () => {}, close: () => {} };
+  function closeStudioDrawer(immediate = false) {
+    studioDrawerControl.close(immediate);
+  }
 
-    function positionWsMenu() {
-      const rect = btn.getBoundingClientRect();
-      const menuW = Math.min(320, window.innerWidth - 16);
-      menu.style.maxWidth = `${menuW}px`;
-      menu.style.top = `${Math.min(window.innerHeight - 140, rect.bottom + 6)}px`;
-      if (window.innerWidth <= 600) {
-        menu.style.left = `${Math.max(8, Math.round((window.innerWidth - menuW) / 2))}px`;
-        menu.style.right = 'auto';
-      } else {
-        menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8))}px`;
-        menu.style.right = 'auto';
+  function setupStudioDrawer() {
+    const drawer = document.getElementById('dialog-studio-drawer');
+    const openBtn = document.getElementById('btn-studio-drawer-open');
+    const closeBtn = document.getElementById('btn-studio-drawer-close');
+    if (!drawer || !openBtn) return;
+
+    const scroller = drawer.querySelector('.studio-drawer-scroller');
+    const sheet = drawer.querySelector('.studio-drawer-sheet');
+    if (!scroller || !sheet) return;
+
+    const supportsInitialTarget = typeof CSS !== 'undefined' && CSS.supports && CSS.supports('scroll-initial-target', 'nearest');
+    const supportsScrollAnim = typeof CSS !== 'undefined' && CSS.supports && CSS.supports('animation-timeline: scroll()');
+
+    if (!supportsScrollAnim) {
+      scroller.addEventListener('scroll', () => {
+        const w = sheet.offsetWidth || 1;
+        const ratio = Math.max(0, Math.min(1, 1 - scroller.scrollLeft / w));
+        drawer.style.setProperty('--drawer-backdrop', String(ratio));
+      }, { passive: true });
+    }
+
+    async function openDrawer() {
+      if (drawer.open) return;
+      closeAllDropdowns();
+      renderWorkspacesMenu();
+      drawer.showModal();
+      if (!supportsInitialTarget) {
+        scroller.scrollTo({ left: scroller.offsetWidth, behavior: 'instant' });
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      }
+      scroller.scrollTo({ left: 0, behavior: 'auto' });
+    }
+
+    function closeDrawer(immediate = false) {
+      if (!drawer.open) return;
+      if (immediate) {
+        drawer.close();
+        openBtn.setAttribute('aria-expanded', 'false');
+        return;
+      }
+      scroller.scrollTo({ left: scroller.offsetWidth, behavior: 'auto' });
+    }
+
+    studioDrawerControl = { open: openDrawer, close: closeDrawer };
+
+    const visibleThreshold = Math.max(0.001, 1 / Math.max(320, window.innerWidth || 1024));
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        if (entry.intersectionRatio < visibleThreshold && drawer.open) {
+          drawer.close();
+          openBtn.setAttribute('aria-expanded', 'false');
+        } else if (entry.intersectionRatio >= 0.99 && drawer.open) {
+          openBtn.setAttribute('aria-expanded', 'true');
+        }
+      },
+      { root: drawer, threshold: [visibleThreshold, 0.99] }
+    );
+    observer.observe(sheet);
+
+    openBtn.addEventListener('click', openDrawer);
+    if (closeBtn) closeBtn.addEventListener('click', () => closeDrawer(false));
+
+    drawer.addEventListener('click', (event) => {
+      if (!sheet.contains(event.target)) {
+        closeDrawer(false);
+      }
+    });
+
+    drawer.addEventListener('cancel', (event) => {
+      if (event.cancelable) {
+        event.preventDefault();
+        closeDrawer(false);
+      }
+    });
+
+    drawer.addEventListener('close', () => {
+      openBtn.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  function setupHorizontalMouseScrollers() {
+    const scrollers = document.querySelectorAll('.dock-tabs, .header-controls, .sidebar-tabs, .sb-ind-presets-list');
+    const supportsScrollAnim = typeof CSS !== 'undefined' && CSS.supports && CSS.supports('animation-timeline', 'scroll()');
+
+    scrollers.forEach((el) => {
+      if (!el || el.dataset.hScrollBound === '1') return;
+      el.dataset.hScrollBound = '1';
+
+      // Translate vertical mouse wheel into smooth horizontal scrolling on overflowed bars
+      el.addEventListener('wheel', (e) => {
+        if (el.scrollWidth <= el.clientWidth + 1) return;
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+          e.preventDefault();
+          el.scrollLeft += e.deltaY;
+        }
+      }, { passive: false });
+
+      // Mouse click-and-drag horizontal panning without breaking normal button clicks
+      let dragging = false;
+      let moved = false;
+      let startX = 0;
+      let startScroll = 0;
+      let suppressClickUntil = 0;
+
+      const onPointerMove = (e) => {
+        if (!dragging) return;
+        const dx = e.clientX - startX;
+        if (!moved && Math.abs(dx) > 6) {
+          moved = true;
+          el.classList.add('is-h-dragging');
+        }
+        if (moved) {
+          el.scrollLeft = startScroll - dx;
+        }
+      };
+
+      const endDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        el.classList.remove('is-h-dragging');
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', endDrag);
+        window.removeEventListener('pointercancel', endDrag);
+        if (moved) {
+          suppressClickUntil = Date.now() + 140;
+          moved = false;
+        }
+      };
+
+      el.addEventListener('pointerdown', (e) => {
+        if (e.pointerType !== 'mouse' || e.button !== 0) return;
+        if (e.target.closest('input, select, textarea')) return;
+        if (el.scrollWidth <= el.clientWidth + 1) return;
+        dragging = true;
+        moved = false;
+        startX = e.clientX;
+        startScroll = el.scrollLeft;
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', endDrag);
+        window.addEventListener('pointercancel', endDrag);
+      });
+
+      el.addEventListener('click', (e) => {
+        if (Date.now() < suppressClickUntil) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }, true);
+
+      // Fallback scrollability fade classes when scroll-driven animations are unavailable
+      if (!supportsScrollAnim && el.classList.contains('h-scroll-fade')) {
+        const updateFadeHints = () => {
+          const maxScroll = el.scrollWidth - el.clientWidth;
+          el.classList.toggle('more-start', maxScroll > 4 && el.scrollLeft > 4);
+          el.classList.toggle('more-end', maxScroll > 4 && el.scrollLeft < maxScroll - 4);
+        };
+        el.addEventListener('scroll', updateFadeHints, { passive: true });
+        if (typeof ResizeObserver !== 'undefined') {
+          new ResizeObserver(updateFadeHints).observe(el);
+        }
+        updateFadeHints();
+      }
+    });
+  }
+
+  function setupResetDataModal() {
+    const openBtn = document.getElementById('btn-open-reset-modal');
+    const dialog = document.getElementById('dialog-reset-data');
+    if (!dialog) return;
+
+    const checks = Array.from(dialog.querySelectorAll('.reset-category-check'));
+    const includeSecrets = document.getElementById('reset-include-secrets');
+    const backupFirst = document.getElementById('reset-backup-first');
+    const confirmWrap = document.getElementById('reset-confirm-wrap');
+    const confirmInput = document.getElementById('input-reset-confirm');
+    const btnSelectAll = document.getElementById('btn-reset-select-all');
+    const btnClearAll = document.getElementById('btn-reset-clear-all');
+    const btnConfirm = document.getElementById('btn-confirm-reset-data');
+
+    function refreshResetState() {
+      const checkedCats = checks.filter(c => c.checked).map(c => c.dataset.category);
+      const secretsChecked = !!(includeSecrets && includeSecrets.checked);
+      const isFactoryAll = checkedCats.length === checks.length;
+      const needsKeyword = isFactoryAll || secretsChecked;
+
+      if (confirmWrap) confirmWrap.classList.toggle('hidden', !needsKeyword);
+
+      const keywordOk = !needsKeyword || ((confirmInput?.value || '').trim().toUpperCase() === 'RESET');
+      const totalSelected = checkedCats.length + (secretsChecked ? 1 : 0);
+
+      if (btnConfirm) {
+        btnConfirm.disabled = !(totalSelected > 0 && keywordOk);
+        btnConfirm.textContent = isFactoryAll
+          ? '🔥 სრული Factory Reset'
+          : `🗑️ არჩეულის დარესეტება (${totalSelected})`;
       }
     }
 
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const isHidden = menu.classList.contains('hidden');
-      closeAllDropdowns(menu);
-      if (isHidden) {
-        renderWorkspacesMenu();
-        menu.classList.remove('hidden');
-        positionWsMenu();
+    function openResetModal() {
+      closeStudioDrawer(true);
+      checks.forEach(c => { c.checked = false; });
+      if (includeSecrets) includeSecrets.checked = false;
+      if (backupFirst) backupFirst.checked = true;
+      if (confirmInput) confirmInput.value = '';
+      refreshResetState();
+      if (typeof dialog.showModal === 'function') {
+        dialog.showModal();
       } else {
-        menu.classList.add('hidden');
+        dialog.setAttribute('open', '');
       }
+    }
+
+    if (openBtn) {
+      openBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openResetModal();
+      });
+    }
+
+    checks.forEach(c => c.addEventListener('change', refreshResetState));
+    if (includeSecrets) includeSecrets.addEventListener('change', refreshResetState);
+    if (confirmInput) confirmInput.addEventListener('input', refreshResetState);
+
+    if (btnSelectAll) {
+      btnSelectAll.addEventListener('click', () => {
+        checks.forEach(c => { c.checked = true; });
+        refreshResetState();
+      });
+    }
+
+    if (btnClearAll) {
+      btnClearAll.addEventListener('click', () => {
+        checks.forEach(c => { c.checked = false; });
+        if (includeSecrets) includeSecrets.checked = false;
+        if (confirmInput) confirmInput.value = '';
+        refreshResetState();
+      });
+    }
+
+    dialog.addEventListener('close', () => {
+      if (confirmInput) confirmInput.value = '';
     });
 
-    window.addEventListener('click', (e) => {
-      if (menu && !menu.contains(e.target) && !btn.contains(e.target)) {
-        menu.classList.add('hidden');
-      }
-    });
+    if (btnConfirm) {
+      btnConfirm.addEventListener('click', async () => {
+        const selected = checks.filter(c => c.checked).map(c => c.dataset.category);
+        const wipeSecrets = !!(includeSecrets && includeSecrets.checked);
+        if (selected.length === 0 && !wipeSecrets) return;
 
-    const repositionIfOpen = () => {
-      if (!menu.classList.contains('hidden')) positionWsMenu();
-    };
-    window.addEventListener('resize', repositionIfOpen);
-    window.addEventListener('ocs-reposition-dropdowns', repositionIfOpen);
+        const originalText = btnConfirm.textContent;
+        btnConfirm.disabled = true;
+        btnConfirm.textContent = '⏳ იწმინდება...';
+
+        try {
+          if (backupFirst && backupFirst.checked) {
+            const bkResp = await apiFetch('/api/backup');
+            if (bkResp.ok) {
+              const bkData = await bkResp.json();
+              const blob = new Blob([JSON.stringify(bkData, null, 2)], { type: 'application/json' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `omnichart_pre_reset_backup_${new Date().toISOString().slice(0, 10)}.json`;
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              URL.revokeObjectURL(url);
+            }
+          }
+
+          const dbCatSet = new Set();
+          selected.forEach((cat) => {
+            if (['drawings', 'trades', 'alerts', 'workspaces', 'scripts'].includes(cat)) {
+              dbCatSet.add(cat);
+            } else if (cat === 'watchlist') {
+              dbCatSet.add('watchlist');
+              dbCatSet.add('datasets');
+            }
+          });
+
+          if (dbCatSet.size > 0) {
+            const resp = await apiFetch('/api/reset', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ categories: Array.from(dbCatSet), confirm: true })
+            });
+            if (!resp.ok) {
+              const errBody = await resp.json().catch(() => ({}));
+              throw new Error(errBody.error || `Reset HTTP ${resp.status}`);
+            }
+          }
+
+          // Clear matching browser storage keys
+          if (selected.includes('drawings')) {
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+              const k = localStorage.key(i);
+              if (k && k.startsWith('ocs.drawings.')) localStorage.removeItem(k);
+            }
+          }
+          if (selected.includes('trades')) {
+            localStorage.removeItem('ocs.trades');
+          }
+          if (selected.includes('alerts')) {
+            ['ocs.alerts', 'ocs.alert_history', 'ocs.apex_alert_seen'].forEach(k => localStorage.removeItem(k));
+          }
+          if (selected.includes('workspaces')) {
+            localStorage.removeItem('ocs.workspaces');
+          }
+          if (selected.includes('watchlist')) {
+            ['ocs.watchlist', 'ocs.watchlist_order', 'ocs.watchlist_seed_version'].forEach(k => localStorage.removeItem(k));
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+              const k = localStorage.key(i);
+              if (k && k.startsWith('ocs.dataset.')) localStorage.removeItem(k);
+            }
+          }
+          if (selected.includes('scripts')) {
+            ['ocs.scripts', 'ocs.indicator_presets'].forEach(k => localStorage.removeItem(k));
+          }
+          if (selected.includes('ai')) {
+            ['ocs.ai_chat_history', 'ocs.ai_custom_prompts', 'ocs.ai_selected_model'].forEach(k => localStorage.removeItem(k));
+          }
+          if (selected.includes('ui')) {
+            [
+              'ocs.theme',
+              'omnichart_theme',
+              'ocs.timezone_offset',
+              'ocs.pinned_tfs',
+              'ocs.dock_height',
+              'ocs.sidebar_width',
+              'ocs.default_btc_1w_v3',
+              'ocs.pwa_dismissed_at'
+            ].forEach(k => localStorage.removeItem(k));
+          }
+          if (wipeSecrets) {
+            [
+              '__venice_local_api_key',
+              '__venice_storage_mode',
+              'ocs.sync_token',
+              'ocs.sync_gist_id',
+              'ocs.sync_last',
+              'ocs.sync_auto',
+              'ocs.push_subs',
+              'ocs.push_subs_all'
+            ].forEach(k => localStorage.removeItem(k));
+            try { sessionStorage.removeItem('__venice_session_api_key'); } catch (_) {}
+          }
+
+          if (dialog.open) dialog.close();
+          showToast('🧹 მონაცემები წარმატებით დარესეტდა! გვერდი ახლდება…', 'success', 2000);
+          setTimeout(() => window.location.reload(), 450);
+        } catch (err) {
+          console.error('Data reset failed:', err);
+          showToast(`რესეტი ვერ მოხერხდა: ${err.message}`, 'error', 3500);
+          btnConfirm.disabled = false;
+          btnConfirm.textContent = originalText;
+        }
+      });
+    }
+  }
+
+  function setupWorkspacesManager() {
+    const btn = document.getElementById('btn-workspaces');
+    const menu = document.getElementById('menu-workspaces');
+    if (!menu) return;
+
+    if (btn) {
+      function positionWsMenu() {
+        const rect = btn.getBoundingClientRect();
+        const menuW = Math.min(320, window.innerWidth - 16);
+        menu.style.maxWidth = `${menuW}px`;
+        menu.style.top = `${Math.min(window.innerHeight - 140, rect.bottom + 6)}px`;
+        if (window.innerWidth <= 600) {
+          menu.style.left = `${Math.max(8, Math.round((window.innerWidth - menuW) / 2))}px`;
+          menu.style.right = 'auto';
+        } else {
+          menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8))}px`;
+          menu.style.right = 'auto';
+        }
+      }
+
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isHidden = menu.classList.contains('hidden');
+        closeAllDropdowns(menu);
+        if (isHidden) {
+          renderWorkspacesMenu();
+          menu.classList.remove('hidden');
+          positionWsMenu();
+        } else {
+          menu.classList.add('hidden');
+        }
+      });
+
+      window.addEventListener('click', (e) => {
+        if (menu && !menu.contains(e.target) && !btn.contains(e.target)) {
+          menu.classList.add('hidden');
+        }
+      });
+
+      const repositionIfOpen = () => {
+        if (!menu.classList.contains('hidden')) positionWsMenu();
+      };
+      window.addEventListener('resize', repositionIfOpen);
+      window.addEventListener('ocs-reposition-dropdowns', repositionIfOpen);
+    }
 
     const btnSaveCurrent = document.getElementById('btn-ws-save-current');
     if (btnSaveCurrent) {
@@ -3432,7 +3867,7 @@
         e.stopPropagation();
         saveWorkspacePanesState();
         showToast(`სესია "${state.activeWorkspaceName}" წარმატებით შეინახა!`, 'success');
-        menu.classList.add('hidden');
+        closeStudioDrawer();
       });
     }
 
@@ -3476,7 +3911,7 @@
           inputNew.value = '';
           showToast(`ახალი სესია "${saved.name}" შეიქმნა!`, 'success');
           await loadWorkspaces();
-          menu.classList.add('hidden');
+          closeStudioDrawer();
         } catch (err) {
           console.error('Error creating workspace:', err);
           showToast('სესიის შექმნა ვერ მოხერხდა', 'error');
@@ -3520,13 +3955,13 @@
               body: JSON.stringify({ id: ws.id })
             });
             await applyWorkspace(ws);
-            document.getElementById('menu-workspaces')?.classList.add('hidden');
+            closeStudioDrawer();
             showToast(`სესია გადაირთო: ${ws.name}`, 'info');
           } catch (err) {
             console.error('Activate workspace error:', err);
           }
         } else {
-          document.getElementById('menu-workspaces')?.classList.add('hidden');
+          closeStudioDrawer();
         }
       });
 
@@ -3649,7 +4084,7 @@
     if (btnOpenSync) {
       btnOpenSync.addEventListener('click', (e) => {
         e.stopPropagation();
-        document.getElementById('menu-workspaces')?.classList.add('hidden');
+        closeStudioDrawer(true);
         updateDialogFields();
         if (dialog) {
           if (typeof dialog.showModal === 'function') {
@@ -4992,7 +5427,7 @@
   }
 
   function portalDropdownMenusToBody() {
-    ['menu-tf-dropdown', 'menu-chart-type', 'menu-workspaces', 'menu-theme-switcher'].forEach(id => {
+    ['menu-tf-dropdown', 'menu-chart-type'].forEach(id => {
       const el = document.getElementById(id);
       if (el && el.parentElement !== document.body) {
         document.body.appendChild(el);
@@ -5004,9 +5439,7 @@
         !e.target.closest('.dropdown-menu') &&
         !e.target.closest('.dropdown-wrapper') &&
         !e.target.closest('#btn-tf-dropdown') &&
-        !e.target.closest('#btn-chart-type') &&
-        !e.target.closest('#btn-workspaces') &&
-        !e.target.closest('#btn-theme-switcher')
+        !e.target.closest('#btn-chart-type')
       ) {
         closeAllDropdowns();
       }
@@ -5137,6 +5570,18 @@
     document.querySelectorAll('.sb-panel').forEach(p => p.classList.remove('active'));
     targetTab.classList.add('active');
     targetPanel.classList.add('active');
+
+    const mobileTitleMap = {
+      watchlist: '📋 Watchlist',
+      indicators: 'ƒx ინდიკატორები და სესიები',
+      orderbook: '🧱 Order Book & Walls',
+      alerts: '🔔 Smart Alerts',
+      import: '📁 CSV / JSON იმპორტი'
+    };
+    const mobileTitleEl = document.getElementById('sidebar-mobile-title');
+    if (mobileTitleEl) {
+      mobileTitleEl.textContent = mobileTitleMap[tabName] || targetTab.textContent.trim();
+    }
 
     if (tabName === 'orderbook') {
       const activePane = state.panes[state.activeSlotIndex];
@@ -5344,39 +5789,51 @@
       });
     }
 
-    // Bar Replay Controls
+    // Bar Replay Controls (Drawer trigger + contextual header mini-bar)
     const btnReplayToggle = document.getElementById('btn-replay-toggle');
+    const replayActiveBar = document.getElementById('replay-active-bar');
     const btnReplayStep = document.getElementById('btn-replay-step');
     const btnReplayPlay = document.getElementById('btn-replay-play');
     const btnReplayJump = document.getElementById('btn-replay-jump');
+    const btnReplayExit = document.getElementById('btn-replay-exit');
 
-    btnReplayToggle.addEventListener('click', () => {
-      const activePane = state.panes[state.activeSlotIndex];
-      if (!activePane) return;
+    function exitReplayAll() {
       const visCount = state.layout === '1x1' ? 1 : (state.layout === '2x2' ? 4 : 2);
-      if (activePane.replayMode) {
-        state.panes.slice(0, visCount).forEach(p => { if (p && p.replayMode) p.exitReplay(); });
-        btnReplayStep.classList.add('hidden');
-        btnReplayPlay.classList.add('hidden');
-        if (btnReplayJump) btnReplayJump.classList.add('hidden');
-        btnReplayToggle.classList.remove('active');
-        clearInterval(state.replayTimer);
-        state.replayTimer = null;
-      } else {
-        state.panes.slice(0, visCount).forEach(p => {
-          if (!p) return;
-          p.enterReplay();
-          if (p !== activePane && activePane.candles?.length && p.candles?.length) {
-            const targetTime = activePane.candles[activePane.replayIndex]?.time;
-            if (targetTime) p.setReplayIndex(p.timeToBarIndex(targetTime));
-          }
-        });
-        btnReplayStep.classList.remove('hidden');
-        btnReplayPlay.classList.remove('hidden');
-        if (btnReplayJump) btnReplayJump.classList.remove('hidden');
-        btnReplayToggle.classList.add('active');
-      }
-    });
+      state.panes.slice(0, visCount).forEach(p => { if (p && p.replayMode) p.exitReplay(); });
+      if (replayActiveBar) replayActiveBar.classList.add('hidden');
+      if (btnReplayPlay) btnReplayPlay.textContent = '▶';
+      btnReplayToggle?.classList.remove('active');
+      clearInterval(state.replayTimer);
+      state.replayTimer = null;
+    }
+
+    if (btnReplayToggle) {
+      btnReplayToggle.addEventListener('click', () => {
+        const activePane = state.panes[state.activeSlotIndex];
+        if (!activePane) return;
+        const visCount = state.layout === '1x1' ? 1 : (state.layout === '2x2' ? 4 : 2);
+        if (activePane.replayMode) {
+          exitReplayAll();
+        } else {
+          state.panes.slice(0, visCount).forEach(p => {
+            if (!p) return;
+            p.enterReplay();
+            if (p !== activePane && activePane.candles?.length && p.candles?.length) {
+              const targetTime = activePane.candles[activePane.replayIndex]?.time;
+              if (targetTime) p.setReplayIndex(p.timeToBarIndex(targetTime));
+            }
+          });
+          if (replayActiveBar) replayActiveBar.classList.remove('hidden');
+          btnReplayToggle.classList.add('active');
+          closeStudioDrawer();
+          showToast('⏪ Bar Replay ჩაირთო — გამოიყენეთ ზედა პანელის კონტროლები', 'info', 2200);
+        }
+      });
+    }
+
+    if (btnReplayExit) {
+      btnReplayExit.addEventListener('click', exitReplayAll);
+    }
 
     if (btnReplayJump) {
       btnReplayJump.addEventListener('click', () => {
@@ -5902,6 +6359,14 @@
 
   // --- 7. Sidebar Panels: Watchlist, Orderbook & CSV Datasets ---
   function setupSidebar() {
+    const btnCloseMobileSidebar = document.getElementById('btn-close-mobile-sidebar');
+    if (btnCloseMobileSidebar) {
+      btnCloseMobileSidebar.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeAllMobileSheets();
+      });
+    }
+
     // Draggable Sidebar Resizer
     const sidebar = document.getElementById('studio-sidebar');
     const sidebarResizeHandle = document.getElementById('sidebar-resize-handle');

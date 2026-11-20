@@ -40,7 +40,7 @@ from backend.database import (
     update_paper_trade_levels, close_paper_trade, update_paper_trade_journal,
     get_alerts, add_alert, mark_alert_triggered, delete_alert,
     get_watchlist, add_watchlist_symbol, remove_watchlist_symbol, reorder_watchlist,
-    save_custom_dataset, export_full_backup, import_full_backup, _UNSET
+    save_custom_dataset, export_full_backup, import_full_backup, reset_studio_data, _UNSET
 )
 from backend.market_data import (
     get_klines, get_orderbook_walls, get_watchlist_tickers, parse_imported_candles,
@@ -521,6 +521,21 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             elif path == "/api/restore":
                 res = import_full_backup(body)
                 return self._send_json(res)
+
+            elif path == "/api/reset":
+                if not isinstance(body, dict) or body.get("confirm") is not True:
+                    return self._send_json(
+                        {"error": "Explicit confirm=true is required for data reset"},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                cats = body.get("categories")
+                if not isinstance(cats, list) or not cats:
+                    return self._send_json(
+                        {"error": "Non-empty categories list is required"},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                res = reset_studio_data(cats)
+                return self._send_json(res, extra_headers=[("Cache-Control", "no-store")])
 
             elif path == "/api/sync":
                 res, status = _handle_sync_data(body)
