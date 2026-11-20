@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=54">
+  <link rel="stylesheet" href="styles.css?v=55">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -106,6 +106,13 @@
         <button id="btn-replay-step" class="btn btn-icon btn-xs" type="button" title="Step 1 Bar Forward">⏩</button>
         <button id="btn-replay-play" class="btn btn-icon btn-xs" type="button" title="Auto Play Replay">▶</button>
         <button id="btn-replay-exit" class="btn btn-icon btn-xs replay-exit-btn" type="button" title="Exit Replay Mode">✕</button>
+      </div>
+
+      <div id="ws-dirty-header-bar" class="ws-dirty-header-bar hidden" role="group" aria-label="შეუნახავი სესიის ცვლილებები">
+        <span class="ws-dirty-dot" aria-hidden="true"></span>
+        <span id="lbl-hdr-dirty-ws" class="ws-dirty-name">Default</span>
+        <button id="btn-hdr-ws-save" class="btn btn-xs btn-ws-save-pill" type="button" title="მიმდინარე ცვლილებების შენახვა აქტიურ სესიაში">💾 შენახვა</button>
+        <button id="btn-hdr-ws-revert" class="btn btn-icon btn-xs ws-revert-pill-btn" type="button" title="შეუნახავი ცვლილებების გაუქმება (დაბრუნება)">↩</button>
       </div>
 
       <div class="toolbar-divider header-spacer-divider"></div>
@@ -1037,6 +1044,7 @@
             <span class="sb-ind-row-label" title="გლობალური სესიები (Workspaces)">💾 სესია</span>
             <select id="sb-workspace-select" class="form-select sb-ind-select" title="გლობალური სესიის გადართვა"></select>
             <button type="button" id="btn-sb-ws-save" class="btn-sb-mini" title="მიმდინარე სესიის შენახვა">💾</button>
+            <button type="button" id="btn-sb-ws-revert" class="btn-sb-mini hidden" title="შეუნახავი ცვლილებების გაუქმება (დაბრუნება)">↩</button>
             <button type="button" id="btn-sb-ws-new" class="btn-sb-mini" title="ახალი სესიის შექმნა">＋</button>
           </div>
           <div class="sb-ind-presets-wrap">
@@ -2196,14 +2204,27 @@
               <span class="drawer-active-badge" id="active-workspace-label">Default Pro Workspace</span>
             </div>
             <div class="ws-menu-header drawer-ws-actions">
-              <span class="ws-menu-title">აქტიური სესია</span>
-              <button class="btn btn-xs btn-accent" id="btn-ws-save-current" type="button" title="მიმდინარე მდგომარეობის შენახვა">💾 შენახვა</button>
+              <div class="drawer-ws-status-left">
+                <span class="ws-menu-title">აქტიური სესია</span>
+                <span id="ws-dirty-badge" class="ws-dirty-badge hidden">● შეუნახავი</span>
+              </div>
+              <div class="drawer-ws-btn-group">
+                <button class="btn btn-xs btn-toolbar hidden" id="btn-ws-revert" type="button" title="შეუნახავი ცვლილებების გაუქმება (დაბრუნება)">↩</button>
+                <button class="btn btn-xs btn-accent" id="btn-ws-save-current" type="button" title="მიმდინარე მდგომარეობის შენახვა">💾 შენახვა</button>
+              </div>
             </div>
             <div class="ws-list drawer-ws-list" id="ws-menu-list"></div>
             <div class="ws-menu-create">
               <input type="text" id="input-new-ws-name" class="form-input ws-name-input" placeholder="ახალი სესიის სახელი..." maxlength="40" />
               <button class="btn btn-xs btn-primary" id="btn-ws-create-new" type="button">+ ახალი</button>
             </div>
+            <label class="drawer-autosave-row" for="toggle-ws-autosave">
+              <div class="drawer-autosave-text">
+                <strong>ავტო-შენახვა (Auto-Save)</strong>
+                <small id="lbl-ws-autosave-hint">გამორთულია — ექსპერიმენტები არ გადაეწერება სესიას</small>
+              </div>
+              <input type="checkbox" id="toggle-ws-autosave" class="drawer-switch-input">
+            </label>
           </section>
 
           <!-- 2. Layout & Multi-Chart Sync -->
@@ -2522,10 +2543,10 @@
   </dialog>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=54"></script>
-  <script src="chart_engine.js?v=54"></script>
-  <script src="app.js?v=54"></script>
-  <script src="pro_features.js?v=54"></script>
-  <script src="venice_ai.js?v=54"></script>
+  <script src="indicators_engine.js?v=55"></script>
+  <script src="chart_engine.js?v=55"></script>
+  <script src="app.js?v=55"></script>
+  <script src="pro_features.js?v=55"></script>
+  <script src="venice_ai.js?v=55"></script>
 </body>
 </html>

@@ -2,18 +2,18 @@
  * OmniChart Studio - Service Worker for PWA (Offline & Fast App Shell Loading)
  */
 
-const CACHE_NAME = 'omnichart-pwa-v54';
-const API_CACHE_NAME = 'omnichart-api-v54';
+const CACHE_NAME = 'omnichart-pwa-v55';
+const API_CACHE_NAME = 'omnichart-api-v55';
 const API_CACHE_MAX_ENTRIES = 80;
 const STATIC_ASSETS = [
   '/',
   '/index.html',
-  '/styles.css?v=54',
-  '/app.js?v=54',
-  '/chart_engine.js?v=54',
-  '/indicators_engine.js?v=54',
-  '/pro_features.js?v=54',
-  '/venice_ai.js?v=54',
+  '/styles.css?v=55',
+  '/app.js?v=55',
+  '/chart_engine.js?v=55',
+  '/indicators_engine.js?v=55',
+  '/pro_features.js?v=55',
+  '/venice_ai.js?v=55',
   '/manifest.json',
   '/icons/icon.svg',
   '/icons/icon-192.png',

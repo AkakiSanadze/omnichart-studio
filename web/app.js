@@ -128,6 +128,10 @@
     activeWorkspaceId: null,
     activeWorkspaceName: 'Default Pro Workspace',
     workspacesList: [],
+    wsAutoSave: localStorage.getItem('ocs.ws_autosave') === 'true',
+    wsDirty: false,
+    _isApplyingWorkspace: false,
+    _savedWorkspaceFingerprint: null,
     obMode: 'split', // 'split' | 'bids' | 'asks' | 'walls'
     obVenue: 'spot', // 'spot' | 'futures' | 'all'
     obTickSize: 'auto',
@@ -1315,28 +1319,39 @@
           return makeJsonResponse({ success: list.length < beforeLen, id: wsId });
         }
         if (method === 'POST') {
-          const payload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
+          const rawPayload = typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
+          const payload = JSON.parse(JSON.stringify(rawPayload));
+          payload.name = String(payload.name || 'Default Pro Workspace').trim() || 'Default Pro Workspace';
           let list = safeGetJSON('ocs.workspaces', []);
+          let existingIdx = payload.id ? list.findIndex(w => w.id === payload.id) : -1;
+          if (existingIdx < 0 && !payload.id) {
+            const dup = list.find(w => (w.name || '').trim().toLowerCase() === payload.name.toLowerCase());
+            if (dup) {
+              return makeJsonResponse({ error: `Workspace name '${payload.name}' already exists` }, 400);
+            }
+          } else if (existingIdx >= 0) {
+            const conflict = list.find((w, i) => i !== existingIdx && (w.name || '').trim().toLowerCase() === payload.name.toLowerCase());
+            if (conflict) {
+              return makeJsonResponse({ error: `Workspace name '${payload.name}' already exists` }, 400);
+            }
+          }
           if (payload.isActive) {
             list.forEach(w => w.isActive = false);
           }
           let savedWs;
-          if (payload.id) {
-            const idx = list.findIndex(w => w.id === payload.id);
-            if (idx >= 0) {
-              list[idx] = { ...list[idx], ...payload, updatedAt: new Date().toISOString() };
-              savedWs = list[idx];
-            } else {
-              savedWs = { ...payload, updatedAt: new Date().toISOString() };
-              list.push(savedWs);
-            }
+          if (existingIdx >= 0) {
+            list[existingIdx] = { ...list[existingIdx], ...payload, updatedAt: new Date().toISOString() };
+            savedWs = list[existingIdx];
+          } else if (payload.id) {
+            savedWs = { ...payload, updatedAt: new Date().toISOString() };
+            list.push(savedWs);
           } else {
             const newId = list.length > 0 ? Math.max(...list.map(w => w.id || 0)) + 1 : 1;
             savedWs = { ...payload, id: newId, updatedAt: new Date().toISOString() };
             list.push(savedWs);
           }
           safeSetItem('ocs.workspaces', JSON.stringify(list));
-          return makeJsonResponse(savedWs);
+          return makeJsonResponse(JSON.parse(JSON.stringify(savedWs)));
         }
       }
 
@@ -3313,55 +3328,309 @@
 
   // --- Sessions / Workspaces Persistence & Manager ---
   let _saveWsTimeout = null;
-  function saveWorkspacePanesState() {
-    if (_saveWsTimeout) clearTimeout(_saveWsTimeout);
-    _saveWsTimeout = setTimeout(async () => {
-      try {
-        const panesData = state.panes.map((p, idx) => {
-          const cfg = state.paneConfigs[idx] || {};
-          return {
-            paneIndex: idx,
-            symbol: p.options.symbol || cfg.symbol || 'BTCUSDT',
-            interval: p.options.interval || cfg.interval || '1W',
-            chartType: p.options.chartType || cfg.chartType || 'candles',
-            scaleMode: p.options.scaleMode || 'normal',
-            showVolume: p.options.showVolume !== undefined ? p.options.showVolume : true,
-            showVpvr: p.options.showVpvr !== undefined ? p.options.showVpvr : false,
-            showOrderbookWalls: p.options.showOrderbookWalls !== undefined ? p.options.showOrderbookWalls : false,
-            showTradeLines: p.options.showTradeLines !== undefined ? p.options.showTradeLines : true,
-            indicators: p.indicators || cfg.indicators || []
-          };
-        });
 
-        const payload = {
-          id: state.activeWorkspaceId,
-          name: state.activeWorkspaceName || 'Default Pro Workspace',
-          layout: state.layout,
-          syncCrosshair: state.syncCrosshair,
-          syncSymbol: state.syncSymbol,
-          syncTimeframe: state.syncTimeframe,
-          panes: panesData,
-          isActive: true
-        };
+  function cancelPendingWorkspaceSave() {
+    if (_saveWsTimeout) {
+      clearTimeout(_saveWsTimeout);
+      _saveWsTimeout = null;
+    }
+  }
 
-        const resp = await apiFetch('/api/workspaces', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+  function buildWorkspaceSnapshot() {
+    const panesData = state.panes.map((p, idx) => {
+      const cfg = state.paneConfigs[idx] || {};
+      const opts = p?.options || {};
+      const inds = Array.isArray(p?.indicators) ? p.indicators : (Array.isArray(cfg.indicators) ? cfg.indicators : []);
+      return {
+        paneIndex: idx,
+        symbol: opts.symbol || cfg.symbol || 'BTCUSDT',
+        interval: opts.interval || cfg.interval || '1W',
+        chartType: opts.chartType || cfg.chartType || 'candles',
+        scaleMode: opts.scaleMode || cfg.scaleMode || 'normal',
+        showVolume: opts.showVolume !== undefined ? !!opts.showVolume : (cfg.showVolume !== undefined ? !!cfg.showVolume : true),
+        showVpvr: opts.showVpvr !== undefined ? !!opts.showVpvr : !!cfg.showVpvr,
+        showOrderbookWalls: opts.showOrderbookWalls !== undefined ? !!opts.showOrderbookWalls : !!cfg.showOrderbookWalls,
+        showTradeLines: opts.showTradeLines !== undefined ? !!opts.showTradeLines : (cfg.showTradeLines !== undefined ? !!cfg.showTradeLines : true),
+        indicators: JSON.parse(JSON.stringify(inds))
+      };
+    });
+
+    return {
+      layout: state.layout || '1x1',
+      syncCrosshair: !!state.syncCrosshair,
+      syncSymbol: !!state.syncSymbol,
+      syncTimeframe: !!state.syncTimeframe,
+      panes: panesData
+    };
+  }
+
+  function serializeWorkspaceSnapshot(snap) {
+    if (!snap) return '';
+    const normPanes = (snap.panes || []).map((p, idx) => ({
+      paneIndex: idx,
+      symbol: String(p.symbol || 'BTCUSDT').toUpperCase(),
+      interval: String(p.interval || '1W'),
+      chartType: String(p.chartType || 'candles'),
+      scaleMode: String(p.scaleMode || 'normal'),
+      showVolume: !!p.showVolume,
+      showVpvr: !!p.showVpvr,
+      showOrderbookWalls: !!p.showOrderbookWalls,
+      showTradeLines: p.showTradeLines !== undefined ? !!p.showTradeLines : true,
+      indicators: (Array.isArray(p.indicators) ? p.indicators : [])
+        .filter(ind => ind && ind.enabled !== false)
+        .map(ind => ({
+          mappingId: ind.mappingId || null,
+          type: String(ind.type || '').toUpperCase(),
+          name: ind.name || null,
+          overlay: ind.overlay !== false,
+          hidden: !!ind.hidden,
+          params: ind.params || {}
+        }))
+    }));
+    return JSON.stringify({
+      layout: snap.layout || '1x1',
+      syncCrosshair: !!snap.syncCrosshair,
+      syncSymbol: !!snap.syncSymbol,
+      syncTimeframe: !!snap.syncTimeframe,
+      panes: normPanes
+    });
+  }
+
+  function updateWorkspaceDirtyState() {
+    if (state._isApplyingWorkspace) {
+      state.wsDirty = false;
+    } else if (state._savedWorkspaceFingerprint === null) {
+      state.wsDirty = false;
+    } else {
+      const curFp = serializeWorkspaceSnapshot(buildWorkspaceSnapshot());
+      state.wsDirty = (curFp !== state._savedWorkspaceFingerprint);
+    }
+
+    const showUnsaved = !!(state.wsDirty && !state.wsAutoSave);
+    const hdrBar = document.getElementById('ws-dirty-header-bar');
+    const hdrLbl = document.getElementById('lbl-hdr-dirty-ws');
+    if (hdrBar) hdrBar.classList.toggle('hidden', !showUnsaved);
+    if (hdrLbl) hdrLbl.textContent = state.activeWorkspaceName || 'Workspace';
+
+    const dirtyBadge = document.getElementById('ws-dirty-badge');
+    if (dirtyBadge) dirtyBadge.classList.toggle('hidden', !showUnsaved);
+
+    const btnDrawerSave = document.getElementById('btn-ws-save-current');
+    if (btnDrawerSave) btnDrawerSave.classList.toggle('is-ws-dirty', showUnsaved);
+
+    const btnDrawerRevert = document.getElementById('btn-ws-revert');
+    if (btnDrawerRevert) btnDrawerRevert.classList.toggle('hidden', !showUnsaved);
+
+    const btnSbSave = document.getElementById('btn-sb-ws-save');
+    if (btnSbSave) btnSbSave.classList.toggle('is-ws-dirty', showUnsaved);
+
+    const btnSbRevert = document.getElementById('btn-sb-ws-revert');
+    if (btnSbRevert) btnSbRevert.classList.toggle('hidden', !showUnsaved);
+
+    const toggleAuto = document.getElementById('toggle-ws-autosave');
+    const hintAuto = document.getElementById('lbl-ws-autosave-hint');
+    if (toggleAuto) toggleAuto.checked = !!state.wsAutoSave;
+    if (hintAuto) {
+      hintAuto.textContent = state.wsAutoSave
+        ? 'ჩართულია — ყველა ცვლილება ავტომატურად იწერება აქტიურ სესიაში'
+        : 'გამორთულია — ექსპერიმენტები არ გადაეწერება სესიას';
+    }
+  }
+
+  function upsertWorkspaceInList(savedWs) {
+    if (!savedWs || !savedWs.id) return;
+    const clone = JSON.parse(JSON.stringify(savedWs));
+    clone.isActive = true;
+    const list = Array.isArray(state.workspacesList) ? state.workspacesList : [];
+    list.forEach(w => { w.isActive = false; });
+    const idx = list.findIndex(w => w.id === clone.id);
+    if (idx >= 0) {
+      list[idx] = clone;
+    } else {
+      list.push(clone);
+    }
+    state.workspacesList = list;
+  }
+
+  async function persistActiveWorkspaceNow() {
+    const snap = buildWorkspaceSnapshot();
+    const payload = {
+      id: state.activeWorkspaceId,
+      name: state.activeWorkspaceName || 'Default Pro Workspace',
+      ...snap,
+      isActive: true
+    };
+    const resp = await apiFetch('/api/workspaces', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!resp.ok) {
+      const errBody = await resp.json().catch(() => ({}));
+      throw new Error(errBody.error || `Save failed (${resp.status})`);
+    }
+    const res = await resp.json();
+    const savedId = res?.id || state.activeWorkspaceId;
+    const savedName = res?.name || payload.name;
+    state.activeWorkspaceId = savedId;
+    state.activeWorkspaceName = savedName;
+    const label = document.getElementById('active-workspace-label');
+    if (label) label.textContent = savedName;
+
+    upsertWorkspaceInList({
+      id: savedId,
+      name: savedName,
+      isActive: true,
+      updatedAt: res?.updatedAt || new Date().toISOString(),
+      ...snap
+    });
+    state._savedWorkspaceFingerprint = serializeWorkspaceSnapshot(snap);
+    updateWorkspaceDirtyState();
+    renderWorkspacesMenu();
+    return res;
+  }
+
+  function saveWorkspacePanesState(opts = {}) {
+    const force = !!opts.force;
+    const immediate = !!opts.immediate;
+    if (state._isApplyingWorkspace) return Promise.resolve(false);
+
+    updateWorkspaceDirtyState();
+    if (!force && !state.wsAutoSave) {
+      return Promise.resolve(false);
+    }
+
+    cancelPendingWorkspaceSave();
+    if (immediate) {
+      return persistActiveWorkspaceNow()
+        .then(() => true)
+        .catch(e => {
+          console.error('Save workspace error:', e);
+          if (force) showToast(`სესიის შენახვა ვერ მოხერხდა: ${e.message}`, 'error');
+          return false;
         });
-        if (resp.ok) {
-          const res = await resp.json();
-          if (res && res.id) {
-            state.activeWorkspaceId = res.id;
-            state.activeWorkspaceName = res.name;
-            const label = document.getElementById('active-workspace-label');
-            if (label) label.textContent = res.name;
-          }
+    }
+
+    return new Promise((resolve) => {
+      _saveWsTimeout = setTimeout(async () => {
+        _saveWsTimeout = null;
+        if (state._isApplyingWorkspace) return resolve(false);
+        try {
+          await persistActiveWorkspaceNow();
+          resolve(true);
+        } catch (e) {
+          console.warn('Auto-save workspace error:', e);
+          resolve(false);
         }
-      } catch (e) {
-        console.warn('Auto-save workspace error:', e);
+      }, 300);
+    });
+  }
+
+  async function switchWorkspace(wsId) {
+    cancelPendingWorkspaceSave();
+    try {
+      await apiFetch('/api/workspaces/activate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: wsId })
+      });
+      // Always fetch fresh snapshots from storage so switching never uses stale memory
+      const resp = await apiFetch('/api/workspaces');
+      const freshList = await resp.json();
+      if (Array.isArray(freshList) && freshList.length > 0) {
+        state.workspacesList = freshList;
       }
-    }, 300);
+      const target = (state.workspacesList || []).find(w => String(w.id) === String(wsId));
+      if (!target) {
+        showToast('არჩეული სესია ვერ მოიძებნა', 'error');
+        return false;
+      }
+      await applyWorkspace(target);
+      renderWorkspacesMenu();
+      showToast(`სესია გადაირთო: ${target.name}`, 'info', 2000);
+      return true;
+    } catch (err) {
+      console.error('Switch workspace error:', err);
+      showToast('სესიაზე გადართვა ვერ მოხერხდა', 'error');
+      return false;
+    }
+  }
+
+  async function createWorkspaceFromCurrent(rawName) {
+    const name = String(rawName || '').trim();
+    if (!name) {
+      showToast('გთხოვთ შეიყვანოთ სესიის სახელი', 'error');
+      return null;
+    }
+    const existsDup = (state.workspacesList || []).some(
+      w => String(w.name || '').trim().toLowerCase() === name.toLowerCase()
+    );
+    if (existsDup) {
+      showToast(`სესია სახელით "${name}" უკვე არსებობს — სცადეთ სხვა სახელი`, 'error', 3000);
+      return null;
+    }
+
+    // Cancel any pending debounce so the previous session is never overwritten
+    cancelPendingWorkspaceSave();
+    const snap = buildWorkspaceSnapshot();
+    try {
+      const resp = await apiFetch('/api/workspaces', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          ...snap,
+          isActive: true
+        })
+      });
+      const body = await resp.json();
+      if (!resp.ok) {
+        throw new Error(body.error || `HTTP ${resp.status}`);
+      }
+      const listResp = await apiFetch('/api/workspaces');
+      const freshList = await listResp.json();
+      if (Array.isArray(freshList) && freshList.length > 0) {
+        state.workspacesList = freshList;
+      } else {
+        upsertWorkspaceInList({ id: body.id, name: body.name || name, isActive: true, ...snap });
+      }
+      state.activeWorkspaceId = body.id;
+      state.activeWorkspaceName = body.name || name;
+      const label = document.getElementById('active-workspace-label');
+      if (label) label.textContent = state.activeWorkspaceName;
+      state._savedWorkspaceFingerprint = serializeWorkspaceSnapshot(snap);
+      updateWorkspaceDirtyState();
+      renderWorkspacesMenu();
+      showToast(`ახალი სესია "${state.activeWorkspaceName}" შეიქმნა!`, 'success', 2200);
+      return body;
+    } catch (err) {
+      console.error('Error creating workspace:', err);
+      showToast(`სესიის შექმნა ვერ მოხერხდა: ${err.message}`, 'error', 3000);
+      return null;
+    }
+  }
+
+  async function revertActiveWorkspace() {
+    cancelPendingWorkspaceSave();
+    try {
+      const resp = await apiFetch('/api/workspaces');
+      const freshList = await resp.json();
+      if (Array.isArray(freshList) && freshList.length > 0) {
+        state.workspacesList = freshList;
+      }
+      const saved = (state.workspacesList || []).find(w => String(w.id) === String(state.activeWorkspaceId))
+        || (state.workspacesList || []).find(w => w.isActive)
+        || state.workspacesList[0];
+      if (!saved) return false;
+      await applyWorkspace(saved);
+      renderWorkspacesMenu();
+      showToast(`↩ დაბრუნდა შენახული სესია: ${saved.name}`, 'info', 2000);
+      return true;
+    } catch (err) {
+      console.error('Revert workspace error:', err);
+      showToast('სესიის დაბრუნება ვერ მოხერხდა', 'error');
+      return false;
+    }
   }
 
   function syncSidebarWorkspaceSelect() {
@@ -3379,72 +3648,95 @@
 
   async function applyWorkspace(ws) {
     if (!ws) return;
-    state.activeWorkspaceId = ws.id;
-    state.activeWorkspaceName = ws.name || 'Default Pro Workspace';
+    cancelPendingWorkspaceSave();
+    state._isApplyingWorkspace = true;
+    try {
+      state.activeWorkspaceId = ws.id;
+      state.activeWorkspaceName = ws.name || 'Default Pro Workspace';
 
-    const label = document.getElementById('active-workspace-label');
-    if (label) label.textContent = state.activeWorkspaceName;
+      const label = document.getElementById('active-workspace-label');
+      if (label) label.textContent = state.activeWorkspaceName;
 
-    state.syncCrosshair = ws.syncCrosshair !== undefined ? !!ws.syncCrosshair : true;
-    state.syncSymbol = ws.syncSymbol !== undefined ? !!ws.syncSymbol : false;
-    state.syncTimeframe = ws.syncTimeframe !== undefined ? !!ws.syncTimeframe : false;
+      state.syncCrosshair = ws.syncCrosshair !== undefined ? !!ws.syncCrosshair : true;
+      state.syncSymbol = ws.syncSymbol !== undefined ? !!ws.syncSymbol : false;
+      state.syncTimeframe = ws.syncTimeframe !== undefined ? !!ws.syncTimeframe : false;
 
-    const chkCrosshair = document.getElementById('sync-crosshair');
-    if (chkCrosshair) chkCrosshair.checked = state.syncCrosshair;
-    const chkSymbol = document.getElementById('sync-symbol');
-    if (chkSymbol) chkSymbol.checked = state.syncSymbol;
-    const chkTF = document.getElementById('sync-tf');
-    if (chkTF) chkTF.checked = state.syncTimeframe;
+      const chkCrosshair = document.getElementById('sync-crosshair');
+      if (chkCrosshair) chkCrosshair.checked = state.syncCrosshair;
+      const chkSymbol = document.getElementById('sync-symbol');
+      if (chkSymbol) chkSymbol.checked = state.syncSymbol;
+      const chkTF = document.getElementById('sync-tf');
+      if (chkTF) chkTF.checked = state.syncTimeframe;
 
-    if (Array.isArray(ws.panes) && ws.panes.length > 0) {
-      ws.panes.forEach((p, idx) => {
-        if (!state.paneConfigs[idx]) state.paneConfigs[idx] = {};
-        state.paneConfigs[idx].symbol = p.symbol || 'BTCUSDT';
-        state.paneConfigs[idx].interval = p.interval || '1W';
-        state.paneConfigs[idx].chartType = p.chartType || 'candles';
-        state.paneConfigs[idx].scaleMode = p.scaleMode || 'normal';
-        state.paneConfigs[idx].showVolume = p.showVolume !== undefined ? p.showVolume : true;
-        state.paneConfigs[idx].showVpvr = p.showVpvr !== undefined ? p.showVpvr : false;
-        state.paneConfigs[idx].showOrderbookWalls = p.showOrderbookWalls !== undefined ? p.showOrderbookWalls : false;
-        state.paneConfigs[idx].indicators = Array.isArray(p.indicators) ? p.indicators : [];
-      });
-    }
-
-    setLayout(ws.layout || '1x1', { skipLoad: true });
-
-    const visCount = state.layout === '1x1' ? 1 : (state.layout === '2x2' ? 4 : 2);
-    state.panes.forEach((pane, idx) => {
-      const cfg = state.paneConfigs[idx];
-      if (cfg) {
-        pane.options.symbol = cfg.symbol || pane.options.symbol;
-        pane.options.interval = cfg.interval || pane.options.interval;
-        pane.options.chartType = cfg.chartType || pane.options.chartType;
-        pane.options.scaleMode = cfg.scaleMode || pane.options.scaleMode;
-        pane.options.showVolume = cfg.showVolume !== undefined ? cfg.showVolume : pane.options.showVolume;
-        pane.options.showVpvr = cfg.showVpvr !== undefined ? cfg.showVpvr : pane.options.showVpvr;
-        pane.options.showOrderbookWalls = cfg.showOrderbookWalls !== undefined ? cfg.showOrderbookWalls : pane.options.showOrderbookWalls;
-        if (cfg.indicators) {
-          pane.indicators = JSON.parse(JSON.stringify(cfg.indicators));
-        }
-        if (idx < visCount) {
-          loadPaneData(pane, true);
-        } else {
-          disconnectLiveStream(pane);
-        }
+      if (Array.isArray(ws.panes) && ws.panes.length > 0) {
+        ws.panes.forEach((p, idx) => {
+          if (!state.paneConfigs[idx]) state.paneConfigs[idx] = {};
+          state.paneConfigs[idx].symbol = p.symbol || 'BTCUSDT';
+          state.paneConfigs[idx].interval = p.interval || '1W';
+          state.paneConfigs[idx].chartType = p.chartType || 'candles';
+          state.paneConfigs[idx].scaleMode = p.scaleMode || 'normal';
+          state.paneConfigs[idx].showVolume = p.showVolume !== undefined ? !!p.showVolume : true;
+          state.paneConfigs[idx].showVpvr = p.showVpvr !== undefined ? !!p.showVpvr : false;
+          state.paneConfigs[idx].showOrderbookWalls = p.showOrderbookWalls !== undefined ? !!p.showOrderbookWalls : false;
+          state.paneConfigs[idx].showTradeLines = p.showTradeLines !== undefined ? !!p.showTradeLines : true;
+          state.paneConfigs[idx].indicators = JSON.parse(JSON.stringify(Array.isArray(p.indicators) ? p.indicators : []));
+        });
       }
-    });
 
-    const activePane = state.panes[state.activeSlotIndex] || state.panes[0];
-    if (activePane) {
-      syncActivePaneHeader(activePane);
-    }
-    if (typeof state._syncMaximizeChartBtn === 'function') {
-      state._syncMaximizeChartBtn();
-    }
-    renderTimeframeBar();
-    syncSidebarWorkspaceSelect();
-    if (typeof syncIndicatorModalFn === 'function') {
-      syncIndicatorModalFn();
+      setLayout(ws.layout || '1x1', { skipLoad: true });
+
+      const visCount = state.layout === '1x1' ? 1 : (state.layout === '2x2' ? 4 : 2);
+      state.panes.forEach((pane, idx) => {
+        const cfg = state.paneConfigs[idx];
+        if (cfg) {
+          const prevSym = pane.options.symbol;
+          const prevTf = pane.options.interval;
+          pane.options.symbol = cfg.symbol || pane.options.symbol;
+          pane.options.interval = cfg.interval || pane.options.interval;
+          pane.options.chartType = cfg.chartType || pane.options.chartType;
+          pane.options.scaleMode = cfg.scaleMode || pane.options.scaleMode;
+          pane.options.showVolume = cfg.showVolume !== undefined ? !!cfg.showVolume : pane.options.showVolume;
+          pane.options.showVpvr = cfg.showVpvr !== undefined ? !!cfg.showVpvr : pane.options.showVpvr;
+          pane.options.showOrderbookWalls = cfg.showOrderbookWalls !== undefined ? !!cfg.showOrderbookWalls : pane.options.showOrderbookWalls;
+          pane.options.showTradeLines = cfg.showTradeLines !== undefined ? !!cfg.showTradeLines : pane.options.showTradeLines;
+          pane.options.hideVolume = false;
+          pane.options.hideVpvr = false;
+          pane.options.hideOrderbookWalls = false;
+          if (cfg.indicators) {
+            pane.indicators = JSON.parse(JSON.stringify(cfg.indicators));
+          }
+          if (typeof pane.invalidateIndicatorCache === 'function') {
+            pane.invalidateIndicatorCache();
+          }
+          if (idx < visCount) {
+            const symOrTfChanged = (prevSym !== pane.options.symbol || prevTf !== pane.options.interval || !pane.candles || pane.candles.length === 0);
+            if (!symOrTfChanged && pane.candles?.length) {
+              pane.render();
+            }
+            loadPaneData(pane, symOrTfChanged);
+          } else {
+            disconnectLiveStream(pane);
+          }
+        }
+      });
+
+      const activePane = state.panes[state.activeSlotIndex] || state.panes[0];
+      if (activePane) {
+        syncActivePaneHeader(activePane);
+        document.getElementById('btn-ob-chart-walls')?.classList.toggle('active', !!activePane.options.showOrderbookWalls);
+      }
+      if (typeof state._syncMaximizeChartBtn === 'function') {
+        state._syncMaximizeChartBtn();
+      }
+      renderTimeframeBar();
+      syncSidebarWorkspaceSelect();
+      if (typeof syncIndicatorModalFn === 'function') {
+        syncIndicatorModalFn();
+      }
+    } finally {
+      state._isApplyingWorkspace = false;
+      state._savedWorkspaceFingerprint = serializeWorkspaceSnapshot(buildWorkspaceSnapshot());
+      updateWorkspaceDirtyState();
     }
   }
 
@@ -3785,7 +4077,8 @@
               'ocs.dock_height',
               'ocs.sidebar_width',
               'ocs.default_btc_1w_v3',
-              'ocs.pwa_dismissed_at'
+              'ocs.pwa_dismissed_at',
+              'ocs.ws_autosave'
             ].forEach(k => localStorage.removeItem(k));
           }
           if (wipeSecrets) {
@@ -3865,56 +4158,73 @@
     if (btnSaveCurrent) {
       btnSaveCurrent.addEventListener('click', async (e) => {
         e.stopPropagation();
-        saveWorkspacePanesState();
-        showToast(`სესია "${state.activeWorkspaceName}" წარმატებით შეინახა!`, 'success');
+        const ok = await saveWorkspacePanesState({ force: true, immediate: true });
+        if (ok) {
+          showToast(`სესია "${state.activeWorkspaceName}" წარმატებით შეინახა!`, 'success');
+          closeStudioDrawer();
+        }
+      });
+    }
+
+    const btnHdrSave = document.getElementById('btn-hdr-ws-save');
+    if (btnHdrSave) {
+      btnHdrSave.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const ok = await saveWorkspacePanesState({ force: true, immediate: true });
+        if (ok) {
+          showToast(`სესია "${state.activeWorkspaceName}" წარმატებით შეინახა!`, 'success', 1800);
+        }
+      });
+    }
+
+    const btnDrawerRevert = document.getElementById('btn-ws-revert');
+    if (btnDrawerRevert) {
+      btnDrawerRevert.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await revertActiveWorkspace();
         closeStudioDrawer();
       });
     }
+
+    const btnHdrRevert = document.getElementById('btn-hdr-ws-revert');
+    if (btnHdrRevert) {
+      btnHdrRevert.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await revertActiveWorkspace();
+      });
+    }
+
+    const toggleAutoSave = document.getElementById('toggle-ws-autosave');
+    if (toggleAutoSave) {
+      toggleAutoSave.checked = !!state.wsAutoSave;
+      toggleAutoSave.addEventListener('change', async () => {
+        state.wsAutoSave = !!toggleAutoSave.checked;
+        safeSetItem('ocs.ws_autosave', state.wsAutoSave ? 'true' : 'false');
+        if (state.wsAutoSave && state.wsDirty) {
+          await saveWorkspacePanesState({ force: true, immediate: true });
+        } else {
+          updateWorkspaceDirtyState();
+        }
+        showToast(
+          state.wsAutoSave
+            ? 'ავტო-შენახვა ჩაირთო'
+            : 'ავტო-შენახვა გამოირთო — შეგიძლიათ უსაფრთხოდ ექსპერიმენტირება',
+          'info',
+          2200
+        );
+      });
+    }
+    updateWorkspaceDirtyState();
 
     const btnCreateNew = document.getElementById('btn-ws-create-new');
     const inputNew = document.getElementById('input-new-ws-name');
     if (btnCreateNew && inputNew) {
       const handleCreate = async (e) => {
         e.stopPropagation();
-        const name = (inputNew.value || '').trim();
-        if (!name) {
-          showToast('გთხოვთ შეიყვანოთ სესიის სახელი', 'error');
-          return;
-        }
-        const panesData = state.panes.map((p, idx) => ({
-          paneIndex: idx,
-          symbol: p.options.symbol,
-          interval: p.options.interval,
-          chartType: p.options.chartType,
-          scaleMode: p.options.scaleMode,
-          showVolume: p.options.showVolume,
-          showVpvr: p.options.showVpvr,
-          showOrderbookWalls: p.options.showOrderbookWalls,
-          showTradeLines: p.options.showTradeLines,
-          indicators: p.indicators
-        }));
-        try {
-          const resp = await apiFetch('/api/workspaces', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              name,
-              layout: state.layout,
-              syncCrosshair: state.syncCrosshair,
-              syncSymbol: state.syncSymbol,
-              syncTimeframe: state.syncTimeframe,
-              panes: panesData,
-              isActive: true
-            })
-          });
-          const saved = await resp.json();
+        const created = await createWorkspaceFromCurrent(inputNew.value);
+        if (created) {
           inputNew.value = '';
-          showToast(`ახალი სესია "${saved.name}" შეიქმნა!`, 'success');
-          await loadWorkspaces();
           closeStudioDrawer();
-        } catch (err) {
-          console.error('Error creating workspace:', err);
-          showToast('სესიის შექმნა ვერ მოხერხდა', 'error');
         }
       };
 
@@ -3948,21 +4258,9 @@
       item.addEventListener('click', async (e) => {
         if (e.target.closest('.ws-item-actions, button')) return;
         if (ws.id !== state.activeWorkspaceId) {
-          try {
-            await apiFetch('/api/workspaces/activate', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: ws.id })
-            });
-            await applyWorkspace(ws);
-            closeStudioDrawer();
-            showToast(`სესია გადაირთო: ${ws.name}`, 'info');
-          } catch (err) {
-            console.error('Activate workspace error:', err);
-          }
-        } else {
-          closeStudioDrawer();
+          await switchWorkspace(ws.id);
         }
+        closeStudioDrawer();
       });
 
       const btnRename = item.querySelector('.btn-rename-ws');
@@ -3970,17 +4268,38 @@
         btnRename.addEventListener('click', async (e) => {
           e.stopPropagation();
           const newName = prompt('შეიყვანეთ ახალი სახელი სესიისთვის:', ws.name);
-          if (newName && newName.trim() && newName.trim() !== ws.name) {
+          const trimmed = newName ? newName.trim() : '';
+          if (trimmed && trimmed !== ws.name) {
+            const dup = (state.workspacesList || []).some(
+              other => other.id !== ws.id && String(other.name || '').trim().toLowerCase() === trimmed.toLowerCase()
+            );
+            if (dup) {
+              showToast(`სესია სახელით "${trimmed}" უკვე არსებობს`, 'error');
+              return;
+            }
+            cancelPendingWorkspaceSave();
             try {
-              await apiFetch('/api/workspaces', {
+              const resp = await apiFetch('/api/workspaces', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ...ws, name: newName.trim(), id: ws.id })
+                body: JSON.stringify({ ...ws, name: trimmed, id: ws.id, isActive: ws.id === state.activeWorkspaceId })
               });
-              await loadWorkspaces();
+              if (!resp.ok) {
+                const errBody = await resp.json().catch(() => ({}));
+                throw new Error(errBody.error || `HTTP ${resp.status}`);
+              }
+              ws.name = trimmed;
+              if (ws.id === state.activeWorkspaceId) {
+                state.activeWorkspaceName = trimmed;
+                const label = document.getElementById('active-workspace-label');
+                if (label) label.textContent = trimmed;
+                updateWorkspaceDirtyState();
+              }
+              renderWorkspacesMenu();
               showToast('სესიის სახელი განახლდა', 'success');
             } catch (err) {
               console.error('Rename error:', err);
+              showToast(`სახელის შეცვლა ვერ მოხერხდა: ${err.message}`, 'error');
             }
           }
         });
@@ -3991,9 +4310,19 @@
         btnDelete.addEventListener('click', async (e) => {
           e.stopPropagation();
           if (confirm(`დარწმუნებული ხართ რომ გსურთ წაშალოთ სესია "${ws.name}"?`)) {
+            cancelPendingWorkspaceSave();
             try {
               await apiFetch(`/api/workspaces?id=${ws.id}`, { method: 'DELETE' });
-              await loadWorkspaces();
+              const listResp = await apiFetch('/api/workspaces');
+              const freshList = await listResp.json();
+              if (Array.isArray(freshList) && freshList.length > 0) {
+                state.workspacesList = freshList;
+              }
+              if (ws.id === state.activeWorkspaceId) {
+                const nextActive = (state.workspacesList || []).find(w => w.isActive) || state.workspacesList[0];
+                if (nextActive) await applyWorkspace(nextActive);
+              }
+              renderWorkspacesMenu();
               showToast('სესია წაიშალა', 'info');
             } catch (err) {
               console.error('Delete error:', err);
@@ -7115,29 +7444,26 @@
     if (sbWsSelect) {
       sbWsSelect.addEventListener('change', async () => {
         const targetId = sbWsSelect.value;
-        const ws = (state.workspacesList || []).find(w => String(w.id) === String(targetId));
-        if (ws && ws.id !== state.activeWorkspaceId) {
-          try {
-            await apiFetch('/api/workspaces/activate', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: ws.id })
-            });
-            await applyWorkspace(ws);
-            renderWorkspacesMenu();
-            showToast(`სესია გადაირთო: ${ws.name}`, 'info', 2000);
-          } catch (err) {
-            console.error('Sidebar workspace switch error:', err);
-          }
+        if (String(targetId) !== String(state.activeWorkspaceId)) {
+          await switchWorkspace(targetId);
         }
       });
     }
 
     const btnSbWsSave = document.getElementById('btn-sb-ws-save');
     if (btnSbWsSave) {
-      btnSbWsSave.addEventListener('click', () => {
-        saveWorkspacePanesState();
-        showToast(`სესია "${state.activeWorkspaceName}" შენახულია!`, 'success', 1800);
+      btnSbWsSave.addEventListener('click', async () => {
+        const ok = await saveWorkspacePanesState({ force: true, immediate: true });
+        if (ok) {
+          showToast(`სესია "${state.activeWorkspaceName}" შენახულია!`, 'success', 1800);
+        }
+      });
+    }
+
+    const btnSbWsRevert = document.getElementById('btn-sb-ws-revert');
+    if (btnSbWsRevert) {
+      btnSbWsRevert.addEventListener('click', async () => {
+        await revertActiveWorkspace();
       });
     }
 
@@ -7146,39 +7472,7 @@
       btnSbWsNew.addEventListener('click', async () => {
         const name = prompt('შეიყვანეთ ახალი სესიის სახელი:');
         if (!name || !name.trim()) return;
-        const panesData = state.panes.map((p, idx) => ({
-          paneIndex: idx,
-          symbol: p.options.symbol,
-          interval: p.options.interval,
-          chartType: p.options.chartType,
-          scaleMode: p.options.scaleMode,
-          showVolume: p.options.showVolume,
-          showVpvr: p.options.showVpvr,
-          showOrderbookWalls: p.options.showOrderbookWalls,
-          showTradeLines: p.options.showTradeLines,
-          indicators: p.indicators
-        }));
-        try {
-          const resp = await apiFetch('/api/workspaces', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              name: name.trim(),
-              layout: state.layout,
-              syncCrosshair: state.syncCrosshair,
-              syncSymbol: state.syncSymbol,
-              syncTimeframe: state.syncTimeframe,
-              panes: panesData,
-              isActive: true
-            })
-          });
-          const saved = await resp.json();
-          showToast(`ახალი სესია "${saved.name}" შეიქმნა!`, 'success', 2200);
-          await loadWorkspaces();
-        } catch (err) {
-          console.error('Create workspace from sidebar error:', err);
-          showToast('სესიის შექმნა ვერ მოხერხდა', 'error');
-        }
+        await createWorkspaceFromCurrent(name);
       });
     }
 

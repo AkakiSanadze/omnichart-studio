@@ -927,6 +927,31 @@ class TestOmniChartStudio(unittest.TestCase):
             server.server_close()
             db_mod.DB_PATH = orig_db_path
 
+    # 24. Multiple Workspaces Keep Independent Indicator Configurations
+    def test_multiple_workspaces_independent_indicators(self):
+        from backend.database import save_workspace, get_workspaces, activate_workspace
+
+        ws1 = save_workspace({
+            "name": "Session 1",
+            "layout": "1x1",
+            "isActive": True,
+            "panes": [{"paneIndex": 0, "symbol": "BTCUSDT", "interval": "1W", "indicators": [{"id": "rsi_1", "type": "RSI", "overlay": False, "enabled": True}]}]
+        }, db_path=self.tmp_db)
+        ws2 = save_workspace({
+            "name": "Session 2",
+            "layout": "1x1",
+            "isActive": True,
+            "panes": [{"paneIndex": 0, "symbol": "BTCUSDT", "interval": "1W", "indicators": [{"id": "macd_2", "type": "MACD", "overlay": False, "enabled": True}]}]
+        }, db_path=self.tmp_db)
+
+        self.assertNotEqual(ws1["id"], ws2["id"])
+        activate_workspace(ws1["id"], db_path=self.tmp_db)
+        all_ws = {w["id"]: w for w in get_workspaces(db_path=self.tmp_db)}
+        self.assertTrue(all_ws[ws1["id"]]["isActive"])
+        self.assertFalse(all_ws[ws2["id"]]["isActive"])
+        self.assertEqual(all_ws[ws1["id"]]["panes"][0]["indicators"][0]["type"], "RSI")
+        self.assertEqual(all_ws[ws2["id"]]["panes"][0]["indicators"][0]["type"], "MACD")
+
 
 if __name__ == "__main__":
     unittest.main()
