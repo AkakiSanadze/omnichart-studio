@@ -2525,6 +2525,76 @@
         return makeJsonResponse(result);
       }
 
+      if (path === '/api/onchain/btc-lth-inflation') {
+        const forceRefresh = u.searchParams.get('refresh') === '1';
+        const cacheKey = 'ocs.onchain.btc_lth_v1';
+        const nowSec = Math.floor(Date.now() / 1000);
+        const ttlSec = 12 * 3600;
+        const cached = safeGetJSON(cacheKey, null);
+        if (!forceRefresh && cached && Array.isArray(cached.points) && cached.points.length > 0 && (nowSec - (cached.updatedAt || 0)) < ttlSec) {
+          return makeJsonResponse({
+            ok: true,
+            symbol: 'BTC',
+            source: 'BGEOMETRICS_CACHE',
+            stale: false,
+            updatedAt: cached.updatedAt,
+            count: cached.points.length,
+            points: cached.points
+          });
+        }
+        try {
+          const [lthR, supR, issR] = await Promise.all([
+            _nativeFetch('https://api.bitcoin-data.com/v1/long-term-hodler-supply-btc'),
+            _nativeFetch('https://api.bitcoin-data.com/v1/supply-current'),
+            _nativeFetch('https://api.bitcoin-data.com/v1/btc-issued')
+          ]);
+          if (!lthR.ok || !supR.ok || !issR.ok) throw new Error('BGeometrics upstream error');
+          const [lthArr, supArr, issArr] = await Promise.all([lthR.json(), supR.json(), issR.json()]);
+          const byDate = new Map();
+          for (const row of (Array.isArray(lthArr) ? lthArr : [])) {
+            if (row && row.d && row.unixTs != null && row.longTermHodlerSupplyBtc != null) {
+              byDate.set(row.d, { time: Number(row.unixTs), date: String(row.d), lthSupply: Number(row.longTermHodlerSupplyBtc) });
+            }
+          }
+          for (const row of (Array.isArray(supArr) ? supArr : [])) {
+            const pt = row && row.d ? byDate.get(row.d) : null;
+            if (pt && row.supplyCurrent != null) pt.supplyCurrent = Number(row.supplyCurrent);
+          }
+          for (const row of (Array.isArray(issArr) ? issArr : [])) {
+            const pt = row && row.d ? byDate.get(row.d) : null;
+            if (pt && row.btcIssued != null) pt.btcIssued = Number(row.btcIssued);
+          }
+          const points = Array.from(byDate.values())
+            .filter(pt => pt.lthSupply > 0 && pt.supplyCurrent > 0 && pt.btcIssued != null)
+            .sort((a, b) => a.time - b.time);
+          if (points.length === 0) throw new Error('Empty BGeometrics merged dataset');
+          safeSetJSON(cacheKey, { updatedAt: nowSec, points });
+          return makeJsonResponse({
+            ok: true,
+            symbol: 'BTC',
+            source: 'BGEOMETRICS',
+            stale: false,
+            updatedAt: nowSec,
+            count: points.length,
+            points
+          });
+        } catch (err) {
+          if (cached && Array.isArray(cached.points) && cached.points.length > 0) {
+            return makeJsonResponse({
+              ok: true,
+              symbol: 'BTC',
+              source: 'BGEOMETRICS_STALE_CACHE',
+              stale: true,
+              updatedAt: cached.updatedAt || nowSec,
+              count: cached.points.length,
+              points: cached.points,
+              warning: err.message
+            });
+          }
+          return makeJsonResponse({ ok: false, symbol: 'BTC', source: 'UNAVAILABLE', points: [], error: err.message });
+        }
+      }
+
       return makeJsonResponse({ error: `Not found in static mode: ${path}` }, 404);
     } catch (e) {
       console.error(`Static mode error handling ${path}:`, e);
@@ -4947,7 +5017,8 @@
               'WILLIAMS_R', 'ADX', 'MFI', 'AO', 'CMF', 'FUNDING_RATE', 'OPEN_INTEREST',
               'LS_RATIO', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT',
               'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2',
-              'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B'
+              'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B',
+              'BTC_LTH_INFLATION'
             ].includes(targetType);
             const isOverlay = p.overlay !== undefined ? !!p.overlay : !isSubpaneType;
             let ind = (targetPane.indicators || []).find(i =>
@@ -4988,6 +5059,9 @@
               if (targetType === 'LIQUIDITY_MAP') {
                 fetchActiveOrderbook(targetPane);
               }
+            }
+            if (enable && targetType === 'BTC_LTH_INFLATION') {
+              fetchBtcLthOnchainData(targetPane);
             }
             if (enable && targetType === 'MTF_RADAR') {
               const radTfs = (Array.isArray(p.params?.timeframes) && p.params.timeframes.length) ? p.params.timeframes : ['15m', '1h', '4h', '1D', '1W'];
@@ -5491,6 +5565,12 @@
             }
           }
         } catch (e) {}
+      }
+
+      // 4b-2. Fetch BTC LTH on-chain inflation metrics if active on pane
+      const hasBtcLthInd = (pane.indicators || []).some(ind => ind && ind.type === 'BTC_LTH_INFLATION' && ind.enabled);
+      if (hasBtcLthInd && !pane._btcLthOnchain) {
+        fetchBtcLthOnchainData(pane);
       }
 
       // 4c. Pre-fetch higher-TF candles for any enabled MTF indicators
@@ -6980,6 +7060,9 @@
       { id: 'ind-vwap', type: 'VWAP', overlay: true, params: { color: '#00e5ff', width: 1.8 } },
       { id: 'ind-supertrend', type: 'SUPERTREND', overlay: true, params: { atrPeriod: 10, factor: 3.0 } },
       { id: 'ind-apex-cycle', type: 'APEX_CYCLE', overlay: true, params: { fastLen: 16, slowLen: 50, longTrail: 4.5, euphoriaTrail: 5.5, euphoriaRsi: 75, shortTrail: 2.8, hmaLen: 34, feePct: 0.06, showEmas: true, showStatsHud: true, showTradeLines: true } },
+      { id: 'ind-btc-macd-trail', type: 'BTC_MACD_TRAIL', overlay: true, params: { fast: 10, slow: 26, signal: 9, trailPct: 20, feePct: 0.06, slippagePct: 0.02, showHud: true, showTradeLines: true, showTrail: true } },
+      { id: 'ind-btc-obv-trend', type: 'BTC_OBV_TREND', overlay: true, params: { emaLength: 18, trailPct: 0, allowShort: false, feePct: 0.06, slippagePct: 0.02, showHud: true, showTradeLines: true, showRegimeBg: true } },
+      { id: 'ind-btc-sma50-cross', type: 'BTC_SMA50_CROSS', overlay: true, params: { length: 50, allowShort: true, trailPct: 0, feePct: 0.06, slippagePct: 0.02, showHud: true, showTradeLines: true, showFill: true } },
       { id: 'ind-sar', type: 'SAR', overlay: true, params: { step: 0.02, maxStep: 0.2 } },
       { id: 'ind-ichimoku', type: 'ICHIMOKU', overlay: true, params: { conversionPeriods: 9, basePeriods: 26, spanPeriods: 52, displacement: 26 } },
       { id: 'ind-pivots', type: 'PIVOTS', overlay: true, params: { leftBars: 8, rightBars: 8 } },
@@ -7030,6 +7113,7 @@
       { id: 'ind-global-m2', type: 'GLOBAL_M2', overlay: false, params: { smaLength: 10 } },
       { id: 'ind-uvov', type: 'UVOV', overlay: false, params: { length: 20, overBought: 70, overSold: 30 } },
       { id: 'ind-sentiment-extreme', type: 'SENTIMENT_EXTREME', overlay: false, params: { length: 20, rsiLength: 14, bloodLevel: 15, tattooLevel: 85, wickConfirm: true, showOnMainChart: true } },
+      { id: 'ind-btc-lth-inflation', type: 'BTC_LTH_INFLATION', overlay: false, params: { smoothDays: 365, nominalSmaDays: 7, showNominal: true, showAccum: false, color: '#f97316' } },
 
       // Multi-Timeframe Indicators (2)
       { id: 'ind-mtf-ema', type: 'MTF_EMA', overlay: true, params: { period: 50, color: '#f59e0b', width: 2 } },
@@ -7047,6 +7131,54 @@
         return ind.params && ind.params.period === mapping.params.period;
       }
       return true;
+    }
+
+    let _btcLthOnchainCache = null;
+    let _btcLthOnchainPromise = null;
+
+    function fetchBtcLthOnchainData(activePane, forceRefresh = false) {
+      if (!forceRefresh && _btcLthOnchainCache && _btcLthOnchainCache.ok) {
+        if (activePane) {
+          if (typeof activePane.setBtcLthOnchainData === 'function') activePane.setBtcLthOnchainData(_btcLthOnchainCache);
+          else { activePane._btcLthOnchain = _btcLthOnchainCache; activePane.render(); }
+        }
+        return Promise.resolve(_btcLthOnchainCache);
+      }
+      if (!forceRefresh && _btcLthOnchainPromise) {
+        return _btcLthOnchainPromise.then(data => {
+          if (activePane && data) {
+            if (typeof activePane.setBtcLthOnchainData === 'function') activePane.setBtcLthOnchainData(data);
+            else { activePane._btcLthOnchain = data; activePane.render(); }
+          }
+          return data;
+        });
+      }
+      const url = `/api/onchain/btc-lth-inflation${forceRefresh ? '?refresh=1' : ''}`;
+      _btcLthOnchainPromise = apiFetch(url)
+        .then(r => r.json())
+        .then(data => {
+          _btcLthOnchainPromise = null;
+          if (data && data.ok) {
+            _btcLthOnchainCache = data;
+            if (data.stale) {
+              showToast('⚠️ BGeometrics API დროებით მიუწვდომელია — გამოყენებულია დაკეშირებული on-chain მონაცემები', 'warn', 4500);
+            }
+          } else if (data && data.error) {
+            showToast(`⚠️ BTC LTH On-Chain შეცდომა: ${data.error}`, 'warn', 5000);
+          }
+          (state.panes || []).forEach(p => {
+            if (p && (p.indicators || []).some(i => i && i.type === 'BTC_LTH_INFLATION' && i.enabled)) {
+              if (typeof p.setBtcLthOnchainData === 'function') p.setBtcLthOnchainData(data);
+              else { p._btcLthOnchain = data; p.render(); }
+            }
+          });
+          return data;
+        })
+        .catch(() => {
+          _btcLthOnchainPromise = null;
+          return null;
+        });
+      return _btcLthOnchainPromise;
     }
 
     function fetchExtrasForIndicator(activePane, type) {
@@ -7076,6 +7208,9 @@
           fetchActiveOrderbook(activePane);
         }
       }
+      if (t === 'BTC_LTH_INFLATION') {
+        fetchBtcLthOnchainData(activePane);
+      }
     }
 
     function getIndicatorDisplayInfo(ind) {
@@ -7094,6 +7229,9 @@
         VWAP: '#00e5ff',
         SUPERTREND: '#10b981',
         APEX_CYCLE: '#f59e0b',
+        BTC_MACD_TRAIL: '#22d3ee',
+        BTC_OBV_TREND: '#10b981',
+        BTC_SMA50_CROSS: '#ec4899',
         SAR: '#eab308',
         ICHIMOKU: '#38bdf8',
         PIVOTS: '#94a3b8',
@@ -7117,12 +7255,16 @@
         MACD: '#3b82f6',
         SENTIMENT_EXTREME: '#ef4444',
         CVD_ABSORPTION: '#06b6d4',
-        VOL_SQUEEZE: '#f97316'
+        VOL_SQUEEZE: '#f97316',
+        BTC_LTH_INFLATION: '#f97316'
       };
       const friendlyNames = {
         GAUSSIAN: `Gaussian (${p.period || 144})`,
         EMA_CROSS: `EMA ${p.fast || 21}/${p.slow || 55}`,
         APEX_CYCLE: 'Apex Cycle Adaptive',
+        BTC_MACD_TRAIL: `🏆 BTC #1 MACD(${p.fast || 10},${p.slow || 26},${p.signal || 9}) + ${p.trailPct !== undefined ? p.trailPct : 20}% Trail`,
+        BTC_OBV_TREND: `🥈 BTC #2 OBV (EMA ${p.emaLength || 18})`,
+        BTC_SMA50_CROSS: `🥉 BTC #3 SMA ${p.length || 50} Swing`,
         LIQUIDITY_MAP: 'Liquidity Map',
         EMA21_DIV: `EMA ${p.emaLength || 21} Stretch & Div`,
         SMC_PRO: 'SMC Pro (OB/FVG/BOS)',
@@ -7139,6 +7281,7 @@
         BOILING_POINT: 'Boiling Point',
         BTC_CONFLUENCE: 'BTC Confluence',
         BTC_CONFLUENCE_PI: 'BTC Confluence + Pi 2',
+        BTC_LTH_INFLATION: `BTC LTH Market Inflation (${p.smoothDays || 365}d)`,
         GLOBAL_LIQUIDITY: 'Global Liquidity',
         GLOBAL_M2: 'Global M2 Supply',
         UVOV: 'UV-OV Index',
@@ -7508,6 +7651,12 @@
         name: '🔒 MM #11',
         builtin: true,
         mappingIds: ['ind-mm-session-lock', 'ind-volume']
+      },
+      {
+        id: 'builtin_btc_top3',
+        name: '🏆 BTC Top 3',
+        builtin: true,
+        mappingIds: ['ind-btc-macd-trail', 'ind-btc-obv-trend', 'ind-btc-sma50-cross', 'ind-volume']
       }
     ];
 
@@ -9266,6 +9415,29 @@
           <label for="ind-set-se-main" style="margin:0;">Project Signals & Tint on Main Chart</label>
         </div>
       `;
+    } else if (type === 'BTC_LTH_INFLATION') {
+      fieldsHtml += `
+        <div class="field">
+          <label>LTH Change Smoothing Window (Days)</label>
+          <input type="number" id="ind-set-lth-smooth" class="form-input" min="7" max="730" value="${p.smoothDays || 365}">
+        </div>
+        <div class="field">
+          <label>Nominal Issuance SMA (Days)</label>
+          <input type="number" id="ind-set-lth-nomsma" class="form-input" min="1" max="90" value="${p.nominalSmaDays || 7}">
+        </div>
+        <div class="field">
+          <label>Main Line Color</label>
+          <input type="color" id="ind-set-lth-color" class="form-input" value="${p.color || '#f97316'}" style="height: 36px; padding: 2px;">
+        </div>
+        <div class="field" style="display: flex; align-items: center; gap: 8px;">
+          <input type="checkbox" id="ind-set-lth-nominal" ${p.showNominal !== false ? 'checked' : ''}>
+          <label for="ind-set-lth-nominal" style="margin:0;">Show Nominal Miner Inflation Line (%)</label>
+        </div>
+        <div class="field" style="display: flex; align-items: center; gap: 8px;">
+          <input type="checkbox" id="ind-set-lth-accum" ${p.showAccum === true ? 'checked' : ''}>
+          <label for="ind-set-lth-accum" style="margin:0;">Show Inverted LTH Accumulation Rate (%)</label>
+        </div>
+      `;
     } else if (type === 'MTF_EMA') {
       const curTf = normalizeTimeframe(p.higherTF || '1h');
       const mtfChoices = ['15m', '30m', '1h', '4h', '1D', '3D', '5D', '1W', '2W', '1M'];
@@ -9408,6 +9580,71 @@
         <div class="field" style="display:flex;align-items:center;gap:8px;">
           <input type="checkbox" id="ind-set-apex-tradelines" ${p.showTradeLines !== false ? 'checked' : ''}>
           <label for="ind-set-apex-tradelines" style="margin:0;cursor:pointer;">Show Trade Entry → Exit Connectors</label>
+        </div>
+      `;
+    } else if (type === 'BTC_MACD_TRAIL') {
+      fieldsHtml += `
+        <div class="field">
+          <label>MACD Fast Period</label>
+          <input type="number" id="ind-set-btcm-fast" class="form-input" min="2" max="100" value="${p.fast || 10}">
+        </div>
+        <div class="field">
+          <label>MACD Slow Period</label>
+          <input type="number" id="ind-set-btcm-slow" class="form-input" min="5" max="200" value="${p.slow || 26}">
+        </div>
+        <div class="field">
+          <label>MACD Signal Period</label>
+          <input type="number" id="ind-set-btcm-sig" class="form-input" min="2" max="60" value="${p.signal || 9}">
+        </div>
+        <div class="field">
+          <label>Trailing Stop % (0 = Off)</label>
+          <input type="number" id="ind-set-btcm-trail" class="form-input" step="1" min="0" max="50" value="${p.trailPct !== undefined ? p.trailPct : 20}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-btcm-hud" ${p.showHud !== false ? 'checked' : ''}>
+          <label for="ind-set-btcm-hud" style="margin:0;cursor:pointer;">Show Performance HUD</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-btcm-lines" ${p.showTradeLines !== false ? 'checked' : ''}>
+          <label for="ind-set-btcm-lines" style="margin:0;cursor:pointer;">Show Trade Connectors</label>
+        </div>
+      `;
+    } else if (type === 'BTC_OBV_TREND') {
+      fieldsHtml += `
+        <div class="field">
+          <label>OBV EMA Length</label>
+          <input type="number" id="ind-set-btco-len" class="form-input" min="3" max="100" value="${p.emaLength || 18}">
+        </div>
+        <div class="field">
+          <label>Trailing Stop % (0 = Off)</label>
+          <input type="number" id="ind-set-btco-trail" class="form-input" step="1" min="0" max="50" value="${p.trailPct !== undefined ? p.trailPct : 0}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-btco-short" ${p.allowShort ? 'checked' : ''}>
+          <label for="ind-set-btco-short" style="margin:0;cursor:pointer;">Allow Short Signals (Long + Short)</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-btco-hud" ${p.showHud !== false ? 'checked' : ''}>
+          <label for="ind-set-btco-hud" style="margin:0;cursor:pointer;">Show Performance HUD</label>
+        </div>
+      `;
+    } else if (type === 'BTC_SMA50_CROSS') {
+      fieldsHtml += `
+        <div class="field">
+          <label>SMA Length</label>
+          <input type="number" id="ind-set-btcs-len" class="form-input" min="2" max="300" value="${p.length || 50}">
+        </div>
+        <div class="field">
+          <label>Trailing Stop % (0 = Off)</label>
+          <input type="number" id="ind-set-btcs-trail" class="form-input" step="1" min="0" max="50" value="${p.trailPct !== undefined ? p.trailPct : 0}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-btcs-short" ${p.allowShort !== false ? 'checked' : ''}>
+          <label for="ind-set-btcs-short" style="margin:0;cursor:pointer;">Allow Short Flip (Long + Short)</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-btcs-hud" ${p.showHud !== false ? 'checked' : ''}>
+          <label for="ind-set-btcs-hud" style="margin:0;cursor:pointer;">Show Performance HUD</label>
         </div>
       `;
     } else if (type === 'LIQUIDITY_MAP') {
@@ -9929,6 +10166,17 @@
         if (!isNaN(tl)) p.tattooLevel = tl;
         if (wick !== undefined) p.wickConfirm = wick;
         if (main !== undefined) p.showOnMainChart = main;
+      } else if (type === 'BTC_LTH_INFLATION') {
+        const sm = parseInt(dialog.querySelector('#ind-set-lth-smooth')?.value, 10);
+        const nom = parseInt(dialog.querySelector('#ind-set-lth-nomsma')?.value, 10);
+        const col = dialog.querySelector('#ind-set-lth-color')?.value;
+        const showNom = dialog.querySelector('#ind-set-lth-nominal')?.checked;
+        const showAcc = dialog.querySelector('#ind-set-lth-accum')?.checked;
+        if (!isNaN(sm) && sm >= 7 && sm <= 730) p.smoothDays = sm;
+        if (!isNaN(nom) && nom >= 1 && nom <= 90) p.nominalSmaDays = nom;
+        if (col) { p.color = col; ind.color = col; }
+        if (showNom !== undefined) p.showNominal = showNom;
+        if (showAcc !== undefined) p.showAccum = showAcc;
       } else if (type === 'MTF_EMA') {
         const per = parseInt(dialog.querySelector('#ind-set-period')?.value);
         const htf = dialog.querySelector('#ind-set-highertf')?.value;
@@ -10006,6 +10254,31 @@
         if (showEmas !== undefined) p.showEmas = showEmas;
         if (showHud !== undefined) p.showStatsHud = showHud;
         if (showTradeLines !== undefined) p.showTradeLines = showTradeLines;
+      } else if (type === 'BTC_MACD_TRAIL') {
+        const fast = parseInt(dialog.querySelector('#ind-set-btcm-fast')?.value, 10);
+        const slow = parseInt(dialog.querySelector('#ind-set-btcm-slow')?.value, 10);
+        const sig = parseInt(dialog.querySelector('#ind-set-btcm-sig')?.value, 10);
+        const trail = parseFloat(dialog.querySelector('#ind-set-btcm-trail')?.value);
+        if (!isNaN(fast)) p.fast = Math.max(2, fast);
+        if (!isNaN(slow)) p.slow = Math.max(p.fast + 1, slow);
+        if (!isNaN(sig)) p.signal = Math.max(2, sig);
+        if (!isNaN(trail)) p.trailPct = Math.max(0, Math.min(50, trail));
+        p.showHud = !!dialog.querySelector('#ind-set-btcm-hud')?.checked;
+        p.showTradeLines = !!dialog.querySelector('#ind-set-btcm-lines')?.checked;
+      } else if (type === 'BTC_OBV_TREND') {
+        const len = parseInt(dialog.querySelector('#ind-set-btco-len')?.value, 10);
+        const trail = parseFloat(dialog.querySelector('#ind-set-btco-trail')?.value);
+        if (!isNaN(len)) p.emaLength = Math.max(3, len);
+        if (!isNaN(trail)) p.trailPct = Math.max(0, Math.min(50, trail));
+        p.allowShort = !!dialog.querySelector('#ind-set-btco-short')?.checked;
+        p.showHud = !!dialog.querySelector('#ind-set-btco-hud')?.checked;
+      } else if (type === 'BTC_SMA50_CROSS') {
+        const len = parseInt(dialog.querySelector('#ind-set-btcs-len')?.value, 10);
+        const trail = parseFloat(dialog.querySelector('#ind-set-btcs-trail')?.value);
+        if (!isNaN(len)) p.length = Math.max(2, len);
+        if (!isNaN(trail)) p.trailPct = Math.max(0, Math.min(50, trail));
+        p.allowShort = !!dialog.querySelector('#ind-set-btcs-short')?.checked;
+        p.showHud = !!dialog.querySelector('#ind-set-btcs-hud')?.checked;
       } else if (type === 'LIQUIDITY_MAP') {
         const modeVal = dialog.querySelector('#ind-set-liq-mode')?.value;
         const levelsVal = parseInt(dialog.querySelector('#ind-set-liq-levels')?.value);
@@ -12954,6 +13227,10 @@
         const fetched = await fetchCandles(sym, tf);
         candles = fetched?.candles || [];
       }
+      let btcLthOnchain = activePane._btcLthOnchain || _btcLthOnchainCache || null;
+      if (!btcLthOnchain && selectStrategy && selectStrategy.value === 'ind-btc-lth-inflation') {
+        btcLthOnchain = await fetchBtcLthOnchainData(activePane);
+      }
       return {
         candles,
         symbol: sym,
@@ -12961,6 +13238,7 @@
         context: {
           scriptCode: document.getElementById('script-editor')?.value || '',
           futuresMetrics: activePane._futuresMetrics || null,
+          btcLthOnchain,
           orderbook: activePane.orderbook || null
         }
       };
@@ -13194,7 +13472,8 @@
             'WILLIAMS_R', 'ADX', 'MFI', 'AO', 'CMF', 'FUNDING_RATE', 'OPEN_INTEREST',
             'LS_RATIO', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT',
             'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2',
-            'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B'
+            'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B',
+            'BTC_LTH_INFLATION'
           ].includes(def.type);
           const existing = (activePane.indicators || []).find(i => i && (i.mappingId === sid || i.type === def.type));
           if (existing) {

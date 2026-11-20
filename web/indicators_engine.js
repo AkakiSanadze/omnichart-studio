@@ -6990,6 +6990,544 @@ const IndicatorsEngine = (function () {
     };
   }
 
+  /**
+   * Shared causal overlay strategy simulator (zero look-ahead: bar i signals execute at bar i+1 open;
+   * trailing stop checked intra-bar on low/high and advances at bar close).
+   */
+  function _simulateBtcOverlayStrategy(candles, rawBuy, rawSell, opts = {}) {
+    const n = candles ? candles.length : 0;
+    const allowShort = !!opts.allowShort;
+    const trailPct = Math.max(0, Number(opts.trailPct) || 0);
+    const feeRate = Math.max(0, Number(opts.feePct !== undefined ? opts.feePct : 0.06)) / 100;
+    const slipRate = Math.max(0, Number(opts.slippagePct !== undefined ? opts.slippagePct : 0.02)) / 100;
+
+    const position = new Array(n).fill(0);
+    const trailStop = new Array(n).fill(null);
+    const buySignals = new Array(n).fill(false);
+    const sellSignals = new Array(n).fill(false);
+    const closeSignals = new Array(n).fill(false);
+    const exitPnlByBar = new Array(n).fill(null);
+    const trades = [];
+
+    if (n < 5) {
+      return {
+        position, trailStop, buySignals, sellSignals, closeSignals, exitPnlByBar, trades,
+        stats: { totalTrades: 0, wins: 0, losses: 0, winRate: 0, cumulativePct: 0, maxDrawdownPct: 0, profitFactor: 0, feePct: feeRate * 100, openTrade: null }
+      };
+    }
+
+    const opens = getOpens(candles);
+    const highs = getHighs(candles);
+    const lows = getLows(candles);
+    const closes = getCloses(candles);
+
+    let pos = null; // { side: 1|-1, entryBar, entryPrice, trail, bestPrice }
+    let pending = null; // 'LONG' | 'SHORT' | 'CLOSE'
+    let equityMult = 1.0;
+    let peakMult = 1.0;
+    let maxDrawdownPct = 0;
+    let grossWin = 0;
+    let grossLoss = 0;
+    let wins = 0;
+    let losses = 0;
+
+    const recordClose = (exitBar, rawExitPrice, reason) => {
+      if (!pos) return;
+      const isLong = pos.side === 1;
+      const exitFill = isLong ? rawExitPrice * (1 - slipRate) : rawExitPrice * (1 + slipRate);
+      const rawRet = isLong
+        ? (exitFill - pos.entryPrice) / pos.entryPrice
+        : (pos.entryPrice - exitFill) / pos.entryPrice;
+      // Approximate round-trip fee impact on leveraged equity (1x spot compounding)
+      const netRet = (1 + rawRet) * (1 - feeRate) / (1 + feeRate) - 1;
+      const netPct = Math.round(netRet * 10000) / 100;
+
+      equityMult = Math.max(0.0001, equityMult * (1 + netRet));
+      if (equityMult > peakMult) peakMult = equityMult;
+      const ddPct = peakMult > 0 ? ((peakMult - equityMult) / peakMult) * 100 : 0;
+      if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
+
+      if (netRet > 0) { wins++; grossWin += netRet; }
+      else { losses++; grossLoss += Math.abs(netRet); }
+
+      const sideStr = isLong ? 'LONG' : 'SHORT';
+      trades.push({
+        entryBar: pos.entryBar,
+        exitBar,
+        side: sideStr,
+        entryPrice: pos.entryPrice,
+        exitPrice: exitFill,
+        netPct,
+        reason
+      });
+      exitPnlByBar[exitBar] = { side: sideStr, netPct, reason };
+      pos = null;
+    };
+
+    const openPos = (side, barIdx) => {
+      const isLong = side === 1;
+      const rawOpen = opens[barIdx];
+      const entryFill = isLong ? rawOpen * (1 + slipRate) : rawOpen * (1 - slipRate);
+      const trail = trailPct > 0
+        ? (isLong ? entryFill * (1 - trailPct / 100) : entryFill * (1 + trailPct / 100))
+        : null;
+      pos = { side, entryBar: barIdx, entryPrice: entryFill, trail, bestPrice: entryFill };
+    };
+
+    for (let i = 1; i < n; i++) {
+      // 1. Execute pending signal at bar i open (zero look-ahead)
+      if (pending) {
+        if (pending === 'CLOSE' && pos) {
+          recordClose(i, opens[i], 'Signal Exit');
+        } else if (pending === 'LONG') {
+          if (pos && pos.side === -1) recordClose(i, opens[i], 'Signal Flip');
+          if (!pos) openPos(1, i);
+        } else if (pending === 'SHORT') {
+          if (pos && pos.side === 1) recordClose(i, opens[i], 'Signal Flip');
+          if (!pos && allowShort) openPos(-1, i);
+        }
+        pending = null;
+      }
+
+      // 2. Intra-bar trailing stop check
+      let exitedIntraBar = false;
+      if (pos && pos.trail !== null && trailPct > 0) {
+        const isLong = pos.side === 1;
+        if ((isLong && lows[i] <= pos.trail) || (!isLong && highs[i] >= pos.trail)) {
+          const fill = isLong ? Math.min(opens[i], pos.trail) : Math.max(opens[i], pos.trail);
+          closeSignals[i] = true;
+          recordClose(i, fill, 'Trailing Stop');
+          exitedIntraBar = true;
+        } else {
+          if (isLong && highs[i] > pos.bestPrice) {
+            pos.bestPrice = highs[i];
+            pos.trail = Math.max(pos.trail, highs[i] * (1 - trailPct / 100));
+          } else if (!isLong && lows[i] < pos.bestPrice) {
+            pos.bestPrice = lows[i];
+            pos.trail = Math.min(pos.trail, lows[i] * (1 + trailPct / 100));
+          }
+        }
+      }
+
+      position[i] = pos ? pos.side : 0;
+      trailStop[i] = pos && pos.trail !== null ? pos.trail : null;
+
+      // 3. Evaluate bar i close signals for bar i+1 open
+      if (i < n - 1 && !exitedIntraBar) {
+        const b = !!rawBuy[i];
+        const s = !!rawSell[i];
+        if (pos) {
+          if (pos.side === 1 && s) {
+            if (allowShort) {
+              sellSignals[i] = true;
+              pending = 'SHORT';
+            } else {
+              closeSignals[i] = true;
+              pending = 'CLOSE';
+            }
+          } else if (pos.side === -1 && b) {
+            buySignals[i] = true;
+            pending = 'LONG';
+          }
+        } else {
+          if (b) {
+            buySignals[i] = true;
+            pending = 'LONG';
+          } else if (s && allowShort) {
+            sellSignals[i] = true;
+            pending = 'SHORT';
+          }
+        }
+      }
+    }
+
+    const totalTrades = trades.length;
+    const winRate = totalTrades > 0 ? Math.round((wins / totalTrades) * 1000) / 10 : 0;
+    const cumulativePct = Math.round((equityMult - 1) * 10000) / 100;
+    const profitFactor = grossLoss > 0 ? Math.round((grossWin / grossLoss) * 100) / 100 : (grossWin > 0 ? 99.9 : 0);
+
+    let openTrade = null;
+    if (pos) {
+      const curPx = closes[n - 1];
+      const isLong = pos.side === 1;
+      const unrealRet = isLong
+        ? (curPx - pos.entryPrice) / pos.entryPrice
+        : (pos.entryPrice - curPx) / pos.entryPrice;
+      openTrade = {
+        side: isLong ? 'LONG' : 'SHORT',
+        entryBar: pos.entryBar,
+        entryPrice: pos.entryPrice,
+        currentPrice: curPx,
+        unrealizedPct: Math.round(unrealRet * 10000) / 100,
+        trailStop: pos.trail
+      };
+    }
+
+    return {
+      position,
+      trailStop,
+      buySignals,
+      sellSignals,
+      closeSignals,
+      exitPnlByBar,
+      trades,
+      stats: {
+        totalTrades,
+        wins,
+        losses,
+        winRate,
+        cumulativePct,
+        maxDrawdownPct: Math.round(maxDrawdownPct * 100) / 100,
+        profitFactor,
+        feePct: Math.round(feeRate * 10000) / 100,
+        openTrade
+      }
+    };
+  }
+
+  /**
+   * BTC #1 Champion Strategy Indicator:
+   * MACD (10, 26, 9) + 20% Trailing Stop (Long Only, optimized for 3D BTCUSDT).
+   */
+  function calculateBtcMacdTrail(candles, params = {}) {
+    const n = candles ? candles.length : 0;
+    const fast = Math.max(2, Math.round(Number(params.fast) || 10));
+    const slow = Math.max(fast + 1, Math.round(Number(params.slow) || 26));
+    const signal = Math.max(2, Math.round(Number(params.signal) || 9));
+    const trailPct = params.trailPct !== undefined ? Math.max(0, Number(params.trailPct)) : 20;
+    const feePct = params.feePct !== undefined ? Math.max(0, Number(params.feePct)) : 0.06;
+    const slippagePct = params.slippagePct !== undefined ? Math.max(0, Number(params.slippagePct)) : 0.02;
+
+    if (n < 5) {
+      return { success: false, overlay: true, params, buySignals: [], sellSignals: [], closeSignals: [], trailStop: [], position: [], trades: [] };
+    }
+
+    const closes = getCloses(candles);
+    const m = macd(closes, fast, slow, signal);
+    const rawBuy = new Array(n).fill(false);
+    const rawSell = new Array(n).fill(false);
+
+    for (let i = 1; i < n; i++) {
+      const m0 = m.macd[i - 1], m1 = m.macd[i];
+      const s0 = m.signal[i - 1], s1 = m.signal[i];
+      if (m0 == null || m1 == null || s0 == null || s1 == null || isNaN(m0) || isNaN(m1) || isNaN(s0) || isNaN(s1)) continue;
+      if (m1 > s1 && m0 <= s0) rawBuy[i] = true;
+      if (m1 < s1 && m0 >= s0) rawSell[i] = true;
+    }
+
+    const sim = _simulateBtcOverlayStrategy(candles, rawBuy, rawSell, {
+      allowShort: false,
+      trailPct,
+      feePct,
+      slippagePct
+    });
+
+    return {
+      success: true,
+      overlay: true,
+      kind: 'BTC_MACD_TRAIL',
+      title: `🏆 BTC #1: MACD (${fast},${slow},${signal}) + ${trailPct}% Trail`,
+      params: Object.assign({ fast, slow, signal, trailPct, feePct, slippagePct, showHud: true, showTradeLines: true, showTrail: true }, params),
+      macd: m.macd,
+      signalLine: m.signal,
+      histogram: m.histogram,
+      rawBuy,
+      rawSell,
+      ...sim
+    };
+  }
+
+  /**
+   * BTC #2 Max-Growth Strategy Indicator:
+   * OBV / OBV EMA(18) Momentum Accumulator (Long Only, 3D BTCUSDT).
+   */
+  function calculateBtcObvTrend(candles, params = {}) {
+    const n = candles ? candles.length : 0;
+    const emaLength = Math.max(3, Math.round(Number(params.emaLength) || 18));
+    const trailPct = params.trailPct !== undefined ? Math.max(0, Number(params.trailPct)) : 0;
+    const allowShort = params.allowShort !== undefined ? Boolean(params.allowShort) : false;
+    const feePct = params.feePct !== undefined ? Math.max(0, Number(params.feePct)) : 0.06;
+    const slippagePct = params.slippagePct !== undefined ? Math.max(0, Number(params.slippagePct)) : 0.02;
+
+    if (n < 5) {
+      return { success: false, overlay: true, params, buySignals: [], sellSignals: [], closeSignals: [], trailStop: [], position: [], trades: [] };
+    }
+
+    const obvVals = obv(candles);
+    const obvEma = ema(obvVals, emaLength);
+    const rawBuy = new Array(n).fill(false);
+    const rawSell = new Array(n).fill(false);
+    const regime = new Array(n).fill(0);
+
+    for (let i = 0; i < n; i++) {
+      const o1 = obvVals[i], e1 = obvEma[i];
+      if (o1 != null && e1 != null && !isNaN(o1) && !isNaN(e1)) {
+        regime[i] = o1 >= e1 ? 1 : -1;
+      }
+      if (i >= 1) {
+        const o0 = obvVals[i - 1], e0 = obvEma[i - 1];
+        if (o0 == null || o1 == null || e0 == null || e1 == null || isNaN(o0) || isNaN(o1) || isNaN(e0) || isNaN(e1)) continue;
+        if (o1 > e1 && o0 <= e0) rawBuy[i] = true;
+        if (o1 < e1 && o0 >= e0) rawSell[i] = true;
+      }
+    }
+
+    const sim = _simulateBtcOverlayStrategy(candles, rawBuy, rawSell, {
+      allowShort,
+      trailPct,
+      feePct,
+      slippagePct
+    });
+
+    return {
+      success: true,
+      overlay: true,
+      kind: 'BTC_OBV_TREND',
+      title: `🥈 BTC #2: OBV (EMA ${emaLength})${trailPct > 0 ? ` + ${trailPct}% Trail` : ''}`,
+      params: Object.assign({ emaLength, trailPct, allowShort, feePct, slippagePct, showHud: true, showTradeLines: true, showRegimeBg: true }, params),
+      obv: obvVals,
+      obvEma,
+      regime,
+      rawBuy,
+      rawSell,
+      ...sim
+    };
+  }
+
+  /**
+   * BTC #3 Daily Swing Strategy Indicator:
+   * SMA 50 Price Cross (Long + Short Trend Flip, optimized for 1D BTCUSDT).
+   */
+  function calculateBtcSmaCross(candles, params = {}) {
+    const n = candles ? candles.length : 0;
+    const length = Math.max(2, Math.round(Number(params.length) || 50));
+    const allowShort = params.allowShort !== undefined ? Boolean(params.allowShort) : true;
+    const trailPct = params.trailPct !== undefined ? Math.max(0, Number(params.trailPct)) : 0;
+    const feePct = params.feePct !== undefined ? Math.max(0, Number(params.feePct)) : 0.06;
+    const slippagePct = params.slippagePct !== undefined ? Math.max(0, Number(params.slippagePct)) : 0.02;
+
+    if (n < 5) {
+      return { success: false, overlay: true, params, maLine: [], buySignals: [], sellSignals: [], closeSignals: [], trailStop: [], position: [], trades: [] };
+    }
+
+    const closes = getCloses(candles);
+    const maLine = sma(closes, length);
+    const rawBuy = new Array(n).fill(false);
+    const rawSell = new Array(n).fill(false);
+    const regime = new Array(n).fill(0);
+
+    for (let i = 0; i < n; i++) {
+      if (maLine[i] != null && !isNaN(maLine[i])) {
+        regime[i] = closes[i] >= maLine[i] ? 1 : -1;
+      }
+      if (i >= 1) {
+        const c0 = closes[i - 1], c1 = closes[i];
+        const m0 = maLine[i - 1], m1 = maLine[i];
+        if (m0 == null || m1 == null || isNaN(m0) || isNaN(m1)) continue;
+        if (c1 > m1 && c0 <= m0) rawBuy[i] = true;
+        if (c1 < m1 && c0 >= m0) rawSell[i] = true;
+      }
+    }
+
+    const sim = _simulateBtcOverlayStrategy(candles, rawBuy, rawSell, {
+      allowShort,
+      trailPct,
+      feePct,
+      slippagePct
+    });
+
+    return {
+      success: true,
+      overlay: true,
+      kind: 'BTC_SMA50_CROSS',
+      title: `🥉 BTC #3: SMA ${length} Swing`,
+      params: Object.assign({ length, allowShort, trailPct, feePct, slippagePct, showHud: true, showTradeLines: true, showFill: true }, params),
+      maLine,
+      regime,
+      rawBuy,
+      rawSell,
+      ...sim
+    };
+  }
+
+  /**
+   * Bitcoin Long-Term Holder (LTH) Market Inflation Rate (overlay=false).
+   * Formula:
+   *   Nominal Inflation Rate (%) = (SMA(btcIssued, nominalSmaDays) * 365 / supplyCurrent) * 100
+   *   LTH Accumulation Rate (%)  = -(((lthSupply[t] - lthSupply[t - smoothDays]) / dtDays) * 365 / supplyCurrent) * 100
+   *   LTH Market Inflation Rate (%) = Nominal Inflation Rate + LTH Accumulation Rate
+   */
+  function calculateBtcLthInflation(candles, params = {}, onchainData = null) {
+    const n = Array.isArray(candles) ? candles.length : 0;
+    const smoothDays = Math.max(7, Math.min(730, Math.round(Number(params.smoothDays) || 365)));
+    const nominalSmaDays = Math.max(1, Math.min(90, Math.round(Number(params.nominalSmaDays) || 7)));
+    const showNominal = params.showNominal !== false;
+    const showAccum = params.showAccum === true;
+    const lineColor = params.color || '#f97316';
+
+    const emptyMarket = new Array(n).fill(null);
+    const emptyNominal = new Array(n).fill(null);
+    const emptyAccum = new Array(n).fill(null);
+    const emptySig = new Array(n).fill(false);
+
+    const sourceData = onchainData || params.onchainData || null;
+    const rawPoints = Array.isArray(sourceData?.points) ? sourceData.points : [];
+
+    if (n === 0 || rawPoints.length === 0) {
+      const plots = [{ name: 'LTH Market Inflation (%)', color: lineColor, width: 2.2, series: emptyMarket }];
+      if (showNominal) plots.push({ name: 'Nominal Inflation (%)', color: '#eab308', width: 1.5, series: emptyNominal });
+      if (showAccum) plots.push({ name: 'LTH Accum Rate (%)', color: '#38bdf8', width: 1.3, series: emptyAccum });
+      return {
+        success: true,
+        overlay: false,
+        hasData: false,
+        source: sourceData?.source || 'LOADING',
+        stale: Boolean(sourceData?.stale),
+        plots,
+        hlines: [{ value: 0, color: 'rgba(148, 163, 184, 0.7)', dashed: true, label: '0% Equilibrium' }],
+        fills: [],
+        shapes: [],
+        bands: [],
+        marketInflation: emptyMarket,
+        nominalInflation: emptyNominal,
+        lthAccumRate: emptyAccum,
+        buySignals: emptySig,
+        sellSignals: emptySig
+      };
+    }
+
+    // Ensure points are sorted ascending by unix timestamp (seconds)
+    let pts = rawPoints;
+    let needsSort = false;
+    for (let i = 1; i < rawPoints.length; i++) {
+      if (Number(rawPoints[i].time) < Number(rawPoints[i - 1].time)) {
+        needsSort = true;
+        break;
+      }
+    }
+    if (needsSort) {
+      pts = rawPoints.slice().sort((a, b) => Number(a.time) - Number(b.time));
+    }
+
+    const m = pts.length;
+    const dailyNominal = new Array(m).fill(null);
+    const dailyAccum = new Array(m).fill(null);
+    const dailyMarket = new Array(m).fill(null);
+
+    const targetSec = smoothDays * 86400;
+    const minDtDays = smoothDays * 0.8;
+    const issuedBuf = [];
+    let issuedSum = 0;
+    let kPtr = 0;
+
+    for (let j = 0; j < m; j++) {
+      const pt = pts[j];
+      const t = Number(pt.time);
+      const lth = Number(pt.lthSupply);
+      const sup = Number(pt.supplyCurrent);
+      const issued = Number(pt.btcIssued);
+      if (!Number.isFinite(t) || !Number.isFinite(lth) || !Number.isFinite(sup) || sup <= 0) continue;
+
+      if (Number.isFinite(issued) && issued >= 0) {
+        issuedBuf.push(issued);
+        issuedSum += issued;
+        if (issuedBuf.length > nominalSmaDays) {
+          issuedSum -= issuedBuf.shift();
+        }
+        const issuedAvg = issuedSum / issuedBuf.length;
+        dailyNominal[j] = (issuedAvg * 365.0 / sup) * 100.0;
+      } else if (Number.isFinite(Number(pt.nominalInflationPct))) {
+        dailyNominal[j] = Number(pt.nominalInflationPct);
+      }
+
+      const targetT = t - targetSec;
+      while (kPtr + 1 < j && Number(pts[kPtr + 1].time) <= targetT) {
+        kPtr++;
+      }
+
+      if (j > 0 && Number(pts[kPtr].time) <= targetT + 2 * 86400) {
+        const dtDays = (t - Number(pts[kPtr].time)) / 86400.0;
+        const prevLth = Number(pts[kPtr].lthSupply);
+        if (dtDays >= minDtDays && Number.isFinite(prevLth)) {
+          const annDeltaLth = ((lth - prevLth) / dtDays) * 365.0;
+          // Inverted: net LTH accumulation is negative, net distribution is positive
+          dailyAccum[j] = -(annDeltaLth / sup) * 100.0;
+          if (dailyNominal[j] !== null) {
+            dailyMarket[j] = dailyNominal[j] + dailyAccum[j];
+          }
+        }
+      }
+    }
+
+    // Align daily series to active chart candles (causal forward-fill, zero look-ahead)
+    const marketSeries = new Array(n).fill(null);
+    const nominalSeries = new Array(n).fill(null);
+    const accumSeries = new Array(n).fill(null);
+    const buySignals = new Array(n).fill(false);
+    const sellSignals = new Array(n).fill(false);
+
+    const firstTime = Number(pts[0].time);
+    let ptr = 0;
+    for (let i = 0; i < n; i++) {
+      const ct = Number(candles[i].time);
+      if (!Number.isFinite(ct) || ct < firstTime) continue;
+      while (ptr + 1 < m && Number(pts[ptr + 1].time) <= ct) {
+        ptr++;
+      }
+      marketSeries[i] = dailyMarket[ptr];
+      nominalSeries[i] = dailyNominal[ptr];
+      accumSeries[i] = dailyAccum[ptr];
+
+      if (i > 0 && marketSeries[i] !== null && marketSeries[i - 1] !== null) {
+        if (marketSeries[i] < 0 && marketSeries[i - 1] >= 0) {
+          buySignals[i] = true;
+        }
+        if (
+          nominalSeries[i] !== null &&
+          nominalSeries[i - 1] !== null &&
+          marketSeries[i] > nominalSeries[i] &&
+          marketSeries[i - 1] <= nominalSeries[i - 1]
+        ) {
+          sellSignals[i] = true;
+        }
+      }
+    }
+
+    const plots = [
+      { name: 'LTH Market Inflation (%)', color: lineColor, width: 2.2, series: marketSeries }
+    ];
+    if (showNominal) {
+      plots.push({ name: 'Nominal Inflation (%)', color: '#eab308', width: 1.5, series: nominalSeries });
+    }
+    if (showAccum) {
+      plots.push({ name: 'LTH Accum Rate (%)', color: '#38bdf8', width: 1.3, series: accumSeries });
+    }
+
+    return {
+      success: true,
+      overlay: false,
+      hasData: true,
+      source: sourceData?.source || 'BGEOMETRICS',
+      stale: Boolean(sourceData?.stale),
+      smoothDays,
+      plots,
+      hlines: [
+        { value: 0, color: 'rgba(148, 163, 184, 0.7)', dashed: true, label: '0% Equilibrium' }
+      ],
+      fills: [],
+      shapes: [
+        { conditions: buySignals, location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'LTH SQUEEZE' },
+        { conditions: sellSignals, location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'LTH DISTRIB' }
+      ],
+      bands: [],
+      marketInflation: marketSeries,
+      nominalInflation: nominalSeries,
+      lthAccumRate: accumSeries,
+      buySignals,
+      sellSignals
+    };
+  }
+
   return {
     sma,
     ema,
@@ -7052,11 +7590,17 @@ const IndicatorsEngine = (function () {
     calculateMarketCipherSR,
     calculateMarketCipherDBSI,
     calculateMMSessionLock,
+    // BTC Champion Strategy Overlays
+    calculateBtcMacdTrail,
+    calculateBtcObvTrend,
+    calculateBtcSmaCross,
     // Crypto Derivatives Financial Metrics
     calculateFundingRate,
     calculateOpenInterest,
     calculateLongShortRatio,
     calculateLiquidityHeatmap,
+    // Bitcoin On-Chain Metrics
+    calculateBtcLthInflation,
     // Multi-Timeframe (MTF) Indicators
     calculateMtfEma,
     calculateMtfRsi,

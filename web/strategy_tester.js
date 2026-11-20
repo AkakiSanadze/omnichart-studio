@@ -1037,6 +1037,99 @@
       }
     },
     {
+      id: 'ind-btc-macd-trail',
+      mappingId: 'ind-btc-macd-trail',
+      type: 'BTC_MACD_TRAIL',
+      name: '🏆 BTC #1: MACD (10,26,9) + 20% Trail',
+      category: 'custom',
+      signalModes: [
+        { id: 'native', label: 'MACD + 20% Trail (Long Only ჩემპიონი)' },
+        { id: 'raw_cross', label: 'MACD კვეთა (გარე Risk ფილტრით)' }
+      ],
+      params: [
+        { id: 'fast', label: 'Fast', type: 'number', def: 10, min: 2, max: 100, step: 1 },
+        { id: 'slow', label: 'Slow', type: 'number', def: 26, min: 5, max: 200, step: 1 },
+        { id: 'signal', label: 'Signal', type: 'number', def: 9, min: 2, max: 60, step: 1 },
+        { id: 'trailPct', label: 'Trail %', type: 'number', def: 20, min: 0, max: 50, step: 1 }
+      ],
+      computeSignals(candles, p, signalMode) {
+        const n = candles.length;
+        const out = makeSignalArrays(n);
+        const res = Engine.calculateBtcMacdTrail(candles, p);
+        if (!res || !res.success) return out;
+        if (signalMode === 'raw_cross') {
+          for (let i = 0; i < n; i++) {
+            out.buySignals[i] = !!res.rawBuy[i];
+            out.sellSignals[i] = !!res.rawSell[i];
+          }
+        } else {
+          for (let i = 0; i < n; i++) {
+            out.buySignals[i] = !!res.buySignals[i];
+            out.closeSignals[i] = !!res.closeSignals[i];
+          }
+        }
+        return out;
+      }
+    },
+    {
+      id: 'ind-btc-obv-trend',
+      mappingId: 'ind-btc-obv-trend',
+      type: 'BTC_OBV_TREND',
+      name: '🥈 BTC #2: OBV (EMA 18) Momentum',
+      category: 'custom',
+      signalModes: [
+        { id: 'long_only', label: 'OBV / EMA(18) Long Only (მაქს. ზრდა)' },
+        { id: 'long_short', label: 'OBV / EMA(18) Long + Short' }
+      ],
+      params: [
+        { id: 'emaLength', label: 'OBV EMA', type: 'number', def: 18, min: 3, max: 100, step: 1 },
+        { id: 'trailPct', label: 'Trail %', type: 'number', def: 0, min: 0, max: 50, step: 1 }
+      ],
+      computeSignals(candles, p, signalMode) {
+        const n = candles.length;
+        const out = makeSignalArrays(n);
+        const res = Engine.calculateBtcObvTrend(candles, Object.assign({}, p, { allowShort: signalMode === 'long_short' }));
+        if (!res || !res.success) return out;
+        if (signalMode === 'long_short') {
+          for (let i = 0; i < n; i++) {
+            out.buySignals[i] = !!res.rawBuy[i];
+            out.sellSignals[i] = !!res.rawSell[i];
+          }
+        } else {
+          for (let i = 0; i < n; i++) {
+            out.buySignals[i] = !!res.buySignals[i];
+            out.closeSignals[i] = !!res.closeSignals[i];
+          }
+        }
+        return out;
+      }
+    },
+    {
+      id: 'ind-btc-sma50-cross',
+      mappingId: 'ind-btc-sma50-cross',
+      type: 'BTC_SMA50_CROSS',
+      name: '🥉 BTC #3: SMA 50 (1D Swing Cross)',
+      category: 'custom',
+      signalModes: [
+        { id: 'price_cross', label: 'Close / SMA(50) კვეთა (Long + Short)' }
+      ],
+      params: [
+        { id: 'length', label: 'SMA Len', type: 'number', def: 50, min: 5, max: 300, step: 5 },
+        { id: 'trailPct', label: 'Trail %', type: 'number', def: 0, min: 0, max: 50, step: 1 }
+      ],
+      computeSignals(candles, p) {
+        const n = candles.length;
+        const out = makeSignalArrays(n);
+        const res = Engine.calculateBtcSmaCross(candles, p);
+        if (!res || !res.success) return out;
+        for (let i = 0; i < n; i++) {
+          out.buySignals[i] = !!res.rawBuy[i];
+          out.sellSignals[i] = !!res.rawSell[i];
+        }
+        return out;
+      }
+    },
+    {
       id: 'ind-halving-profit',
       mappingId: 'ind-halving-profit',
       type: 'HALVING_PROFIT',
@@ -1566,7 +1659,30 @@
       params: [
         { id: 'length', label: 'SMA Len', type: 'number', def: 20, min: 5, max: 200, step: 5 }
       ]
-    })
+    }),
+    {
+      id: 'ind-btc-lth-inflation',
+      mappingId: 'ind-btc-lth-inflation',
+      type: 'BTC_LTH_INFLATION',
+      name: 'BTC LTH Market Inflation Rate',
+      category: 'custom',
+      signalModes: [
+        { id: 'squeeze_distrib', label: 'Net Deflation (<0%) / Distribution (>Nominal)' }
+      ],
+      params: [
+        { id: 'smoothDays', label: 'Smooth Days', type: 'number', def: 365, min: 7, max: 730, step: 15 },
+        { id: 'nominalSmaDays', label: 'Nominal SMA', type: 'number', def: 7, min: 1, max: 90, step: 1 }
+      ],
+      computeSignals(candles, p, _m, context) {
+        const n = candles.length;
+        const out = makeSignalArrays(n);
+        const res = Engine.calculateBtcLthInflation(candles, p, context?.btcLthOnchain || null);
+        if (res && res.success) {
+          mapShapeSignals(res, n, out);
+        }
+        return out;
+      }
+    }
   ];
 
   const REGISTRY_BY_ID = new Map(INDICATOR_STRATEGY_REGISTRY.map(s => [s.id, s]));

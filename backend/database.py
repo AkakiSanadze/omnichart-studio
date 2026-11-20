@@ -8,6 +8,7 @@ import json
 import math
 import os
 import sqlite3
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -579,7 +580,7 @@ def init_db(db_path: str = None) -> None:
         if meta_tbl:
             ver_row = check_conn.execute("SELECT value FROM app_meta WHERE key = 'schema_version'").fetchone()
             ws_cnt = check_conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
-            if ver_row and ver_row[0] == "3" and ws_cnt > 0:
+            if ver_row and ver_row[0] == "4" and ws_cnt > 0:
                 return
     except sqlite3.OperationalError:
         pass
@@ -676,6 +677,13 @@ def init_db(db_path: str = None) -> None:
             CREATE TABLE IF NOT EXISTS app_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS onchain_cache (
+                cache_key TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                source TEXT DEFAULT '',
+                updated_ts INTEGER NOT NULL
             );
             """
         )
@@ -798,7 +806,7 @@ def init_db(db_path: str = None) -> None:
             except Exception:
                 pass
 
-        conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '3')")
+        conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '4')")
 
 
 # --- Workspaces CRUD ---
@@ -1693,6 +1701,58 @@ def get_custom_datasets_batch(symbols: list, db_path: str = None) -> dict:
         return out
     finally:
         conn.close()
+
+
+# --- On-Chain Cache (Rate-Limited Upstream API Persistence) ---
+
+def get_onchain_cache(cache_key: str, db_path: str = None):
+    """Return cached on-chain payload dict {payload, source, updatedTs} or None."""
+    if not cache_key:
+        return None
+    conn = get_db_connection(db_path)
+    try:
+        row = conn.execute(
+            "SELECT payload_json, source, updated_ts FROM onchain_cache WHERE cache_key = ?",
+            (cache_key,),
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "payload": json.loads(row["payload_json"]),
+            "source": row["source"] or "",
+            "updatedTs": int(row["updated_ts"] or 0),
+        }
+    except (sqlite3.OperationalError, json.JSONDecodeError):
+        return None
+    finally:
+        conn.close()
+
+
+def set_onchain_cache(
+    cache_key: str,
+    payload: dict,
+    source: str = "",
+    updated_ts: int = None,
+    db_path: str = None,
+) -> None:
+    """Persist on-chain JSON payload in SQLite onchain_cache."""
+    if not cache_key:
+        return
+    init_db(db_path)
+    ts = int(updated_ts if updated_ts is not None else time.time())
+    payload_str = json.dumps(payload, separators=(",", ":"))
+    with write_tx(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO onchain_cache (cache_key, payload_json, source, updated_ts)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                source = excluded.source,
+                updated_ts = excluded.updated_ts
+            """,
+            (cache_key, payload_str, str(source or ""), ts),
+        )
 
 
 # --- Full Studio Backup & Restore ---

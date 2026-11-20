@@ -44,7 +44,7 @@ from backend.database import (
 )
 from backend.market_data import (
     get_klines, get_orderbook_walls, get_watchlist_tickers, parse_imported_candles,
-    get_futures_metrics
+    get_futures_metrics, get_btc_lth_inflation
 )
 import importlib
 from api.calendar import _fetch_calendar
@@ -303,6 +303,15 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 interval = qs.get("interval", ["1h"])[0].strip()
                 limit = max(10, min(500, int(qs.get("limit", [100])[0])))
                 res = get_futures_metrics(symbol=symbol, metric=metric, interval=interval, limit=limit)
+                return self._send_json(res)
+
+            elif path == "/api/onchain/btc-lth-inflation":
+                force_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                try:
+                    smooth_days = int(qs.get("smoothDays", [365])[0])
+                except (ValueError, TypeError):
+                    smooth_days = 365
+                res = get_btc_lth_inflation(force_refresh=force_refresh, smooth_days=smooth_days)
                 return self._send_json(res)
 
             elif path == "/api/agent/poll":

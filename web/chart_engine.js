@@ -468,6 +468,18 @@ class ChartPane {
     this.scheduleRender();
   }
 
+  setBtcLthOnchainData(data) {
+    this._btcLthOnchain = data || null;
+    if (this._indCache) {
+      for (const k of Array.from(this._indCache.subpanes.keys())) {
+        if (k.includes('BTC_LTH_INFLATION')) {
+          this._indCache.subpanes.delete(k);
+        }
+      }
+    }
+    this.scheduleRender();
+  }
+
   setCandles(candles, resetView = false) {
     const isFirstLoad = !this.candles || this.candles.length === 0;
     this.candles = Array.isArray(candles) ? candles : [];
@@ -976,6 +988,22 @@ class ChartPane {
               if (ts !== null && !isNaN(ts)) {
                 if (ts > max && ts <= max * 1.5) max = ts;
                 if (ts < min && ts >= min * 0.5) min = ts;
+              }
+            }
+          }
+        } else if (ind.type === 'BTC_MACD_TRAIL' || ind.type === 'BTC_OBV_TREND' || ind.type === 'BTC_SMA50_CROSS') {
+          const strat = this._ensureBtcStrategyOverlay(ind, candles, cache, indKey);
+          if (strat && strat.success) {
+            for (let i = visRange.start; i <= visRange.end; i++) {
+              const ts = strat.trailStop ? strat.trailStop[i] : null;
+              if (ts !== null && !isNaN(ts)) {
+                if (ts > max && ts <= max * 1.5) max = ts;
+                if (ts < min && ts >= min * 0.5) min = ts;
+              }
+              const ml = strat.maLine ? strat.maLine[i] : null;
+              if (ml !== null && !isNaN(ml)) {
+                if (ml > max && ml <= max * 1.5) max = ml;
+                if (ml < min && ml >= min * 0.5) min = ml;
               }
             }
           }
@@ -2330,6 +2358,7 @@ class ChartPane {
   _renderOverlayIndicators(candles, visRange, priceRange, areaH) {
     const cache = this._ensureIndicatorCache(candles);
     const closes = cache.closes;
+    let btcHudSlot = this.indicators.some(i => i.enabled && !i.hidden && i.type === 'APEX_CYCLE') ? 1 : 0;
 
     for (const ind of this.indicators) {
       if (!ind.enabled || ind.hidden) continue;
@@ -2534,6 +2563,12 @@ class ChartPane {
           cache.overlays.set(indKey, apex);
         }
         this._drawApexCycleOverlay(apex, candles, visRange, priceRange, areaH);
+      } else if (ind.type === 'BTC_MACD_TRAIL' || ind.type === 'BTC_OBV_TREND' || ind.type === 'BTC_SMA50_CROSS') {
+        const strat = this._ensureBtcStrategyOverlay(ind, candles, cache, indKey);
+        if (strat && strat.success) {
+          this._drawBtcStrategyOverlay(strat, candles, visRange, priceRange, areaH, btcHudSlot);
+          if (strat.params?.showHud !== false) btcHudSlot++;
+        }
       } else if (ind.type === 'LIQUIDITY_MAP') {
         const liq = this._ensureLiquidityMap(ind, candles);
         if (liq && liq.success) {
@@ -3457,6 +3492,268 @@ class ChartPane {
         ctx.fillText(`Best: +${st.bestTradePct.toFixed(2)}%`, hudX + 10, hudY + 67);
         ctx.textAlign = 'right';
         ctx.fillText(`Worst: ${st.worstTradePct.toFixed(2)}%`, hudX + hudW - 10, hudY + 67);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  _ensureBtcStrategyOverlay(ind, candles, cache, indKey) {
+    let series = cache.overlays.get(indKey);
+    if (series) return series;
+    const params = ind.params || {};
+    if (ind.type === 'BTC_MACD_TRAIL') {
+      series = IndicatorsEngine.calculateBtcMacdTrail(candles, params);
+    } else if (ind.type === 'BTC_OBV_TREND') {
+      series = IndicatorsEngine.calculateBtcObvTrend(candles, params);
+    } else if (ind.type === 'BTC_SMA50_CROSS') {
+      series = IndicatorsEngine.calculateBtcSmaCross(candles, params);
+    }
+    if (series) cache.overlays.set(indKey, series);
+    return series;
+  }
+
+  _drawBtcStrategyOverlay(strat, candles, visRange, priceRange, areaH, hudSlot = 0) {
+    if (!strat || !strat.success || !candles || candles.length === 0) return;
+
+    const ctx = this.ctx;
+    ctx.save();
+
+    // 1. Regime Strip (OBV Accumulation/Distribution subtle bottom ribbon)
+    if (strat.kind === 'BTC_OBV_TREND' && strat.params?.showRegimeBg !== false && Array.isArray(strat.regime)) {
+      const stripH = 5;
+      const halfStep = Math.max(1, this.barSpacing * 0.5);
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const reg = strat.regime[i];
+        if (!reg) continue;
+        const x = this.barIndexToX(i);
+        ctx.fillStyle = reg === 1 ? 'rgba(16, 185, 129, 0.35)' : 'rgba(239, 68, 68, 0.20)';
+        ctx.fillRect(x - halfStep, areaH - stripH, halfStep * 2 + 0.5, stripH);
+      }
+    }
+
+    // 2. Dynamic SMA 50 Trend Line & Close Fill (BTC #3)
+    if (Array.isArray(strat.maLine)) {
+      if (strat.params?.showFill !== false) {
+        for (let i = Math.max(1, visRange.start); i <= visRange.end; i++) {
+          const m0 = strat.maLine[i - 1], m1 = strat.maLine[i];
+          if (m0 == null || m1 == null || isNaN(m0) || isNaN(m1)) continue;
+          const x0 = this.barIndexToX(i - 1);
+          const x1 = this.barIndexToX(i);
+          const yC0 = this.priceToY(candles[i - 1].close, priceRange, areaH);
+          const yC1 = this.priceToY(candles[i].close, priceRange, areaH);
+          const yM0 = this.priceToY(m0, priceRange, areaH);
+          const yM1 = this.priceToY(m1, priceRange, areaH);
+          ctx.fillStyle = candles[i].close >= m1 ? 'rgba(16, 185, 129, 0.08)' : 'rgba(239, 68, 68, 0.08)';
+          ctx.beginPath();
+          ctx.moveTo(x0, yC0);
+          ctx.lineTo(x1, yC1);
+          ctx.lineTo(x1, yM1);
+          ctx.lineTo(x0, yM0);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+      ctx.lineWidth = 2.2;
+      for (let i = Math.max(1, visRange.start); i <= visRange.end; i++) {
+        const m0 = strat.maLine[i - 1], m1 = strat.maLine[i];
+        if (m0 == null || m1 == null || isNaN(m0) || isNaN(m1)) continue;
+        ctx.strokeStyle = candles[i].close >= m1 ? '#10b981' : '#ef4444';
+        ctx.beginPath();
+        ctx.moveTo(this.barIndexToX(i - 1), this.priceToY(m0, priceRange, areaH));
+        ctx.lineTo(this.barIndexToX(i), this.priceToY(m1, priceRange, areaH));
+        ctx.stroke();
+      }
+    }
+
+    // 3. Trade Entry -> Exit Connectors
+    if (strat.params?.showTradeLines !== false && Array.isArray(strat.trades)) {
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([4, 4]);
+      for (const tr of strat.trades) {
+        if (tr.exitBar < visRange.start || tr.entryBar > visRange.end) continue;
+        const x1 = this.barIndexToX(tr.entryBar);
+        const y1 = this.priceToY(tr.entryPrice, priceRange, areaH);
+        const x2 = this.barIndexToX(tr.exitBar);
+        const y2 = this.priceToY(tr.exitPrice, priceRange, areaH);
+        const win = tr.netPct >= 0;
+        ctx.strokeStyle = win ? 'rgba(16, 185, 129, 0.72)' : 'rgba(239, 68, 68, 0.72)';
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    // 4. Trailing Stop Curve (when active)
+    if (strat.params?.showTrail !== false && Array.isArray(strat.trailStop)) {
+      ctx.lineWidth = 2.2;
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const val = strat.trailStop[i];
+        const pos = strat.position ? strat.position[i] : 0;
+        if (val == null || pos === 0) continue;
+        const x = this.barIndexToX(i);
+        const y = this.priceToY(val, priceRange, areaH);
+        const color = pos === 1 ? '#22d3ee' : '#fb7185';
+        const prevVal = i > visRange.start ? strat.trailStop[i - 1] : null;
+        const prevPos = i > visRange.start && strat.position ? strat.position[i - 1] : 0;
+        if (prevVal != null && prevPos === pos) {
+          ctx.strokeStyle = color;
+          ctx.beginPath();
+          ctx.moveTo(this.barIndexToX(i - 1), this.priceToY(prevVal, priceRange, areaH));
+          ctx.lineTo(x, y);
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(x, y, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // 5. BUY / SHORT / EXIT Signals & PnL Badges
+    const placedBoxes = [];
+    const drawPill = (x, yCenter, label, bg, border, fg, dir = 0) => {
+      const txtW = ctx.measureText(label).width;
+      const bW = txtW + 10;
+      const bH = 15;
+      const x1 = x - bW / 2 - 2;
+      const x2 = x + bW / 2 + 2;
+      let y = Math.max(12, Math.min(areaH - 14, yCenter));
+      if (dir !== 0) {
+        for (let step = 0; step < 3; step++) {
+          const hit = placedBoxes.some(p => x1 < p.x2 && x2 > p.x1 && Math.abs(y - p.y) < 17);
+          if (!hit) break;
+          y = Math.max(12, Math.min(areaH - 14, y + dir * 18));
+        }
+      }
+      placedBoxes.push({ x1: x - bW / 2 - 2, x2: x + bW / 2 + 2, y });
+      ctx.fillStyle = bg;
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') ctx.roundRect(x - bW / 2, y - bH / 2, bW, bH, 4);
+      else ctx.rect(x - bW / 2, y - bH / 2, bW, bH);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = fg;
+      ctx.fillText(label, x, y);
+    };
+
+    ctx.font = 'bold 9px JetBrains Mono, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const showBadges = this.barSpacing >= 4.5;
+
+    for (let i = visRange.start; i <= visRange.end; i++) {
+      const x = this.barIndexToX(i);
+      if (strat.buySignals[i]) {
+        const yLow = this.priceToY(candles[i].low, priceRange, areaH);
+        ctx.fillStyle = '#10b981';
+        ctx.beginPath();
+        ctx.moveTo(x, yLow + 5);
+        ctx.lineTo(x - 4, yLow + 12);
+        ctx.lineTo(x + 4, yLow + 12);
+        ctx.closePath();
+        ctx.fill();
+        if (showBadges) {
+          drawPill(x, Math.min(areaH - 14, yLow + 23), '▲ BUY', '#064e3b', '#10b981', '#34d399', 1);
+        }
+      } else if (strat.sellSignals[i]) {
+        const yHigh = this.priceToY(candles[i].high, priceRange, areaH);
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.moveTo(x, yHigh - 5);
+        ctx.lineTo(x - 4, yHigh - 12);
+        ctx.lineTo(x + 4, yHigh - 12);
+        ctx.closePath();
+        ctx.fill();
+        if (showBadges) {
+          drawPill(x, Math.max(12, yHigh - 23), '▼ SHORT', '#450a0a', '#ef4444', '#fca5a5', -1);
+        }
+      }
+
+      if (strat.closeSignals[i]) {
+        const ep = strat.exitPnlByBar ? strat.exitPnlByBar[i] : null;
+        const yHigh = this.priceToY(candles[i].high, priceRange, areaH);
+        const isWin = ep ? ep.netPct >= 0 : true;
+        const isTrail = ep && ep.reason === 'Trailing Stop';
+        const border = isWin ? '#10b981' : '#f59e0b';
+        const bg = isWin ? '#064e3b' : '#451a03';
+        const fg = isWin ? '#34d399' : '#fcd34d';
+        const lbl = ep ? `${isTrail ? '🛡' : (isWin ? '✓' : '✕')} ${ep.netPct >= 0 ? '+' : ''}${ep.netPct.toFixed(1)}%` : '✕ EXIT';
+
+        ctx.fillStyle = border;
+        ctx.beginPath();
+        ctx.arc(x, yHigh - 8, 3, 0, Math.PI * 2);
+        ctx.fill();
+        if (showBadges) {
+          drawPill(x, Math.max(12, yHigh - 23), lbl, bg, border, fg, -1);
+        }
+      }
+    }
+
+    // 6. Compact Performance Stats HUD (Top-Right, stacked cleanly by hudSlot)
+    const st = strat.stats;
+    const plotW = this.getChartArea().w;
+    if (st && strat.params?.showHud !== false && plotW >= 320 && areaH >= 150) {
+      const isLight = this._isLightTheme();
+      const hudBg = isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(11, 15, 25, 0.88)';
+      const accent = strat.kind === 'BTC_MACD_TRAIL' ? '#22d3ee' : (strat.kind === 'BTC_OBV_TREND' ? '#10b981' : '#ec4899');
+      const hudBorder = isLight ? accent : accent + '88';
+      const hudTitle = isLight ? '#0f172a' : '#e2e8f0';
+      const hudMuted = isLight ? '#475569' : '#94a3b8';
+      const posCol = isLight ? '#059669' : '#34d399';
+      const negCol = isLight ? '#dc2626' : '#f87171';
+
+      const hudW = 284;
+      const hudH = st.openTrade ? 74 : 58;
+      const hudX = plotW - hudW - 12;
+      const hudY = 12 + hudSlot * 82;
+      if (hudY + hudH < areaH - 12) {
+        ctx.fillStyle = hudBg;
+        ctx.strokeStyle = hudBorder;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') ctx.roundRect(hudX, hudY, hudW, hudH, 6);
+        else ctx.rect(hudX, hudY, hudW, hudH);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.font = 'bold 10px JetBrains Mono, monospace';
+        ctx.fillStyle = hudTitle;
+        ctx.fillText(strat.title || strat.kind, hudX + 10, hudY + 14);
+
+        ctx.textAlign = 'left';
+        ctx.font = '10px JetBrains Mono, monospace';
+        ctx.fillStyle = hudMuted;
+        ctx.fillText(`All (${st.totalTrades}T):`, hudX + 10, hudY + 32);
+        ctx.font = 'bold 10.5px JetBrains Mono, monospace';
+        ctx.fillStyle = st.cumulativePct >= 0 ? posCol : negCol;
+        ctx.fillText(`${st.cumulativePct >= 0 ? '+' : ''}${st.cumulativePct.toFixed(1)}%`, hudX + 80, hudY + 32);
+
+        ctx.textAlign = 'right';
+        ctx.font = '9.5px JetBrains Mono, monospace';
+        ctx.fillStyle = hudTitle;
+        ctx.fillText(`WR ${st.winRate}% | PF ${st.profitFactor}`, hudX + hudW - 10, hudY + 32);
+
+        ctx.textAlign = 'left';
+        ctx.font = '9.5px JetBrains Mono, monospace';
+        ctx.fillStyle = hudMuted;
+        ctx.fillText(`Max DD: -${st.maxDrawdownPct.toFixed(1)}%`, hudX + 10, hudY + 48);
+
+        if (st.openTrade) {
+          ctx.textAlign = 'left';
+          ctx.fillStyle = st.openTrade.unrealizedPct >= 0 ? posCol : negCol;
+          ctx.font = 'bold 9.5px JetBrains Mono, monospace';
+          const uSign = st.openTrade.unrealizedPct >= 0 ? '+' : '';
+          const tStr = st.openTrade.trailStop ? ` | Trail ${this.formatPrice(st.openTrade.trailStop)}` : '';
+          ctx.fillText(`Open ${st.openTrade.side}: ${uSign}${st.openTrade.unrealizedPct.toFixed(1)}%${tStr}`, hudX + 10, hudY + 63);
+        }
       }
     }
 
@@ -5830,7 +6127,7 @@ class ChartPane {
       const pad = (maxVal - minVal) * 0.08;
       return { min: minVal - pad, max: maxVal + pad };
     }
-    const customTypes = ['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B'];
+    const customTypes = ['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B', 'BTC_LTH_INFLATION'];
     if (customTypes.includes(type)) {
       const res = this._ensureSubpaneScriptResult(ind, candles);
       if (res) {
@@ -5876,6 +6173,9 @@ class ChartPane {
         if (type === 'VOL_SQUEEZE') {
           const maxAbs = Math.max(0.05, Math.abs(minVal), Math.abs(maxVal)) * 1.15;
           return { min: -maxAbs, max: maxAbs, isSymmetric: true };
+        }
+        if (type === 'BTC_LTH_INFLATION' && !res.hasData) {
+          return { min: -2, max: 3 };
         }
         const pad = Math.max(0.001, (maxVal - minVal) * 0.08);
         return { min: minVal - pad, max: maxVal + pad };
@@ -6660,7 +6960,7 @@ class ChartPane {
         }
         ctx.stroke();
         ctx.restore();
-      } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B'].includes(ind.type)) {
+      } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B', 'BTC_LTH_INFLATION'].includes(ind.type)) {
         const res = this._ensureSubpaneScriptResult(ind, candles);
         if (res) {
           this._renderCustomSubpaneContent(res, ind, candles, visRange, chartW, topY, botY, h, theme);
@@ -6695,6 +6995,7 @@ class ChartPane {
       else if (type === 'CVD_ABSORPTION') res = IndicatorsEngine.calculateCvdAbsorption(candles, p);
       else if (type === 'VOL_SQUEEZE') res = IndicatorsEngine.calculateVolatilitySqueeze(candles, p, this._futuresMetrics);
       else if (type === 'MC_B') res = IndicatorsEngine.calculateMarketCipherB(candles, p);
+      else if (type === 'BTC_LTH_INFLATION') res = IndicatorsEngine.calculateBtcLthInflation(candles, p, this._btcLthOnchain);
       else if (type === 'CUSTOM' && ind.code) {
         const canRunAsync = typeof Worker !== 'undefined' && typeof IndicatorsEngine.runCustomScriptAsync === 'function';
         if (canRunAsync) {
@@ -6979,6 +7280,24 @@ class ChartPane {
           ctx.arc(x, yZero, Math.max(1.8, Math.min(3.5, this.barSpacing * 0.22)), 0, Math.PI * 2);
           ctx.fill();
         }
+      }
+    } else if (ind.type === 'BTC_LTH_INFLATION' && Array.isArray(res.marketInflation)) {
+      const yZero = this._getSubpaneValY(0, bounds.min, bounds.max, topY, botY, h, ind);
+      const stripW = Math.max(1.2, this.barSpacing + 0.5);
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const mv = res.marketInflation[i];
+        if (mv === null || mv === undefined || isNaN(mv)) continue;
+        const nv = Array.isArray(res.nominalInflation) ? res.nominalInflation[i] : null;
+        const x = this.barIndexToX(i);
+        const yVal = this._getSubpaneValY(mv, bounds.min, bounds.max, topY, botY, h, ind);
+        if (mv < 0) {
+          ctx.fillStyle = 'rgba(16, 185, 129, 0.20)';
+        } else if (nv !== null && nv !== undefined && mv > nv) {
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.18)';
+        } else {
+          ctx.fillStyle = 'rgba(249, 115, 22, 0.12)';
+        }
+        ctx.fillRect(x - stripW / 2, Math.min(yZero, yVal), stripW, Math.max(1, Math.abs(yVal - yZero)));
       }
     }
 
@@ -7580,7 +7899,10 @@ class ChartPane {
           (ind.type === 'MC_A' ? '#06b6d4' :
           (ind.type === 'MC_SR' ? '#facc15' :
           (ind.type === 'MC_DBSI' ? '#10b981' :
-          (ind.type === 'MM_SESSION_LOCK' ? '#38bdf8' : '#3b82f6')))))))))
+          (ind.type === 'MM_SESSION_LOCK' ? '#38bdf8' :
+          (ind.type === 'BTC_MACD_TRAIL' ? '#22d3ee' :
+          (ind.type === 'BTC_OBV_TREND' ? '#10b981' :
+          (ind.type === 'BTC_SMA50_CROSS' ? '#ec4899' : '#3b82f6'))))))))))))
         );
         let label = '';
         let valText = '';
@@ -7612,6 +7934,12 @@ class ChartPane {
           label = `⚡ Market Cipher DBSI`;
         } else if (ind.type === 'MM_SESSION_LOCK') {
           label = `🔒 MM Playbook #11 (${params.lockMinutes || 60}m)`;
+        } else if (ind.type === 'BTC_MACD_TRAIL') {
+          label = `🏆 BTC #1 MACD(${params.fast || 10},${params.slow || 26},${params.signal || 9}) + ${params.trailPct !== undefined ? params.trailPct : 20}% Trail`;
+        } else if (ind.type === 'BTC_OBV_TREND') {
+          label = `🥈 BTC #2 OBV (EMA ${params.emaLength || 18})`;
+        } else if (ind.type === 'BTC_SMA50_CROSS') {
+          label = `🥉 BTC #3 SMA ${params.length || 50} Swing`;
         } else if (ind.type === 'APEX_CYCLE') {
           const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}`;
           const apexSeries = cache.overlays.get(indKey);
@@ -7675,6 +8003,9 @@ class ChartPane {
           if (!series && ind.type === 'MM_SESSION_LOCK') {
             series = IndicatorsEngine.calculateMMSessionLock(candles, params);
             cache.overlays.set(indKey, series);
+          }
+          if (!series && (ind.type === 'BTC_MACD_TRAIL' || ind.type === 'BTC_OBV_TREND' || ind.type === 'BTC_SMA50_CROSS')) {
+            series = this._ensureBtcStrategyOverlay(ind, candles, cache, indKey);
           }
           if (!series && ind.type === 'SAR') {
             series = IndicatorsEngine.parabolicSar(candles, params.step || 0.02, params.maxStep || 0.20);
@@ -7752,6 +8083,16 @@ class ChartPane {
             if (pos === 1 && tr !== null) valText = `: LONG${euph} Trail ${this.formatPrice(tr)}${exitStr}${totStr}`;
             else if (pos === -1 && tr !== null) valText = `: SHORT${euph} Trail ${this.formatPrice(tr)}${exitStr}${totStr}`;
             else valText = `: FLAT${exitStr}${totStr}`;
+          } else if ((ind.type === 'BTC_MACD_TRAIL' || ind.type === 'BTC_OBV_TREND' || ind.type === 'BTC_SMA50_CROSS') && series && series.success) {
+            const pos = series.position ? series.position[hoverIdx] : 0;
+            const tr = series.trailStop ? series.trailStop[hoverIdx] : null;
+            const ml = series.maLine ? series.maLine[hoverIdx] : null;
+            const st = series.stats;
+            const totStr = st ? ` | PnL ${st.cumulativePct >= 0 ? '+' : ''}${st.cumulativePct.toFixed(1)}% (WR ${st.winRate}%)` : '';
+            const maStr = ml !== null && ml !== undefined ? ` SMA ${this.formatPrice(ml)}` : '';
+            const trStr = tr !== null && tr !== undefined ? ` Trail ${this.formatPrice(tr)}` : '';
+            const posLbl = pos === 1 ? 'LONG' : (pos === -1 ? 'SHORT' : 'CASH');
+            valText = `: ${posLbl}${maStr}${trStr}${totStr}`;
           } else if (Array.isArray(series)) {
             const item = series[hoverIdx];
             if (item && typeof item === 'object' && item.sar !== undefined) {
@@ -8020,6 +8361,7 @@ class ChartPane {
         BOILING_POINT: `Boiling Point (${ind.params?.minAccumulationDays || 240}d, BTC.D ${ind.params?.btcDominance || 55}%)`,
         BTC_CONFLUENCE: `BTC Confluence (7-Factor)`,
         BTC_CONFLUENCE_PI: `BTC Confluence + Pi Cycle 2`,
+        BTC_LTH_INFLATION: `BTC LTH Market Inflation (${ind.params?.smoothDays || 365}d)${!this._btcLthOnchain ? ' (loading…)' : (!this._btcLthOnchain.ok ? ' (unavailable)' : (this._btcLthOnchain.stale ? ' · STALE CACHE' : ''))}`,
         GLOBAL_LIQUIDITY: `Global Liquidity Index (${ind.params?.smaLength || 14})`,
         GLOBAL_M2: `Global M2 (${ind.params?.smaLength || 10} SMA)`,
         UVOV: `UV-OV (${ind.params?.length || 20})`,
@@ -8218,7 +8560,7 @@ class ChartPane {
           const lPct = ((res.longPcts[hoverIdx] || 0.5) * 100).toFixed(1);
           const sPct = ((res.shortPcts[hoverIdx] || 0.5) * 100).toFixed(1);
           valText = `: ${r.toFixed(2)} (L: ${lPct}% / S: ${sPct}%)`;
-        } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B'].includes(ind.type)) {
+        } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B', 'BTC_LTH_INFLATION'].includes(ind.type)) {
           const res = this._ensureSubpaneScriptResult(ind, candles);
           if (res && res.plots && res.plots.length > 0) {
             const parts = [];
@@ -8252,6 +8594,27 @@ class ChartPane {
                 parts.push('🟢 GREEN DOT');
               } else if (res.redDot && res.redDot[hoverIdx]) {
                 parts.push('🔴 RED DOT');
+              }
+            } else if (ind.type === 'BTC_LTH_INFLATION') {
+              parts.length = 0;
+              const mv = res.marketInflation ? res.marketInflation[hoverIdx] : null;
+              const nv = res.nominalInflation ? res.nominalInflation[hoverIdx] : null;
+              const av = res.lthAccumRate ? res.lthAccumRate[hoverIdx] : null;
+              if (mv !== null && mv !== undefined && !isNaN(mv)) {
+                parts.push(`LTH Mkt: ${mv >= 0 ? '+' : ''}${mv.toFixed(2)}%`);
+              }
+              if (nv !== null && nv !== undefined && !isNaN(nv)) {
+                parts.push(`Nominal: ${nv.toFixed(2)}%`);
+              }
+              if (av !== null && av !== undefined && !isNaN(av) && ind.params?.showAccum) {
+                parts.push(`LTH Accum: ${av >= 0 ? '+' : ''}${av.toFixed(2)}%`);
+              }
+              if (mv !== null && mv !== undefined && !isNaN(mv)) {
+                if (mv < 0) parts.push('🟢 NET DEFLATION');
+                else if (nv !== null && mv > nv) parts.push('🔴 LTH DISTRIB');
+                else parts.push('🟠 ABSORPTION');
+              } else if (!res.hasData) {
+                parts.push(this._btcLthOnchain && !this._btcLthOnchain.ok ? '⚠️ No On-Chain Data' : '⏳ Fetching…');
               }
             }
             if (res.shapes && res.shapes.length > 0) {

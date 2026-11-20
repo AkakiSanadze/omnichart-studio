@@ -630,7 +630,7 @@ def cmd_chart(args: argparse.Namespace):
             "FRACTAL_HARMONIC", "BOILING_POINT", "BTC_CONFLUENCE",
             "BTC_CONFLUENCE_PI", "GLOBAL_LIQUIDITY", "GLOBAL_M2", "UVOV",
             "MTF_RSI", "FUNDING_RATE", "OPEN_INTEREST", "LS_RATIO", "VOLUME",
-            "CVD_ABSORPTION", "VOL_SQUEEZE", "MC_B",
+            "CVD_ABSORPTION", "VOL_SQUEEZE", "MC_B", "BTC_LTH_INFLATION",
         }
         default_params_map = {
             "LIQUIDITY_MAP": {
@@ -667,6 +667,9 @@ def cmd_chart(args: argparse.Namespace):
             "KDJ": {
                 "period": 9, "signal": 3, "overbought": 80, "oversold": 20,
                 "kColor": "#f97316", "dColor": "#84cc16", "jColor": "#d946ef", "showBg": True,
+            },
+            "BTC_LTH_INFLATION": {
+                "smoothDays": 365, "nominalSmaDays": 7, "showNominal": True, "showAccum": False,
             },
         }
         default_params = dict(default_params_map.get(ind_type, {}))
@@ -1135,7 +1138,7 @@ def main():
     p_c_style.add_argument("--pane", type=int, default=None, help="Pane slot index (defaults to all panes)")
 
     p_c_ind = sub_chart.add_parser("indicator", help="Toggle technical indicator on active pane")
-    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, KDJ, MACD, SUPERTREND, APEX_CYCLE, MM_SESSION_LOCK, LIQUIDITY_MAP, EMA21_DIV, SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE, MC_A, MC_B, MC_SR, MC_DBSI, SENTIMENT_EXTREME, BB, GAUSSIAN, VOLUME)")
+    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, KDJ, MACD, SUPERTREND, APEX_CYCLE, MM_SESSION_LOCK, LIQUIDITY_MAP, EMA21_DIV, SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE, MC_A, MC_B, MC_SR, MC_DBSI, SENTIMENT_EXTREME, BTC_LTH_INFLATION, BB, GAUSSIAN, VOLUME)")
     ind_grp = p_c_ind.add_mutually_exclusive_group()
     ind_grp.add_argument("--on", action="store_true", help="Turn on (default)")
     ind_grp.add_argument("--off", action="store_true", help="Turn off")

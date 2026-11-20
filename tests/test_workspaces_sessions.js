@@ -383,13 +383,13 @@ async function runTests() {
     while ((m = cardRe.exec(panelHtml)) !== null) {
       cards.push({ cats: m[1].split(/\s+/), name: m[2], id: m[3] });
     }
-    assert.strictEqual(cards.length, 64, 'Catalog must contain exactly 64 indicator cards');
-    assert.strictEqual(cards.filter(c => c.cats.includes('overlay')).length, 34, 'Overlay count must be 34');
-    assert.strictEqual(cards.filter(c => c.cats.includes('oscillator')).length, 30, 'Oscillator count must be 30');
-    assert.strictEqual(cards.filter(c => c.cats.includes('custom')).length, 22, 'Custom/Pro count must be 22');
+    assert.strictEqual(cards.length, 68, 'Catalog must contain exactly 68 indicator cards');
+    assert.strictEqual(cards.filter(c => c.cats.includes('overlay')).length, 37, 'Overlay count must be 37');
+    assert.strictEqual(cards.filter(c => c.cats.includes('oscillator')).length, 31, 'Oscillator count must be 31');
+    assert.strictEqual(cards.filter(c => c.cats.includes('custom')).length, 26, 'Custom/Pro count must be 26');
     assert.strictEqual(cards.filter(c => c.cats.includes('mtf')).length, 3, 'MTF count must be 3');
 
-    for (const mustBeCustom of ['ind-apex-cycle', 'ind-liquidity-map', 'ind-ema21-div']) {
+    for (const mustBeCustom of ['ind-apex-cycle', 'ind-liquidity-map', 'ind-ema21-div', 'ind-btc-macd-trail', 'ind-btc-obv-trend', 'ind-btc-sma50-cross', 'ind-btc-lth-inflation']) {
       const found = cards.find(c => c.id === mustBeCustom);
       assert.ok(found && found.cats.includes('custom'), `${mustBeCustom} must include custom category`);
     }
@@ -399,7 +399,7 @@ async function runTests() {
     for (const card of cards) {
       assert.ok(mappingIds.has(card.id), `Card #${card.id} must have a matching indMappings entry`);
     }
-    console.log('✔ Test 6: Indicator catalog counts (64 = 34 + 30, 22 custom, 3 mtf) & indMappings parity verified');
+    console.log('✔ Test 6: Indicator catalog counts (68 = 37 + 31, 26 custom, 3 mtf) & indMappings parity verified');
   }
 
   // 7. Indicator Favorites Sorting, Persistence & Dynamic Search Counts

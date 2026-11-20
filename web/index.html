@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=57">
+  <link rel="stylesheet" href="styles.css?v=58">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -440,7 +440,7 @@
                   <button id="btn-toggle-backtest-trades" class="btn btn-toolbar btn-sm" type="button" title="Show/Hide Trades on Chart">📍 Trades</button>
                   <button id="btn-export-backtest-csv" class="btn btn-toolbar btn-sm" type="button" title="Export Backtest Trades CSV">📥 CSV</button>
                 </div>
-                <span class="subtext" id="backtest-status-msg">აირჩიეთ ნებისმიერი ინდიკატორი (64) და დააჭირეთ 'Run Backtest'</span>
+                <span class="subtext" id="backtest-status-msg">აირჩიეთ ნებისმიერი ინდიკატორი (68) და დააჭირეთ 'Run Backtest'</span>
               </div>
 
               <!-- Collapsible Pro Risk, Execution & 2nd Confirmation Filter Panel -->
@@ -692,10 +692,10 @@
                         <label for="select-bt-compare-scope">ჯგუფი:</label>
                         <select id="select-bt-compare-scope" class="form-select">
                           <option value="favorites">⭐ ფავორიტი ინდიკატორები</option>
-                          <option value="custom">🔥 ქასტამ / Pro (22)</option>
-                          <option value="overlay">📈 გრაფიკის ფენები (34)</option>
-                          <option value="oscillator">📉 ოსცილატორები (30)</option>
-                          <option value="all" selected>🌐 ყველა ინდიკატორი (64)</option>
+                          <option value="custom">🔥 ქასტამ / Pro (26)</option>
+                          <option value="overlay">📈 გრაფიკის ფენები (37)</option>
+                          <option value="oscillator">📉 ოსცილატორები (31)</option>
+                          <option value="all" selected>🌐 ყველა ინდიკატორი (68)</option>
                         </select>
                       </div>
                       <button id="btn-start-bt-compare" class="btn btn-primary btn-sm" type="button">🏆 შედარების გაშვება</button>
@@ -1292,11 +1292,11 @@
             <button type="button" id="btn-clear-ind-search" class="btn-clear-search" title="გასუფთავება" style="display: none;">✕</button>
           </div>
           <div class="indicator-filter-chips">
-            <button type="button" class="chip-filter active" data-filter="all" data-label="ყველა">ყველა (64)</button>
+            <button type="button" class="chip-filter active" data-filter="all" data-label="ყველა">ყველა (68)</button>
             <button type="button" class="chip-filter chip-filter-fav" data-filter="favorites" data-label="⭐ ფავორიტები">⭐ ფავორიტები (0)</button>
-            <button type="button" class="chip-filter" data-filter="overlay" data-label="ფენები">ფენები (34)</button>
-            <button type="button" class="chip-filter" data-filter="oscillator" data-label="ოსცილ.">ოსცილ. (30)</button>
-            <button type="button" class="chip-filter" data-filter="custom" data-label="ქასტამ">ქასტამ (22)</button>
+            <button type="button" class="chip-filter" data-filter="overlay" data-label="ფენები">ფენები (37)</button>
+            <button type="button" class="chip-filter" data-filter="oscillator" data-label="ოსცილ.">ოსცილ. (31)</button>
+            <button type="button" class="chip-filter" data-filter="custom" data-label="ქასტამ">ქასტამ (26)</button>
             <button type="button" class="chip-filter" data-filter="mtf" data-label="MTF">MTF (3)</button>
           </div>
         </div>
@@ -1311,7 +1311,7 @@
                 <span class="col-icon">📈</span>
                 <h4>გრაფიკის ფენები (Main Chart Overlays)</h4>
               </div>
-              <span class="col-badge" data-unit="ინდიკატორი">34 ინდიკატორი</span>
+              <span class="col-badge" data-unit="ინდიკატორი">37 ინდიკატორი</span>
             </div>
 
             <!-- MTF EMA -->
@@ -1542,6 +1542,42 @@
               <span class="ind-tag tag-overlay">Overlay</span>
             </label>
 
+            <!-- BTC #1: MACD (10,26,9) + 20% Trailing Stop -->
+            <label class="ind-card" data-category="overlay custom" data-name="btc 1 macd 10 26 9 20 trail trailing stop 3d champion ბიტკოინი ჩემპიონი">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-btc-macd-trail">
+                <div>
+                  <div class="ind-name">🏆 BTC #1: MACD (10,26,9) + 20% Trail <span class="color-dot" style="background: #22d3ee;"></span></div>
+                  <div class="ind-desc">3D ჩემპიონი (Long Only) — MACD(10,26,9) კვეთა + 20% Trailing Stop &amp; PnL HUD</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">BTC Pro</span>
+            </label>
+
+            <!-- BTC #2: OBV (EMA 18) Momentum -->
+            <label class="ind-card" data-category="overlay custom" data-name="btc 2 obv on balance volume ema 18 momentum 3d ბიტკოინი">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-btc-obv-trend">
+                <div>
+                  <div class="ind-name">🥈 BTC #2: OBV (EMA 18) Momentum <span class="color-dot" style="background: #10b981;"></span></div>
+                  <div class="ind-desc">3D მაქს. ზრდა (Long Only) — OBV / OBV EMA(18) მოცულობითი სიგნალები &amp; HUD</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">BTC Pro</span>
+            </label>
+
+            <!-- BTC #3: SMA 50 (1D Swing Cross) -->
+            <label class="ind-card" data-category="overlay custom" data-name="btc 3 sma 50 1d swing cross long short ბიტკოინი">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-btc-sma50-cross">
+                <div>
+                  <div class="ind-name">🥉 BTC #3: SMA 50 (1D Swing Cross) <span class="color-dot" style="background: #ec4899;"></span></div>
+                  <div class="ind-desc">1D ჩემპიონი (Long + Short) — დინამიური SMA(50) კვეთა &amp; ტრენდის ზონები</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">BTC Pro</span>
+            </label>
+
             <!-- Parabolic SAR -->
             <label class="ind-card" data-category="overlay" data-name="parabolic sar stop and reverse trailing dots">
               <div class="ind-card-left">
@@ -1730,7 +1766,7 @@
                 <span class="col-icon">📊</span>
                 <h4>ქვედა პანელის ოსცილატორები (Sub-pane Oscillators)</h4>
               </div>
-              <span class="col-badge" data-unit="ოსცილატორი">30 ოსცილატორი</span>
+              <span class="col-badge" data-unit="ოსცილატორი">31 ოსცილატორი</span>
             </div>
 
             <!-- MTF RSI -->
@@ -1851,6 +1887,18 @@
                 </div>
               </div>
               <span class="ind-tag tag-custom">Custom Pine</span>
+            </label>
+
+            <!-- 10. BTC Long-Term Holder (LTH) Market Inflation Rate (On-Chain) -->
+            <label class="ind-card" data-category="oscillator custom" data-name="btc lth market inflation rate long term holder supply accumulation distribution on-chain glassnode bgeometrics ნომინალური ინფლაცია">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-btc-lth-inflation">
+                <div>
+                  <div class="ind-name">BTC LTH Market Inflation Rate <span class="color-dot" style="background: #f97316;"></span></div>
+                  <div class="ind-desc">On-chain: Nominal Miner Issuance + Inverted 365d LTH Accumulation Rate (≥155d Supply)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">On-Chain</span>
             </label>
 
             <!-- RSI 14 -->
@@ -2755,11 +2803,11 @@
   </dialog>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=57"></script>
-  <script src="strategy_tester.js?v=57"></script>
-  <script src="chart_engine.js?v=57"></script>
-  <script src="app.js?v=57"></script>
-  <script src="pro_features.js?v=57"></script>
-  <script src="venice_ai.js?v=57"></script>
+  <script src="indicators_engine.js?v=58"></script>
+  <script src="strategy_tester.js?v=58"></script>
+  <script src="chart_engine.js?v=58"></script>
+  <script src="app.js?v=58"></script>
+  <script src="pro_features.js?v=58"></script>
+  <script src="venice_ai.js?v=58"></script>
 </body>
 </html>

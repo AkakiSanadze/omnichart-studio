@@ -1345,6 +1345,120 @@ console.log('Testing OmniChart Indicators Engine...');
     console.log('✔ MM Playbook #11 causal session/lock & zero-lookahead tests passed');
   }
 
+  // BTC Champion Strategy Overlay Indicators Tests (MACD+Trail, OBV EMA18, SMA50 Swing)
+  {
+    const btcCandles = [];
+    for (let i = 0; i < 240; i++) {
+      const cycle = Math.sin(i * 0.09) * 12000 + Math.sin(i * 0.23) * 3500;
+      const close = Math.max(8000, 45000 + cycle);
+      const open = i === 0 ? close : btcCandles[i - 1].close;
+      const high = Math.max(open, close) * 1.02;
+      const low = Math.min(open, close) * 0.98;
+      const volume = close >= open ? 3200 + (i % 7) * 350 : 1400 + (i % 5) * 250;
+      btcCandles.push({ time: 1700000000 + i * 259200, open, high, low, close, volume });
+    }
+
+    const rMacd = IndicatorsEngine.calculateBtcMacdTrail(btcCandles, { fast: 10, slow: 26, signal: 9, trailPct: 20 });
+    assert.strictEqual(rMacd.success, true, 'calculateBtcMacdTrail should succeed');
+    assert.strictEqual(rMacd.buySignals.length, btcCandles.length);
+    assert.ok(rMacd.stats && rMacd.stats.totalTrades >= 1, 'BTC MACD+Trail should generate at least 1 trade');
+
+    const rObv = IndicatorsEngine.calculateBtcObvTrend(btcCandles, { emaLength: 18, trailPct: 0 });
+    assert.strictEqual(rObv.success, true, 'calculateBtcObvTrend should succeed');
+    assert.strictEqual(rObv.regime.length, btcCandles.length);
+    assert.ok(rObv.stats && rObv.stats.totalTrades >= 1, 'BTC OBV Trend should generate at least 1 trade');
+
+    const rSma = IndicatorsEngine.calculateBtcSmaCross(btcCandles, { length: 50, allowShort: true });
+    assert.strictEqual(rSma.success, true, 'calculateBtcSmaCross should succeed');
+    assert.strictEqual(rSma.maLine.length, btcCandles.length);
+    assert.ok(rSma.stats && rSma.stats.totalTrades >= 1, 'BTC SMA50 Cross should generate at least 1 trade');
+
+    // Causality check at bar 140
+    const cut = 140;
+    const sliced = btcCandles.slice(0, cut + 1);
+    const sMacd = IndicatorsEngine.calculateBtcMacdTrail(sliced, { fast: 10, slow: 26, signal: 9, trailPct: 20 });
+    const sObv = IndicatorsEngine.calculateBtcObvTrend(sliced, { emaLength: 18 });
+    const sSma = IndicatorsEngine.calculateBtcSmaCross(sliced, { length: 50 });
+    for (let i = 0; i < cut; i++) {
+      assert.strictEqual(sMacd.buySignals[i], rMacd.buySignals[i], `MACD Trail buy leak at ${i}`);
+      assert.strictEqual(sObv.buySignals[i], rObv.buySignals[i], `OBV Trend buy leak at ${i}`);
+      assert.strictEqual(sSma.buySignals[i], rSma.buySignals[i], `SMA50 buy leak at ${i}`);
+      assert.strictEqual(sSma.sellSignals[i], rSma.sellSignals[i], `SMA50 sell leak at ${i}`);
+    }
+    console.log('✔ BTC Champion Overlay Indicators (MACD+Trail, OBV EMA18, SMA50 Swing) & causality tests passed');
+  }
+
+  // Test BTC Long-Term Holder (LTH) Market Inflation Rate
+  {
+    const baseDay = 1700006400; // aligned daily timestamps
+    const testCandles = [];
+    for (let i = -5; i < 90; i++) {
+      const t = baseDay + i * 86400;
+      const close = 60000 + i * 100;
+      testCandles.push({ time: t, open: close - 50, high: close + 100, low: close - 100, close, volume: 1000 });
+    }
+
+    // 1. Empty / loading state
+    const emptyRes = IndicatorsEngine.calculateBtcLthInflation(testCandles, { smoothDays: 30 }, null);
+    assert.strictEqual(emptyRes.success, true);
+    assert.strictEqual(emptyRes.hasData, false);
+    assert.strictEqual(emptyRes.marketInflation.length, testCandles.length);
+    assert.ok(emptyRes.marketInflation.every(v => v === null));
+
+    // 2. Synthetic on-chain points:
+    // days 0..34: flat LTH -> marketInflation = nominal (+0.82125%)
+    // days 35..65: LTH accumulates +2000 BTC/day -> crosses below 0% (LTH SQUEEZE)
+    // days 66..89: LTH distributes -4000 BTC/day -> crosses above nominal (LTH DISTRIB)
+    const onchainPoints = [];
+    let lth = 15000000;
+    const supply = 20000000;
+    const issued = 450; // 450 * 365 / 20M * 100 = 0.82125%
+    for (let d = 0; d < 90; d++) {
+      if (d >= 35 && d <= 65) lth += 2000;
+      else if (d > 65) lth -= 4000;
+      onchainPoints.push({
+        time: baseDay + d * 86400,
+        date: `day-${d}`,
+        lthSupply: lth,
+        supplyCurrent: supply,
+        btcIssued: issued
+      });
+    }
+
+    const lthRes = IndicatorsEngine.calculateBtcLthInflation(
+      testCandles,
+      { smoothDays: 30, nominalSmaDays: 1, showNominal: true, showAccum: true },
+      { ok: true, source: 'TEST_MOCK', points: onchainPoints }
+    );
+    assert.strictEqual(lthRes.success, true);
+    assert.strictEqual(lthRes.hasData, true);
+    assert.strictEqual(lthRes.plots.length, 3);
+
+    // Pre-dataset candles (first 5) must stay null (zero look-ahead)
+    for (let i = 0; i < 5; i++) {
+      assert.strictEqual(lthRes.marketInflation[i], null, `Pre-dataset candle ${i} must be null`);
+    }
+
+    // At candle index 5 + 65 = 70 (day 65, full 30-day accumulation window [35..65]):
+    // deltaLth = +60,000 over 30 days -> annualized = +730,000 -> -730,000 / 20M * 100 = -3.65%
+    // nominal = 450 * 365 / 20M * 100 = +0.82125% -> marketInflation = -2.82875%
+    const idxAccum = 5 + 65;
+    assert.ok(Math.abs(lthRes.nominalInflation[idxAccum] - 0.82125) < 1e-4, `Expected nominal ~0.82125, got ${lthRes.nominalInflation[idxAccum]}`);
+    assert.ok(Math.abs(lthRes.lthAccumRate[idxAccum] - (-3.65)) < 1e-4, `Expected accum ~-3.65, got ${lthRes.lthAccumRate[idxAccum]}`);
+    assert.ok(Math.abs(lthRes.marketInflation[idxAccum] - (-2.82875)) < 1e-4, `Expected market ~-2.82875, got ${lthRes.marketInflation[idxAccum]}`);
+
+    // At last candle (day 89, pure distribution phase):
+    const idxDist = testCandles.length - 1;
+    assert.ok(lthRes.lthAccumRate[idxDist] > 0, `Expected positive LTH accum rate during distribution, got ${lthRes.lthAccumRate[idxDist]}`);
+    assert.ok(lthRes.marketInflation[idxDist] > lthRes.nominalInflation[idxDist], 'Market inflation must exceed nominal during distribution');
+
+    // Should detect both LTH SQUEEZE (buy) and LTH DISTRIB (sell) crossovers
+    assert.ok(lthRes.buySignals.some(Boolean), 'Should emit LTH SQUEEZE buy signal');
+    assert.ok(lthRes.sellSignals.some(Boolean), 'Should emit LTH DISTRIB sell signal');
+
+    console.log('✔ BTC LTH Market Inflation Rate calculation, alignment & signal tests passed');
+  }
+
   console.log('✔ Script Sandbox, Async Runner, SAR, Short-Array & TF Seconds tests passed');
   console.log('\nAll Indicator, Math, Security & 19 Custom Indicators test suites passed successfully! 🎉');
 })().catch((err) => {

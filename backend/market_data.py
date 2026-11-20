@@ -1346,3 +1346,230 @@ def get_futures_metrics(symbol: str = "BTCUSDT", metric: str = "all", interval: 
 
     _cache_set(cache_key, result)
     return result
+
+
+_ONCHAIN_LOCK = threading.Lock()
+_ONCHAIN_LTH_CACHE_KEY = "btc_lth_daily_v1"
+_ONCHAIN_LTH_TTL_SEC = 12 * 3600  # 12h SQLite TTL -> max ~2 refreshes/day (under 15/day free limit)
+
+
+def _fetch_bgeometrics_lth_daily() -> list:
+    """Fetch raw daily BTC LTH supply, circulating supply, and daily BTC issuance from BGeometrics."""
+    urls = {
+        "lth": "https://api.bitcoin-data.com/v1/long-term-hodler-supply-btc",
+        "supply": "https://api.bitcoin-data.com/v1/supply-current",
+        "issued": "https://api.bitcoin-data.com/v1/btc-issued",
+    }
+    raw = {}
+    future_to_key = {_HTTP_EXECUTOR.submit(_http_get_json, url, 8.0): k for k, url in urls.items()}
+    for fut, k in future_to_key.items():
+        data = fut.result()
+        if not isinstance(data, list) or len(data) == 0:
+            raise ValueError(f"Empty or invalid BGeometrics response for {k}")
+        raw[k] = data
+
+    by_date = {}
+    for row in raw["lth"]:
+        d = row.get("d")
+        val = row.get("longTermHodlerSupplyBtc")
+        ts = row.get("unixTs")
+        if d and val is not None and ts is not None:
+            by_date[d] = {"time": int(ts), "date": str(d), "lthSupply": float(val)}
+
+    for row in raw["supply"]:
+        d = row.get("d")
+        val = row.get("supplyCurrent")
+        if d and d in by_date and val is not None:
+            by_date[d]["supplyCurrent"] = float(val)
+
+    for row in raw["issued"]:
+        d = row.get("d")
+        val = row.get("btcIssued")
+        if d and d in by_date and val is not None:
+            by_date[d]["btcIssued"] = float(val)
+
+    merged = [
+        pt for pt in by_date.values()
+        if pt.get("lthSupply", 0) > 0
+        and pt.get("supplyCurrent", 0) > 0
+        and pt.get("btcIssued") is not None
+    ]
+    merged.sort(key=lambda x: x["time"])
+    if not merged:
+        raise ValueError("No overlapping daily BTC LTH / supply / issuance rows returned")
+    return merged
+
+
+def compute_btc_lth_inflation_metrics(points: list, smooth_days: int = 365, nominal_sma_days: int = 7) -> dict:
+    """Compute Nominal Inflation, inverted LTH Accumulation Rate, and LTH Market Inflation Rate (%)."""
+    if not points:
+        return {"points": [], "summary": None}
+
+    smooth_w = max(7, min(730, int(smooth_days or 365)))
+    nom_w = max(1, min(90, int(nominal_sma_days or 7)))
+    target_sec = smooth_w * 86400
+    min_dt_days = smooth_w * 0.8
+
+    out_points = []
+    issued_buf = []
+    issued_sum = 0.0
+    k_ptr = 0
+
+    for j, pt in enumerate(points):
+        t = int(pt["time"])
+        lth = float(pt["lthSupply"])
+        sup = float(pt["supplyCurrent"])
+        issued = float(pt["btcIssued"])
+
+        issued_buf.append(issued)
+        issued_sum += issued
+        if len(issued_buf) > nom_w:
+            issued_sum -= issued_buf.pop(0)
+        issued_avg = issued_sum / len(issued_buf)
+
+        nominal_pct = (issued_avg * 365.0 / sup) * 100.0 if sup > 0 else None
+
+        # Advance k_ptr to closest point on or before (t - target_sec)
+        target_t = t - target_sec
+        while k_ptr + 1 < j and points[k_ptr + 1]["time"] <= target_t:
+            k_ptr += 1
+
+        lth_accum_pct = None
+        market_inf_pct = None
+        if j > 0 and points[k_ptr]["time"] <= target_t + 2 * 86400:
+            dt_days = (t - points[k_ptr]["time"]) / 86400.0
+            if dt_days >= min_dt_days and sup > 0:
+                ann_delta_lth = ((lth - float(points[k_ptr]["lthSupply"])) / dt_days) * 365.0
+                # Inverted: net LTH accumulation is negative, net distribution is positive
+                lth_accum_pct = -(ann_delta_lth / sup) * 100.0
+                if nominal_pct is not None:
+                    market_inf_pct = nominal_pct + lth_accum_pct
+
+        out_points.append({
+            "time": t,
+            "date": pt.get("date", ""),
+            "lthSupply": round(lth, 2),
+            "supplyCurrent": round(sup, 2),
+            "btcIssued": round(issued, 2),
+            "nominalInflationPct": round(nominal_pct, 4) if nominal_pct is not None else None,
+            "lthAccumRatePct": round(lth_accum_pct, 4) if lth_accum_pct is not None else None,
+            "lthMarketInflationPct": round(market_inf_pct, 4) if market_inf_pct is not None else None,
+        })
+
+    latest_valid = next((p for p in reversed(out_points) if p["lthMarketInflationPct"] is not None), out_points[-1])
+    summary = {
+        "date": latest_valid["date"],
+        "lthSupply": latest_valid["lthSupply"],
+        "supplyCurrent": latest_valid["supplyCurrent"],
+        "nominalInflationPct": latest_valid["nominalInflationPct"],
+        "lthAccumRatePct": latest_valid["lthAccumRatePct"],
+        "lthMarketInflationPct": latest_valid["lthMarketInflationPct"],
+        "regime": (
+            "NET_DEFLATION_ACCUMULATION"
+            if (latest_valid["lthMarketInflationPct"] or 0.0) < 0.0
+            else (
+                "LTH_DISTRIBUTION"
+                if (latest_valid["lthMarketInflationPct"] or 0.0) > (latest_valid["nominalInflationPct"] or 0.0)
+                else "NEUTRAL_ABSORPTION"
+            )
+        ),
+    }
+    return {"points": out_points, "summary": summary}
+
+
+def get_btc_lth_inflation(force_refresh: bool = False, smooth_days: int = 365, db_path: str = None) -> dict:
+    """Return cached or freshly fetched BTC Long-Term Holder Market Inflation Rate daily dataset."""
+    smooth_w = max(7, min(730, int(smooth_days or 365)))
+    mem_key = f"btc_lth_raw_v1:{db_path or 'default'}"
+
+    now_ts = int(time.time())
+    if not force_refresh:
+        mem_cached = _cache_get(mem_key, ttl=300.0)
+        if mem_cached and mem_cached.get("points"):
+            computed = compute_btc_lth_inflation_metrics(mem_cached["points"], smooth_days=smooth_w)
+            return {
+                "ok": True,
+                "symbol": "BTC",
+                "source": mem_cached.get("source", "BGEOMETRICS_CACHE"),
+                "stale": bool(mem_cached.get("stale", False)),
+                "updatedAt": mem_cached.get("updatedAt", now_ts),
+                "smoothDays": smooth_w,
+                "count": len(computed["points"]),
+                "summary": computed["summary"],
+                "points": computed["points"],
+            }
+
+    with _ONCHAIN_LOCK:
+        db_cached = _db.get_onchain_cache(_ONCHAIN_LTH_CACHE_KEY, db_path=db_path)
+        if not force_refresh and db_cached:
+            age = now_ts - int(db_cached.get("updatedTs", 0))
+            pts = (db_cached.get("payload") or {}).get("points") or []
+            if pts and age < _ONCHAIN_LTH_TTL_SEC:
+                entry = {"points": pts, "source": "BGEOMETRICS_CACHE", "stale": False, "updatedAt": db_cached["updatedTs"]}
+                _cache_set(mem_key, entry)
+                computed = compute_btc_lth_inflation_metrics(pts, smooth_days=smooth_w)
+                return {
+                    "ok": True,
+                    "symbol": "BTC",
+                    "source": "BGEOMETRICS_CACHE",
+                    "stale": False,
+                    "updatedAt": db_cached["updatedTs"],
+                    "smoothDays": smooth_w,
+                    "count": len(computed["points"]),
+                    "summary": computed["summary"],
+                    "points": computed["points"],
+                }
+
+        try:
+            fresh_pts = _fetch_bgeometrics_lth_daily()
+            _db.set_onchain_cache(
+                _ONCHAIN_LTH_CACHE_KEY,
+                {"points": fresh_pts},
+                source="BGEOMETRICS",
+                updated_ts=now_ts,
+                db_path=db_path,
+            )
+            entry = {"points": fresh_pts, "source": "BGEOMETRICS", "stale": False, "updatedAt": now_ts}
+            _cache_set(mem_key, entry)
+            computed = compute_btc_lth_inflation_metrics(fresh_pts, smooth_days=smooth_w)
+            return {
+                "ok": True,
+                "symbol": "BTC",
+                "source": "BGEOMETRICS",
+                "stale": False,
+                "updatedAt": now_ts,
+                "smoothDays": smooth_w,
+                "count": len(computed["points"]),
+                "summary": computed["summary"],
+                "points": computed["points"],
+            }
+        except Exception as exc:
+            if db_cached and (db_cached.get("payload") or {}).get("points"):
+                stale_pts = db_cached["payload"]["points"]
+                entry = {"points": stale_pts, "source": "BGEOMETRICS_STALE_CACHE", "stale": True, "updatedAt": db_cached["updatedTs"]}
+                _cache_set(mem_key, entry)
+                computed = compute_btc_lth_inflation_metrics(stale_pts, smooth_days=smooth_w)
+                return {
+                    "ok": True,
+                    "symbol": "BTC",
+                    "source": "BGEOMETRICS_STALE_CACHE",
+                    "stale": True,
+                    "updatedAt": db_cached["updatedTs"],
+                    "smoothDays": smooth_w,
+                    "count": len(computed["points"]),
+                    "summary": computed["summary"],
+                    "points": computed["points"],
+                    "warning": str(exc),
+                }
+            return {
+                "ok": False,
+                "symbol": "BTC",
+                "source": "UNAVAILABLE",
+                "stale": False,
+                "updatedAt": now_ts,
+                "smoothDays": smooth_w,
+                "count": 0,
+                "summary": None,
+                "points": [],
+                "error": str(exc),
+            }
