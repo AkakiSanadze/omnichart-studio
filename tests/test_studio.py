@@ -1023,6 +1023,22 @@ class TestOmniChartStudio(unittest.TestCase):
         self.assertEqual(all_ws[ws1["id"]]["panes"][0]["indicators"][0]["type"], "RSI")
         self.assertEqual(all_ws[ws2["id"]]["panes"][0]["indicators"][0]["type"], "MACD")
 
+    # 25. End-of-History Pagination Returns Empty Candles Instead of Synthetic Fallback
+    def test_klines_end_of_history_returns_empty_not_synthetic(self):
+        from unittest.mock import patch
+        import backend.market_data as md
+
+        with md._CACHE_LOCK:
+            md._CACHE.clear()
+
+        with patch("backend.market_data.fetch_binance_klines", return_value=[]), \
+             patch("backend.market_data.fetch_bybit_klines", return_value=[]), \
+             patch("backend.market_data.fetch_yahoo_klines", return_value=[]):
+            res = md.get_klines("BTCUSDT", "1M", limit=400, end_time=1200000000, db_path=self.tmp_db)
+            self.assertEqual(res["candles"], [])
+            self.assertTrue(res.get("endOfHistory"))
+            self.assertNotEqual(res["source"], "SYNTHETIC_FALLBACK")
+
 
 if __name__ == "__main__":
     unittest.main()

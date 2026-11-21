@@ -555,47 +555,75 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: in
     # 2. Check DEX & Special Crypto Tokens (DIEM, VVV, etc.) without falling through to Yahoo
     if sym in KNOWN_DEX_TOKENS:
         cfg = KNOWN_DEX_TOKENS[sym]
+        dex_provider_ok = False
+        dex_last_source = None
         if cfg["source"] == "BYBIT":
             try:
                 candles = fetch_bybit_klines(sym, tf, lim, end_time=end_time_sec)
+                if isinstance(candles, list):
+                    dex_provider_ok = True
+                    dex_last_source = "BYBIT"
                 if candles:
                     return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BYBIT", "candles": candles})
             except Exception:
                 pass
         try:
             candles = fetch_geckoterminal_klines(cfg["network"], cfg["pool_address"], tf, lim)
+            if isinstance(candles, list):
+                dex_provider_ok = True
+                dex_last_source = dex_last_source or "GECKOTERMINAL"
             if candles:
                 if end_time_sec is not None:
                     candles = [c for c in candles if c["time"] <= end_time_sec]
-                return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "GECKOTERMINAL", "candles": candles[-lim:]})
+                if candles:
+                    return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "GECKOTERMINAL", "candles": candles[-lim:]})
         except Exception:
             pass
         try:
             candles = fetch_coingecko_klines(cfg["coingecko_id"], tf, lim)
+            if isinstance(candles, list):
+                dex_provider_ok = True
+                dex_last_source = dex_last_source or "COINGECKO"
             if candles:
                 if end_time_sec is not None:
                     candles = [c for c in candles if c["time"] <= end_time_sec]
-                return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "COINGECKO", "candles": candles[-lim:]})
+                if candles:
+                    return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "COINGECKO", "candles": candles[-lim:]})
         except Exception:
             pass
+        if end_time_sec is not None and dex_provider_ok:
+            return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": dex_last_source or "BYBIT", "candles": [], "endOfHistory": True})
         candles = generate_synthetic_klines(sym, tf, min(lim, 400))
         return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "SYNTHETIC_FALLBACK", "candles": candles})
 
     # 3. Crypto vs Traditional Asset routing
+    any_provider_ok = False
+    last_ok_source = None
     if is_crypto_symbol(sym):
         try:
             candles = fetch_binance_klines(sym, tf, lim, end_time=end_time_sec)
-            return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BINANCE", "candles": candles})
+            if isinstance(candles, list):
+                any_provider_ok = True
+                last_ok_source = "BINANCE"
+            if candles:
+                return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BINANCE", "candles": candles})
         except Exception:
-            try:
-                candles = fetch_bybit_klines(sym, tf, lim, end_time=end_time_sec)
-                if candles:
-                    return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BYBIT", "candles": candles})
-            except Exception:
-                pass
+            pass
+        try:
+            candles = fetch_bybit_klines(sym, tf, lim, end_time=end_time_sec)
+            if isinstance(candles, list):
+                any_provider_ok = True
+                last_ok_source = last_ok_source or "BYBIT"
+            if candles:
+                return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BYBIT", "candles": candles})
+        except Exception:
+            pass
         # Crypto fallback to Yahoo (e.g. BTC-USD style if ever passed)
         try:
             candles = fetch_yahoo_klines(sym, tf, lim, end_time=end_time_sec)
+            if isinstance(candles, list):
+                any_provider_ok = True
+                last_ok_source = last_ok_source or "YAHOO"
             if candles:
                 return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "YAHOO", "candles": candles[-lim:]})
         except Exception:
@@ -603,10 +631,16 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: in
     else:
         try:
             candles = fetch_yahoo_klines(sym, tf, lim, end_time=end_time_sec)
+            if isinstance(candles, list):
+                any_provider_ok = True
+                last_ok_source = "YAHOO"
             if candles:
                 return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "YAHOO", "candles": candles[-lim:]})
         except Exception:
             pass
+
+    if end_time_sec is not None and any_provider_ok:
+        return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": last_ok_source or "YAHOO", "candles": [], "endOfHistory": True})
 
     candles = generate_synthetic_klines(sym, tf, min(lim, 400))
     return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "SYNTHETIC_FALLBACK", "candles": candles})

@@ -319,9 +319,73 @@ function testConfirmationFiltersCustomScriptOptimizerAndCompare() {
   console.log('✓ 7 Confirmation Filters, Custom Script, Optimizer (indicator + SL) & Batch Comparator verified');
 }
 
+function testAppJsOnchainScopeAndEndOfHistory() {
+  const appPath = path.join(__dirname, '..', 'web', 'app.js');
+  const appSrc = fs.readFileSync(appPath, 'utf8');
+  const lines = appSrc.split('\n');
+
+  // 1. Verify _btcLthOnchainCache & fetchBtcLthOnchainData are NOT trapped inside setupModals()
+  let depth = 0;
+  let inSetupModals = false;
+  let setupModalsStartDepth = 0;
+  let cacheDeclLine = -1;
+  let cacheDeclInSetupModals = false;
+  let fetchDeclLine = -1;
+  let fetchDeclInSetupModals = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (!inSetupModals && l.includes('function setupModals(')) {
+      inSetupModals = true;
+      setupModalsStartDepth = depth;
+    }
+    if (/^\s*let\s+_btcLthOnchainCache\b/.test(l)) {
+      cacheDeclLine = i + 1;
+      cacheDeclInSetupModals = inSetupModals;
+    }
+    if (/^\s*function\s+fetchBtcLthOnchainData\b/.test(l)) {
+      fetchDeclLine = i + 1;
+      fetchDeclInSetupModals = inSetupModals;
+    }
+    for (const ch of l) {
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (inSetupModals && depth <= setupModalsStartDepth) {
+          inSetupModals = false;
+        }
+      }
+    }
+  }
+
+  assert.ok(cacheDeclLine > 0, '_btcLthOnchainCache declaration must exist in web/app.js');
+  assert.ok(fetchDeclLine > 0, 'fetchBtcLthOnchainData declaration must exist in web/app.js');
+  assert.strictEqual(cacheDeclInSetupModals, false, '_btcLthOnchainCache must be declared outside setupModals()');
+  assert.strictEqual(fetchDeclInSetupModals, false, 'fetchBtcLthOnchainData must be declared outside setupModals()');
+
+  // 2. Verify static-mode /api/klines gracefully handles endTime when providers return valid empty history
+  assert.ok(
+    appSrc.includes('if (endTime && anyProviderOk)') && appSrc.includes('endOfHistory: true'),
+    'Static-mode /api/klines must return endOfHistory: true instead of throwing when endTime reaches start of history'
+  );
+
+  // 3. Verify KDJ (9, 3) backtest runs cleanly even without on-chain data
+  const candles = generateSyntheticCandles(120);
+  const kdjBt = StrategyTesterEngine.runUniversalBacktest({
+    strategyId: 'ind-kdj',
+    signalMode: 'kd_cross',
+    params: { period: 9, signal: 3, oversold: 20, overbought: 80 },
+    initialCapital: 10000,
+  }, candles, { scriptCode: '', futuresMetrics: null, btcLthOnchain: null, orderbook: null });
+  assert.strictEqual(kdjBt.success, true, kdjBt.error || 'KDJ backtest failed');
+
+  console.log('✓ App.js _btcLthOnchainCache scope, static /api/klines endOfHistory & KDJ backtest verified');
+}
+
 testHtmlRegistryParity();
 testAll64IndicatorsAndSignalModes();
 testZeroLookAheadBias();
 testExecutionAndRiskOptions();
 testConfirmationFiltersCustomScriptOptimizerAndCompare();
+testAppJsOnchainScopeAndEndOfHistory();
 console.log('\nALL STRATEGY TESTER PRO TESTS PASSED!');
