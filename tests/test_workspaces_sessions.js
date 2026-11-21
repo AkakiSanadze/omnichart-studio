@@ -400,6 +400,11 @@ async function runTests() {
     for (const card of cards) {
       assert.ok(mappingIds.has(card.id), `Card #${card.id} must have a matching indMappings entry`);
     }
+    const filterSrc = extractSnippet(appSource, '    function applyIndicatorFilter()', '    setupIndicatorFavorites();');
+    assert.ok(
+      filterSrc.includes("currentIndFilter === 'fundamental'"),
+      'applyIndicatorFilter must keep multi-column visibility enabled for fundamental filter chip'
+    );
     console.log('✔ Test 6: Indicator catalog counts (72 = 38 + 34, 30 custom, 4 fundamental, 3 mtf) & indMappings parity verified');
   }
 

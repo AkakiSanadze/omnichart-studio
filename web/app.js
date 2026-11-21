@@ -8426,6 +8426,7 @@
         const matchesCategory = (
           currentIndFilter === 'all' ||
           currentIndFilter === 'favorites' ||
+          currentIndFilter === 'fundamental' ||
           currentIndFilter === 'custom' ||
           currentIndFilter === 'mtf'
         ) || (colCat === currentIndFilter);
