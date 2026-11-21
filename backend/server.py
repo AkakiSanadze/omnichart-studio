@@ -363,7 +363,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 if "quote" in qs:
                     raw_quote = qs.get("quote", [""])[0]
                     symbols = [s.strip().upper() for s in raw_quote.split(",") if s.strip()]
-                    if not symbols or len(symbols) > 50 or not all(YF_SYMBOL_REGEX.match(s) for s in symbols):
+                    if not symbols or len(symbols) > 150 or not all(YF_SYMBOL_REGEX.match(s) for s in symbols):
                         return self._send_json({"error": "Invalid symbols in quote parameter"}, status=HTTPStatus.BAD_REQUEST)
                     results = yf_get_quotes(symbols)
                     return self._send_json(results)

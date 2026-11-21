@@ -376,7 +376,7 @@ def get_single_quote(symbol: str) -> dict:
 def get_quotes_batch(symbols: list) -> list:
     if not symbols:
         return []
-    with ThreadPoolExecutor(max_workers=min(8, len(symbols))) as executor:
+    with ThreadPoolExecutor(max_workers=min(16, len(symbols))) as executor:
         results = list(executor.map(get_single_quote, symbols))
     return results
 
@@ -397,7 +397,7 @@ def app(environ, start_response):
         if "quote" in qs:
             raw_quote = qs.get("quote", [""])[0]
             symbols = [s.strip().upper() for s in raw_quote.split(",") if s.strip()]
-            if not symbols or len(symbols) > 50 or not all(SYMBOL_REGEX.match(s) for s in symbols):
+            if not symbols or len(symbols) > 150 or not all(SYMBOL_REGEX.match(s) for s in symbols):
                 return wsgi_json_response(
                     start_response,
                     400,

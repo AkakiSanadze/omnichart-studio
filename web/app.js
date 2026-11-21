@@ -1618,29 +1618,36 @@
         }
 
         if (nonCryptoItems.length > 0) {
-          try {
-            const symbolsStr = nonCryptoItems.map(i => i.symbol).join(',');
-            const yahooUrl = new URL(`/api/yahoo?quote=${encodeURIComponent(symbolsStr)}`, window.location.origin).toString();
-            const resp = await _nativeFetch(yahooUrl);
-            if (resp.ok) {
-              const quotes = await resp.json();
-              if (Array.isArray(quotes)) {
-                quotes.forEach(q => {
-                  if (q && q.symbol) {
-                    yahooMap[q.symbol] = {
-                      price: q.price,
-                      changePct: q.changePercent,
-                      high24h: null,
-                      low24h: null,
-                      volume24h: null
-                    };
-                  }
-                });
-              }
-            }
-          } catch (e) {
-            console.warn('Yahoo quote fetch error in static mode:', e);
+          const CHUNK_SIZE = 30;
+          const chunks = [];
+          for (let i = 0; i < nonCryptoItems.length; i += CHUNK_SIZE) {
+            chunks.push(nonCryptoItems.slice(i, i + CHUNK_SIZE));
           }
+          await Promise.all(chunks.map(async (chunk) => {
+            try {
+              const symbolsStr = chunk.map(i => i.symbol).join(',');
+              const yahooUrl = new URL(`/api/yahoo?quote=${encodeURIComponent(symbolsStr)}`, window.location.origin).toString();
+              const resp = await _nativeFetch(yahooUrl);
+              if (resp.ok) {
+                const quotes = await resp.json();
+                if (Array.isArray(quotes)) {
+                  quotes.forEach(q => {
+                    if (q && q.symbol) {
+                      yahooMap[q.symbol] = {
+                        price: q.price,
+                        changePct: q.changePercent,
+                        high24h: q.high24h ?? null,
+                        low24h: q.low24h ?? null,
+                        volume24h: q.volume24h ?? null
+                      };
+                    }
+                  });
+                }
+              }
+            } catch (e) {
+              console.warn('Yahoo quote fetch error in static mode:', e);
+            }
+          }));
         }
 
         const results = wl.map(item => {

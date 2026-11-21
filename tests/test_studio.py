@@ -344,6 +344,25 @@ class TestOmniChartStudio(unittest.TestCase):
                 self.assertIn("price", spy_item)
                 self.assertIn("changePct", spy_item)
 
+        # Test api/yahoo quote endpoint batch limit (supports up to 150 items)
+        from api.yahoo import app as yahoo_app
+        captured_status = []
+        def dummy_start_response(status, headers):
+            captured_status.append(status)
+
+        # 1. 89 valid symbols should succeed with 200
+        syms_89 = ",".join([f"SYM{i}" for i in range(89)])
+        with patch("api.yahoo.get_quotes_batch", return_value=[]):
+            captured_status.clear()
+            yahoo_app({"REQUEST_METHOD": "GET", "QUERY_STRING": f"quote={syms_89}"}, dummy_start_response)
+            self.assertTrue(captured_status[0].startswith("200"))
+
+        # 2. > 150 symbols should return 400
+        syms_151 = ",".join([f"S{i}" for i in range(151)])
+        captured_status.clear()
+        yahoo_app({"REQUEST_METHOD": "GET", "QUERY_STRING": f"quote={syms_151}"}, dummy_start_response)
+        self.assertTrue(captured_status[0].startswith("400"))
+
     # 11. PWA Assets & Manifest Validation
     def test_pwa_assets_and_manifest(self):
         manifest_path = os.path.join(BASE_DIR, "web", "manifest.json")
