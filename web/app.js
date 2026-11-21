@@ -3345,6 +3345,7 @@
         if (!activePane || !type) return;
         activePane.options.chartType = type;
         syncActivePaneHeader(activePane);
+    window.OmniProFeatures?.updatePredictionControlsState?.();
         activePane.render();
         saveWorkspacePanesState();
       },
@@ -3681,6 +3682,7 @@
     const activePane = state.panes[index];
     if (activePane) {
       syncActivePaneHeader(activePane);
+    window.OmniProFeatures?.updatePredictionControlsState?.();
       renderTimeframeBar();
 
       const btnMagnet = document.getElementById('btn-magnet-toggle');
@@ -4096,6 +4098,7 @@
       const activePane = state.panes[state.activeSlotIndex] || state.panes[0];
       if (activePane) {
         syncActivePaneHeader(activePane);
+    window.OmniProFeatures?.updatePredictionControlsState?.();
         document.getElementById('btn-ob-chart-walls')?.classList.toggle('active', !!activePane.options.showOrderbookWalls);
       }
       if (typeof state._syncMaximizeChartBtn === 'function') {
@@ -5441,6 +5444,7 @@
             if (reqSym) activePane.options.symbol = reqSym;
             if (reqTf) activePane.options.interval = reqTf;
             syncActivePaneHeader(activePane);
+    window.OmniProFeatures?.updatePredictionControlsState?.();
             if (reqTf) renderTimeframeBar();
             await loadPaneData(activePane, true);
           }
@@ -5640,6 +5644,7 @@
     setTimeout(() => {
       state.panes.forEach(p => p && p.resize());
     }, 250);
+    window.OmniProFeatures?.updatePredictionControlsState?.();
   }
 
   async function loadDataForActivePanes() {
@@ -6489,6 +6494,7 @@
         if (activePane) {
           activePane.options.chartType = type;
           syncActivePaneHeader(activePane);
+    window.OmniProFeatures?.updatePredictionControlsState?.();
           activePane.render();
           saveWorkspacePanesState();
         }

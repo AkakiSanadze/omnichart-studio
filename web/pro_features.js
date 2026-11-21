@@ -724,9 +724,33 @@
       const searchEl = document.getElementById('pred-search-input');
       const btnRefresh = document.getElementById('btn-pred-refresh');
       const btnSplit = document.getElementById('btn-pred-split-active');
+      const btnExitChart = document.getElementById('btn-pred-exit-chart');
       const tbody = document.getElementById('tbody-predictions');
 
       if (!tbody) return;
+
+      this.updatePredictionControlsState = () => {
+        const st = this.app?.state;
+        const layout = st?.layout || '1x1';
+        const panes = st?.panes || [];
+        const visCount = layout === '1x1' ? 1 : (layout === '2x2' ? 4 : 2);
+        const visiblePanes = panes.slice(0, visCount);
+        const hasPredVisible = visiblePanes.some(p => this.app?.isPredictionSymbol?.(p?.options?.symbol));
+
+        if (btnSplit) {
+          if (layout !== '1x1') {
+            btnSplit.textContent = '✕ 1x1 (Split გათიშვა)';
+            btnSplit.classList.add('active');
+          } else {
+            btnSplit.textContent = '🪟 2x1 Compare';
+            btnSplit.classList.remove('active');
+          }
+        }
+        if (btnExitChart) {
+          btnExitChart.classList.toggle('hidden', !hasPredVisible);
+        }
+      };
+      this.updatePredictionControlsState();
 
       let searchTimer = null;
       provEl?.addEventListener('change', () => this.loadPredictionMarkets(false));
@@ -738,26 +762,57 @@
       });
       btnRefresh?.addEventListener('click', () => this.loadPredictionMarkets(true));
 
+      const closePredictionChart = () => {
+        const st = this.app?.state;
+        const panes = st?.panes || [];
+        const fallbackSym = this._lastNonPredSymbol || 'BTCUSDT';
+
+        // If split is open and Pane 0 is a prediction symbol while another visible pane is non-prediction, keep the non-prediction symbol on Pane 0
+        if (st?.layout !== '1x1') {
+          if (this.app?.isPredictionSymbol?.(panes[0]?.options?.symbol)) {
+            const otherNormal = panes.find((p, idx) => idx > 0 && p?.options?.symbol && !this.app?.isPredictionSymbol?.(p.options.symbol));
+            panes[0].options.symbol = otherNormal ? otherNormal.options.symbol : fallbackSym;
+          }
+          if (st) st.activeSlotIndex = 0;
+          this.app?.setLayout?.('1x1');
+          this.app?.switchSymbolOnActivePane?.(panes[0]?.options?.symbol || fallbackSym);
+          this.app?.showToast?.('პრედიქშენის Split ჩარტი გაითიშა (1x1)', 'info', 2000);
+        } else if (this.app?.isPredictionSymbol?.(panes[0]?.options?.symbol)) {
+          this.app?.switchSymbolOnActivePane?.(fallbackSym, '1h');
+          this.app?.showToast?.(`დაბრუნდით ${fallbackSym} ჩარტზე`, 'info', 2000);
+        }
+        this.updatePredictionControlsState();
+      };
+
+      btnExitChart?.addEventListener('click', closePredictionChart);
+
       btnSplit?.addEventListener('click', () => {
+        const st = this.app?.state;
+        if (st?.layout && st.layout !== '1x1') {
+          closePredictionChart();
+          return;
+        }
         const list = this._predictionMarkets || [];
-        const activeSym = this.app?.state?.panes?.[this.app.state.activeSlotIndex]?.options?.symbol || 'BTCUSDT';
+        const activeSym = st?.panes?.[st.activeSlotIndex]?.options?.symbol || 'BTCUSDT';
         const isPredActive = this.app?.isPredictionSymbol?.(activeSym);
+        if (!isPredActive) this._lastNonPredSymbol = activeSym;
         const topPred = list[0];
         if (!topPred) {
           this.app?.showToast?.('ჯერ ჩატვირთეთ პრედიქშენ მარკეტები', 'warn');
           return;
         }
-        const panes = this.app?.state?.panes;
+        const panes = st?.panes;
         if (panes && panes[1] && typeof this.app?.setLayout === 'function') {
           if (isPredActive && panes[0]) {
             panes[1].options.symbol = activeSym;
-            panes[0].options.symbol = 'BTCUSDT';
+            panes[0].options.symbol = this._lastNonPredSymbol || 'BTCUSDT';
           } else {
             panes[1].options.symbol = topPred.symbol;
           }
           panes[1].options.interval = '1h';
           this.app.setLayout('2x1');
           this.app.saveWorkspaceState?.();
+          this.updatePredictionControlsState();
           this.app?.showToast?.(`🪟 Split 2x1: ${panes[0].options.symbol} vs ${panes[1].options.symbol}`, 'success', 3000);
         }
       });
@@ -772,7 +827,12 @@
 
         const action = btn ? btn.dataset.predAction : 'chart';
         if (action === 'chart') {
+          const curSym = this.app?.state?.panes?.[this.app.state.activeSlotIndex]?.options?.symbol;
+          if (curSym && !this.app?.isPredictionSymbol?.(curSym)) {
+            this._lastNonPredSymbol = curSym;
+          }
           this.app?.switchSymbolOnActivePane?.(sym, '1h');
+          this.updatePredictionControlsState();
           this.app?.showToast?.(`🎲 ჩარტზე გახსნილია: ${meta?.question || sym}`, 'success', 2500);
         } else if (action === 'watch') {
           const already = (this.app?.state?.watchlist || []).some(w => w.symbol.toUpperCase() === sym.toUpperCase());
