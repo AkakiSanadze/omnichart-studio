@@ -249,6 +249,9 @@ DEFAULT_WATCHLIST = [
     ("TME", "Tencent Music Entertainment", "STOCKS", "YAHOO", 85),
     ("WB", "Weibo Corp", "STOCKS", "YAHOO", 86),
     ("KWEB", "KraneShares China Internet / AI", "STOCKS", "YAHOO", 87),
+    # Recent AI & Space Tech IPOs (2)
+    ("SPCX", "Space Exploration Technologies (SpaceX)", "STOCKS", "YAHOO", 146),
+    ("ANT", "Anthropic, PBC", "STOCKS", "YAHOO", 147),
     # Forex
     ("EURUSD=X", "EUR / USD", "FOREX", "YAHOO", 88),
     ("GBPUSD=X", "GBP / USD", "FOREX", "YAHOO", 89),
@@ -990,6 +993,27 @@ def init_db(db_path: str = None) -> None:
                         )
             conn.execute(
                 "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '6')"
+            )
+
+        if seed_ver < 7:
+            # Seed SpaceX (SPCX) and Anthropic (ANT)
+            max_order_row = conn.execute("SELECT MAX(sort_order) FROM watchlist").fetchone()
+            curr_max_order = int(max_order_row[0]) if (max_order_row and max_order_row[0] is not None) else 145
+            for sym in ("SPCX", "ANT"):
+                item = next((d for d in DEFAULT_WATCHLIST if d[0] == sym), None)
+                if item:
+                    exists = conn.execute("SELECT COUNT(*) FROM watchlist WHERE symbol = ?", (item[0],)).fetchone()[0]
+                    if not exists:
+                        curr_max_order += 1
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (item[0], item[1], item[2], item[3], curr_max_order)
+                        )
+            conn.execute(
+                "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '7')"
             )
 
         # Seed starter custom scripts versioned so user deletions persist across restarts
@@ -2261,7 +2285,7 @@ def _reseed_default_watchlist(conn: sqlite3.Connection) -> None:
         DEFAULT_WATCHLIST,
     )
     conn.execute(
-        "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '6')"
+        "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '7')"
     )
 
 

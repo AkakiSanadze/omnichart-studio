@@ -484,6 +484,9 @@
     { symbol: "TME", display_name: "Tencent Music Entertainment", category: "STOCKS", source: "YAHOO", sort_order: 85 },
     { symbol: "WB", display_name: "Weibo Corp", category: "STOCKS", source: "YAHOO", sort_order: 86 },
     { symbol: "KWEB", display_name: "KraneShares China Internet / AI", category: "STOCKS", source: "YAHOO", sort_order: 87 },
+    // Recent AI & Space Tech IPOs (2)
+    { symbol: "SPCX", display_name: "Space Exploration Technologies (SpaceX)", category: "STOCKS", source: "YAHOO", sort_order: 146 },
+    { symbol: "ANT", display_name: "Anthropic, PBC", category: "STOCKS", source: "YAHOO", sort_order: 147 },
     // Forex
     { symbol: "EURUSD=X", display_name: "EUR / USD", category: "FOREX", source: "YAHOO", sort_order: 88 },
     { symbol: "GBPUSD=X", display_name: "GBP / USD", category: "FOREX", source: "YAHOO", sort_order: 89 },
@@ -9259,7 +9262,10 @@
       { symbol: 'KC', displayName: 'Kingsoft Cloud Holdings', source: 'YAHOO', category: 'STOCKS', aliases: ['კინგსოფტი', 'kingsoft', 'kc', 'xiaomi cloud'] },
       { symbol: 'TME', displayName: 'Tencent Music Entertainment', source: 'YAHOO', category: 'STOCKS', aliases: ['ტენსენტ მიუზიკი', 'tme', 'ai music'] },
       { symbol: 'WB', displayName: 'Weibo Corp', source: 'YAHOO', category: 'STOCKS', aliases: ['ვეიბო', 'weibo', 'wb'] },
-      { symbol: 'KWEB', displayName: 'KraneShares China Internet / AI', source: 'YAHOO', category: 'STOCKS', aliases: ['ჩინეთის ინტერნეტი', 'ქრენშეარზი', 'kweb', 'china ai'] }
+      { symbol: 'KWEB', displayName: 'KraneShares China Internet / AI', source: 'YAHOO', category: 'STOCKS', aliases: ['ჩინეთის ინტერნეტი', 'ქრენშეარზი', 'kweb', 'china ai'] },
+      // Recent AI & Space Tech IPOs
+      { symbol: 'SPCX', displayName: 'Space Exploration Technologies (SpaceX)', source: 'YAHOO', category: 'STOCKS', aliases: ['სფეისიქსი', 'სპეისიქსი', 'სტარლინკი', 'ილონ მასკი', 'spacex', 'spcx', 'space x', 'starlink', 'elon musk'] },
+      { symbol: 'ANT', displayName: 'Anthropic, PBC', source: 'YAHOO', category: 'STOCKS', aliases: ['ანთროპიკი', 'ანტროპიკი', 'კლოდი', 'ხელოვნური ინტელექტი', 'anthropic', 'ant', 'claude', 'ai'] }
     ];
 
     if (catFilter === 'ALL' || catFilter === 'STOCKS') {

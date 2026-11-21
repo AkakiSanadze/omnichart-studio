@@ -395,7 +395,8 @@
           'TSM', 'ASML', 'ARM', 'SAP', 'NVO', 'SONY', 'TM', 'SHEL', 'AZN',
           'SMCI', 'MRVL', 'QCOM', 'INTC', 'MU', 'VRT', 'ANET', 'DELL', 'HPE',
           'SNOW', 'MDB', 'NOW', 'CRWD', 'PANW', 'AI', 'PATH', 'SOUN', 'BBAI', 'SYM', 'ESTC', 'APP',
-          'BILI', 'LI', 'XPEV', 'GDS', 'VNET', 'KC', 'TME', 'WB', 'KWEB'
+          'BILI', 'LI', 'XPEV', 'GDS', 'VNET', 'KC', 'TME', 'WB', 'KWEB',
+          'SPCX', 'ANT'
         ],
         FOREX: [
           'EURUSD=X', 'GBPUSD=X', 'USDJPY=X', 'AUDUSD=X', 'USDCAD=X', 'USDCHF=X',
