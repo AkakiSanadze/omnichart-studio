@@ -3572,6 +3572,9 @@
       pane.onIndicatorSettings = (ind, targetPane) => {
         openIndicatorSettingsDialog(ind, targetPane);
       };
+      pane.onIndicatorInfo = (ind) => {
+        openIndicatorGuideModal(ind);
+      };
 
       // Save indicators update
       pane.onIndicatorsUpdated = (indicators) => {
@@ -7919,6 +7922,7 @@
               <span class="sb-active-ind-tag">${entry.tag}</span>
             </div>
             <div class="sb-active-ind-btns">
+              <button type="button" class="sb-ind-btn" data-sb-ind-action="info" title="როგორ მუშაობს?">ℹ</button>
               <button type="button" class="sb-ind-btn" data-sb-ind-action="toggle-vis" title="${entry.hidden ? 'გამოჩენა' : 'დამალვა'}">${entry.hidden ? eyeOffSvg : eyeOnSvg}</button>
               ${entry.hasSettings ? '<button type="button" class="sb-ind-btn" data-sb-ind-action="settings" title="პარამეტრები">⚙</button>' : ''}
               <button type="button" class="sb-ind-btn sb-ind-btn-del" data-sb-ind-action="remove" title="გამორთვა">✕</button>
@@ -7943,6 +7947,10 @@
         const indId = row.dataset.indId;
 
         if (special) {
+          if (action === 'info') {
+            openIndicatorGuideModal(special);
+            return;
+          }
           if (action === 'toggle-vis' || (!action && row.classList.contains('is-hidden'))) {
             if (special === 'vpvr') activePane.options.hideVpvr = !activePane.options.hideVpvr;
             else if (special === 'obWalls') activePane.options.hideOrderbookWalls = !activePane.options.hideOrderbookWalls;
@@ -7969,7 +7977,9 @@
         const ind = (activePane.indicators || []).find(i => String(i.id || i.name || i.type) === indId);
         if (!ind) return;
 
-        if (action === 'toggle-vis') {
+        if (action === 'info') {
+          openIndicatorGuideModal(ind);
+        } else if (action === 'toggle-vis') {
           ind.hidden = !ind.hidden;
           activePane.render();
           renderActiveIndicatorsSidebarList();
@@ -8348,6 +8358,22 @@
             card.appendChild(rightWrap);
           }
         }
+        if (!rightWrap.querySelector('.btn-ind-info')) {
+          const infoBtn = document.createElement('button');
+          infoBtn.type = 'button';
+          infoBtn.className = 'btn-ind-info';
+          infoBtn.textContent = 'ℹ';
+          infoBtn.title = 'როგორ მუშაობს ეს ინდიკატორი?';
+          infoBtn.setAttribute('aria-label', 'ინდიკატორის ახსნა');
+          infoBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (card.dataset.indId) {
+              openIndicatorGuideModal(card.dataset.indId);
+            }
+          });
+          rightWrap.appendChild(infoBtn);
+        }
         if (!rightWrap.querySelector('.btn-ind-fav')) {
           const favBtn = document.createElement('button');
           favBtn.type = 'button';
@@ -8461,6 +8487,15 @@
 
     setupIndicatorFavorites();
     applyIndicatorFilter();
+
+    const btnOpenGuide = document.getElementById('btn-open-indicator-guide');
+    if (btnOpenGuide) {
+      btnOpenGuide.addEventListener('click', () => {
+        const activePane = state.panes[state.activeSlotIndex];
+        const firstActive = (activePane?.indicators || []).find(i => i && i.enabled !== false);
+        openIndicatorGuideModal(firstActive || 'ind-buffett-value');
+      });
+    }
 
     if (indSearchInput) {
       indSearchInput.addEventListener('input', applyIndicatorFilter);
@@ -9912,6 +9947,285 @@
     if (paperTab) paperTab.click();
   }
 
+  let _guideModalBound = false;
+  let _guideState = { selectedId: 'ind-buffett-value', cat: 'all', query: '' };
+
+  function openIndicatorGuideModal(targetKeyOrInd) {
+    const dialog = document.getElementById('dialog-indicator-guide');
+    const guidesMod = (typeof window !== 'undefined' && window.OmniIndicatorGuides) || null;
+    if (!dialog || !guidesMod) return;
+
+    const resolved = guidesMod.resolveGuide(targetKeyOrInd);
+    _guideState.selectedId = resolved ? resolved.id : 'ind-buffett-value';
+
+    const listEl = document.getElementById('ind-guide-list');
+    const contentEl = document.getElementById('ind-guide-content');
+    const searchEl = document.getElementById('ind-guide-search');
+    const catChipsEl = document.getElementById('ind-guide-cat-chips');
+
+    function isGuideActiveOnChart(guide) {
+      const pane = state.panes[state.activeSlotIndex];
+      if (!pane || !guide) return { active: false, ind: null };
+      if (guide.id === 'ind-vpvr') return { active: !!pane.options?.showVpvr, special: 'vpvr' };
+      if (guide.id === 'ind-ob-walls') return { active: !!pane.options?.showOrderbookWalls, special: 'obWalls' };
+      if (guide.id === 'ind-volume') return { active: pane.options?.showVolume !== false, special: 'volume' };
+      const cb = document.getElementById(guide.id);
+      const found = (pane.indicators || []).find(i => i && i.enabled !== false && (
+        i.mappingId === guide.id ||
+        i.id === guide.id ||
+        (i.type && i.type.toUpperCase() === String(guide.type || '').toUpperCase() && !['EMA', 'SMA'].includes(i.type.toUpperCase())) ||
+        (i.type === 'EMA' && `ind-ema-${i.params?.length}` === guide.id) ||
+        (i.type === 'SMA' && `ind-sma-${i.params?.length}` === guide.id)
+      ));
+      return { active: !!(found || (cb && cb.checked)), ind: found || null };
+    }
+
+    function renderGuideContent(guide) {
+      if (!contentEl || !guide) return;
+      const pane = state.panes[state.activeSlotIndex];
+      const actStatus = isGuideActiveOnChart(guide);
+      const hasBacktest = !!(typeof StrategyTesterEngine !== 'undefined' &&
+        StrategyTesterEngine.INDICATOR_STRATEGY_REGISTRY?.some(s => s.id === guide.id));
+      const catLabel = guidesMod.CATEGORY_LABELS[guide.category] || guide.badge || '';
+      const diagramHtml = guidesMod.renderDiagramSvg ? guidesMod.renderDiagramSvg(guide.diagramKind) : '';
+
+      const anatomyRows = (guide.visualAnatomy || []).map(a => `
+        <div class="ind-guide-anatomy-row">
+          <span class="ind-guide-color-swatch" style="background:${escapeHtml(a.color.split('/')[0].trim())};"></span>
+          <div><strong>${escapeHtml(a.label)}:</strong> ${escapeHtml(a.meaning)}</div>
+        </div>
+      `).join('');
+
+      const paramsRows = (guide.paramsGuide || []).map(pr => `
+        <div style="font-size:0.73rem;line-height:1.45;">
+          <strong style="color:var(--text-main);">• ${escapeHtml(pr.name)}:</strong>
+          <span style="color:var(--text-muted);">${escapeHtml(pr.desc)}</span>
+        </div>
+      `).join('');
+
+      contentEl.innerHTML = `
+        <div class="ind-guide-hero">
+          <div>
+            <h4 class="ind-guide-hero-title">${escapeHtml(guide.title)}</h4>
+            <div class="ind-guide-badges">
+              <span class="ind-guide-pill">${escapeHtml(catLabel)}</span>
+              <span class="ind-guide-pill">⏱️ ${escapeHtml(guide.bestTimeframes)}</span>
+              <span class="ind-guide-pill">🎯 ${escapeHtml(guide.style)}</span>
+              <span class="ind-guide-pill ${actStatus.active ? 'is-active-pill' : ''}">${actStatus.active ? '✓ ჩართულია ჩარტზე' : 'გამორთულია'}</span>
+            </div>
+          </div>
+          <div class="ind-guide-actions">
+            ${guide.id !== 'ind-custom-script' ? `<button type="button" class="btn btn-sm ${actStatus.active ? 'btn-secondary' : 'btn-primary'}" id="btn-guide-toggle-chart">${actStatus.active ? '✕ გამორთვა' : '⚡ ჩართვა ჩარტზე'}</button>` : ''}
+            ${actStatus.ind ? `<button type="button" class="btn btn-sm btn-secondary" id="btn-guide-open-settings">⚙️ პარამეტრები</button>` : ''}
+            ${hasBacktest ? `<button type="button" class="btn btn-sm btn-secondary" id="btn-guide-run-bt">🧪 ბექთესტი</button>` : ''}
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-guide-ask-ai">🤖 AI ახსნა</button>
+          </div>
+        </div>
+
+        <p class="ind-guide-summary-lead">${escapeHtml(guide.summary)}</p>
+
+        <div class="ind-guide-top-grid">
+          <div class="ind-guide-card">
+            <h4>🧠 რა არის და როგორ მუშაობს?</h4>
+            <p>${escapeHtml(guide.concept)}</p>
+            <div style="margin-top:0.55rem;padding-top:0.45rem;border-top:1px solid var(--border-color);font-size:0.71rem;color:var(--text-muted);">
+              <strong>საუკეთესო კომბინაცია:</strong> ${escapeHtml(guide.bestCombo)}
+            </div>
+          </div>
+          <div class="ind-guide-diagram-box">
+            ${diagramHtml}
+          </div>
+        </div>
+
+        ${anatomyRows ? `
+          <div class="ind-guide-card">
+            <h4>🎨 რას ვხედავთ გრაფიკზე? (Visual Anatomy)</h4>
+            <div class="ind-guide-anatomy-list">${anatomyRows}</div>
+          </div>
+        ` : ''}
+
+        <div class="ind-guide-signal-grid">
+          <div class="ind-guide-signal-box bull">
+            <span class="ind-guide-signal-title" style="color:#10b981;">🟢 ყიდვა / Bullish</span>
+            ${escapeHtml(guide.bullish)}
+          </div>
+          <div class="ind-guide-signal-box bear">
+            <span class="ind-guide-signal-title" style="color:#ef4444;">🔴 გაყიდვა / Bearish</span>
+            ${escapeHtml(guide.bearish)}
+          </div>
+          <div class="ind-guide-signal-box warn">
+            <span class="ind-guide-signal-title" style="color:#f59e0b;">⚠️ ყურადღება / Anti-Trap</span>
+            ${escapeHtml(guide.warning)}
+          </div>
+        </div>
+
+        <details class="ind-guide-details">
+          <summary>📐 ფორმულა და პარამეტრების მნიშვნელობა</summary>
+          <div style="margin-top:0.45rem;display:flex;flex-direction:column;gap:0.35rem;">
+            ${guide.formula ? `<code class="ind-guide-formula-code">${escapeHtml(guide.formula)}</code>` : ''}
+            ${paramsRows || '<div style="font-size:0.72rem;color:var(--text-muted);">ეს ინდიკატორი იყენებს სტანდარტულ ავტომატურ პარამეტრებს.</div>'}
+          </div>
+        </details>
+      `;
+
+      const toggleBtn = contentEl.querySelector('#btn-guide-toggle-chart');
+      if (toggleBtn) {
+        toggleBtn.addEventListener('click', () => {
+          const cb = document.getElementById(guide.id);
+          if (cb) {
+            cb.checked = !cb.checked;
+            cb.dispatchEvent(new Event('change', { bubbles: true }));
+            renderGuideList();
+            renderGuideContent(guide);
+          }
+        });
+      }
+
+      const setBtn = contentEl.querySelector('#btn-guide-open-settings');
+      if (setBtn && actStatus.ind && pane) {
+        setBtn.addEventListener('click', () => {
+          dialog.close();
+          openIndicatorSettingsDialog(actStatus.ind, pane);
+        });
+      }
+
+      const btBtn = contentEl.querySelector('#btn-guide-run-bt');
+      if (btBtn) {
+        btBtn.addEventListener('click', () => {
+          dialog.close();
+          const stTab = document.querySelector('.dock-tab-btn[data-dock="strategy-tester"]');
+          if (stTab) stTab.click();
+          const sel = document.getElementById('select-backtest-strategy');
+          if (sel) {
+            sel.value = guide.id;
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          setTimeout(() => {
+            document.getElementById('btn-run-backtest')?.click();
+          }, 80);
+        });
+      }
+
+      const aiBtn = contentEl.querySelector('#btn-guide-ask-ai');
+      if (aiBtn) {
+        aiBtn.addEventListener('click', () => {
+          dialog.close();
+          const curStatus = isGuideActiveOnChart(guide);
+          if (!curStatus.active && guide.id !== 'ind-custom-script') {
+            const cb = document.getElementById(guide.id);
+            if (cb) {
+              cb.checked = true;
+              cb.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }
+          if (window.OmniVeniceAI && typeof window.OmniVeniceAI.runAnalysis === 'function') {
+            if (typeof window.OmniVeniceAI.openTab === 'function') window.OmniVeniceAI.openTab();
+            const sym = pane?.options?.symbol || 'აქტიური სიმბოლო';
+            const promptTxt = `ახსენი დეტალურად და პრაქტიკულად, რას აჩვენებს ახლა ინდიკატორი "${guide.title}" სიმბოლოზე ${sym} მიმდინარე ჩარტის მონაცემებით: არის თუ არა ყიდვის/გაყიდვის/ლოდინის სიგნალი, რა დონეებს უნდა დავაკვირდეთ და როგორ შეესაბამება ფასსა და სხვა ინდიკატორებს.`;
+            window.OmniVeniceAI.runAnalysis(promptTxt);
+          } else {
+            showToast('AI Studio ამჟამად მიუწვდომელია', 'warn');
+          }
+        });
+      }
+    }
+
+    function renderGuideList() {
+      if (!listEl) return;
+      const all = guidesMod.getCatalogGuides();
+      const q = (_guideState.query || '').toLowerCase().trim();
+      const cat = _guideState.cat || 'all';
+      const filtered = all.filter(item => {
+        if (cat !== 'all' && item.category !== cat) return false;
+        if (!q) return true;
+        const hay = `${item.title} ${item.type} ${item.badge} ${item.summary}`.toLowerCase();
+        return hay.includes(q);
+      });
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = '<div style="padding:1rem;text-align:center;font-size:0.74rem;color:var(--text-muted);">ინდიკატორი ვერ მოიძებნა</div>';
+        return;
+      }
+
+      listEl.innerHTML = filtered.map(item => {
+        const isSel = item.id === _guideState.selectedId;
+        const isAct = isGuideActiveOnChart(item).active;
+        return `
+          <button type="button" class="ind-guide-list-item ${isSel ? 'active' : ''}" data-guide-id="${escapeHtml(item.id)}">
+            <span class="ind-guide-item-title">${escapeHtml(item.title)}</span>
+            <span class="ind-guide-item-sub">
+              <span>${escapeHtml(item.badge || '')}</span>
+              ${isAct ? '<span style="color:#10b981;font-weight:700;">● ON</span>' : ''}
+            </span>
+          </button>
+        `;
+      }).join('');
+
+      const activeRow = listEl.querySelector('.ind-guide-list-item.active');
+      if (activeRow && typeof activeRow.scrollIntoView === 'function') {
+        activeRow.scrollIntoView({ block: 'nearest' });
+      }
+    }
+
+    if (!_guideModalBound) {
+      _guideModalBound = true;
+      if (searchEl) {
+        searchEl.addEventListener('input', () => {
+          _guideState.query = searchEl.value || '';
+          renderGuideList();
+        });
+      }
+      if (catChipsEl) {
+        catChipsEl.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-guide-cat]');
+          if (!btn) return;
+          catChipsEl.querySelectorAll('[data-guide-cat]').forEach(c => c.classList.remove('active'));
+          btn.classList.add('active');
+          _guideState.cat = btn.dataset.guideCat || 'all';
+          renderGuideList();
+        });
+      }
+      if (listEl) {
+        listEl.addEventListener('click', (e) => {
+          const row = e.target.closest('[data-guide-id]');
+          if (!row) return;
+          _guideState.selectedId = row.dataset.guideId;
+          const gItem = guidesMod.resolveGuide(_guideState.selectedId);
+          renderGuideList();
+          renderGuideContent(gItem);
+        });
+      }
+      // Fallback for light-dismiss where <dialog closedby="any"> is unsupported
+      if (typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)) {
+        const isOutsideDialog = (ev) => {
+          const r = dialog.getBoundingClientRect();
+          return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+        };
+        let pressedOutside = false;
+        dialog.addEventListener('pointerdown', (ev) => { pressedOutside = isOutsideDialog(ev); });
+        dialog.addEventListener('pointerup', (ev) => { if (pressedOutside && isOutsideDialog(ev)) dialog.close(); });
+      }
+    }
+
+    // Reset filter if current resolved guide wouldn't be visible under old filter
+    if (resolved && _guideState.cat !== 'all' && resolved.category !== _guideState.cat) {
+      _guideState.cat = 'all';
+      if (catChipsEl) {
+        catChipsEl.querySelectorAll('[data-guide-cat]').forEach(c => {
+          c.classList.toggle('active', c.dataset.guideCat === 'all');
+        });
+      }
+    }
+    if (searchEl && _guideState.query && resolved && !`${resolved.title} ${resolved.type}`.toLowerCase().includes(_guideState.query.toLowerCase())) {
+      _guideState.query = '';
+      searchEl.value = '';
+    }
+
+    renderGuideList();
+    renderGuideContent(resolved);
+    if (!dialog.open) dialog.showModal();
+  }
+
   function openIndicatorSettingsDialog(ind, targetPane) {
     let dialog = document.getElementById('dialog-ind-settings');
     if (!dialog) {
@@ -10908,13 +11222,32 @@
       }
     }
 
+    const guidesMod = (typeof window !== 'undefined' && window.OmniIndicatorGuides) || null;
+    const setGuide = guidesMod ? guidesMod.resolveGuide(ind) : null;
+    const settingsCheatHtml = setGuide ? `
+      <details class="ind-settings-guide-box">
+        <summary>📖 როგორ მუშაობს ეს ინდიკატორი?</summary>
+        <div class="ind-settings-guide-body">
+          <div>${escapeHtml(setGuide.summary)}</div>
+          <div class="ind-settings-guide-meta">
+            <span>🟢 ${escapeHtml(setGuide.bullish)}</span>
+            <span>🔴 ${escapeHtml(setGuide.bearish)}</span>
+          </div>
+          <div>
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-settings-open-full-guide" style="font-size:0.7rem;padding:0.2rem 0.55rem;">📖 სრული გზამკვლევი &amp; სქემა</button>
+          </div>
+        </div>
+      </details>
+    ` : '';
+
     dialog.innerHTML = `
-      <div class="modal-box" style="max-width: 420px;">
+      <div class="modal-box" style="max-width: 440px;">
         <div class="modal-header">
           <h3>⚙️ ${escapeHtml(indName)} პარამეტრები</h3>
           <button class="btn-close-dialog" id="btn-close-ind-settings">✕</button>
         </div>
         <div class="modal-body">
+          ${settingsCheatHtml}
           ${fieldsHtml}
         </div>
         <div class="modal-footer">
@@ -10929,6 +11262,13 @@
     const close = () => dialog.close();
     dialog.querySelector('#btn-close-ind-settings').addEventListener('click', close);
     dialog.querySelector('#btn-cancel-ind-settings').addEventListener('click', close);
+    const fullGuideBtn = dialog.querySelector('#btn-settings-open-full-guide');
+    if (fullGuideBtn) {
+      fullGuideBtn.addEventListener('click', () => {
+        dialog.close();
+        openIndicatorGuideModal(ind);
+      });
+    }
 
     dialog.querySelector('#btn-save-ind-settings').addEventListener('click', () => {
       if (type === 'GAUSSIAN') {

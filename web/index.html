@@ -1356,10 +1356,13 @@
 
         <!-- Search & Category Filters -->
         <div class="indicator-search-header sb-ind-search-header">
-          <div class="indicator-search-input-wrap">
-            <span class="search-lens">🔍</span>
-            <input type="text" id="input-search-indicators" placeholder="ძებნა (RSI, EMA, Gaussian, SMC...)" autocomplete="off">
-            <button type="button" id="btn-clear-ind-search" class="btn-clear-search" title="გასუფთავება" style="display: none;">✕</button>
+          <div class="sb-ind-search-row">
+            <div class="indicator-search-input-wrap" style="flex:1;">
+              <span class="search-lens">🔍</span>
+              <input type="text" id="input-search-indicators" placeholder="ძებნა (RSI, EMA, Gaussian, SMC...)" autocomplete="off">
+              <button type="button" id="btn-clear-ind-search" class="btn-clear-search" title="გასუფთავება" style="display: none;">✕</button>
+            </div>
+            <button type="button" id="btn-open-indicator-guide" class="btn-sb-ind-guide" title="ყველა ინდიკატორის ახსნა და გზამკვლევი">📖 გზამკვლევი</button>
           </div>
           <div class="indicator-filter-chips">
             <button type="button" class="chip-filter active" data-filter="all" data-label="ყველა">ყველა (72)</button>
@@ -2925,12 +2928,43 @@
     </div>
   </dialog>
 
+  <!-- Native HTML5 Dialog: Indicator Guide & Encyclopedia -->
+  <dialog class="native-modal" id="dialog-indicator-guide" closedby="any" aria-labelledby="ind-guide-modal-title">
+    <div class="modal-box ind-guide-modal-box">
+      <div class="modal-header">
+        <div>
+          <h3 id="ind-guide-modal-title" style="margin: 0; font-size: 1rem; font-weight: 700;">📖 ინდიკატორების გზამკვლევი &amp; ენციკლოპედია</h3>
+          <span class="modal-subtitle" style="font-size: 0.72rem; color: var(--text-muted); display: block; margin-top: 2px;">რას ზომავს, როგორ იკითხება BUY/SELL სიგნალები და პარამეტრების მნიშვნელობა</span>
+        </div>
+        <button type="button" class="btn-close-dialog" data-close="dialog-indicator-guide" title="დახურვა">✕</button>
+      </div>
+      <div class="ind-guide-layout">
+        <aside class="ind-guide-sidebar" aria-label="ინდიკატორების სია">
+          <div class="ind-guide-side-top">
+            <input type="search" id="ind-guide-search" class="form-input ind-guide-search-input" placeholder="🔍 მოძებნე ინდიკატორი..." autocomplete="off" aria-label="ინდიკატორის ძებნა">
+            <div class="ind-guide-cat-chips" id="ind-guide-cat-chips">
+              <button type="button" class="chip-filter active" data-guide-cat="all">ყველა</button>
+              <button type="button" class="chip-filter" data-guide-cat="fundamental">🏛️ Buffett</button>
+              <button type="button" class="chip-filter" data-guide-cat="custom">⭐ Pro</button>
+              <button type="button" class="chip-filter" data-guide-cat="overlay">📈 ფენები</button>
+              <button type="button" class="chip-filter" data-guide-cat="oscillator">📊 ოსცილ.</button>
+              <button type="button" class="chip-filter" data-guide-cat="mtf">⏱️ MTF</button>
+            </div>
+          </div>
+          <div class="ind-guide-list" id="ind-guide-list"></div>
+        </aside>
+        <section class="ind-guide-content" id="ind-guide-content" aria-live="polite"></section>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=66"></script>
-  <script src="strategy_tester.js?v=66"></script>
-  <script src="chart_engine.js?v=66"></script>
-  <script src="app.js?v=66"></script>
-  <script src="pro_features.js?v=66"></script>
-  <script src="venice_ai.js?v=66"></script>
+  <script src="indicator_guides.js?v=67"></script>
+  <script src="indicators_engine.js?v=67"></script>
+  <script src="strategy_tester.js?v=67"></script>
+  <script src="chart_engine.js?v=67"></script>
+  <script src="app.js?v=67"></script>
+  <script src="pro_features.js?v=67"></script>
+  <script src="venice_ai.js?v=67"></script>
 </body>
 </html>

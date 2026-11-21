@@ -405,7 +405,16 @@ async function runTests() {
       filterSrc.includes("currentIndFilter === 'fundamental'"),
       'applyIndicatorFilter must keep multi-column visibility enabled for fundamental filter chip'
     );
-    console.log('✔ Test 6: Indicator catalog counts (72 = 38 + 34, 30 custom, 4 fundamental, 3 mtf) & indMappings parity verified');
+    const Guides = require('../web/indicator_guides.js');
+    for (const card of cards) {
+      const gItem = Guides.resolveGuide(card.id);
+      assert.strictEqual(gItem.id, card.id, `Card #${card.id} must have a dedicated guide in indicator_guides.js`);
+      assert.ok(gItem.summary && gItem.concept && gItem.bullish && gItem.bearish, `${card.id} guide must have summary, concept, bullish & bearish sections`);
+      const svg = Guides.renderDiagramSvg(gItem.diagramKind);
+      assert.ok(svg.startsWith('<svg') && svg.includes('</svg>'), `${card.id} diagramKind must render valid SVG`);
+    }
+    assert.strictEqual(Guides.resolveGuide({ type: 'CUSTOM' }).id, 'ind-custom-script');
+    console.log('✔ Test 6: Indicator catalog counts (72 = 38 + 34, 30 custom, 4 fundamental, 3 mtf), indMappings & 72/72 guide parity verified');
   }
 
   // 7. Indicator Favorites Sorting, Persistence & Dynamic Search Counts

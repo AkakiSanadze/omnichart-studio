@@ -142,6 +142,7 @@ class ChartPane {
   };
 
   static ICONS = {
+    info: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>',
     eyeOn: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
     eyeOff: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>',
     gear: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
@@ -8077,6 +8078,10 @@ class ChartPane {
           ind.hidden = !ind.hidden;
           this.render();
           if (this.onIndicatorsUpdated) this.onIndicatorsUpdated(this.indicators);
+        } else if (action === 'info') {
+          if (this.onIndicatorInfo) {
+            this.onIndicatorInfo(ind, this);
+          }
         } else if (action === 'settings') {
           if (this.onIndicatorSettings) {
             this.onIndicatorSettings(ind, this);
@@ -8516,6 +8521,7 @@ class ChartPane {
             <span class="legend-ind-name">${this._escapeHtml(it.label)}<b class="legend-ind-val" style="color:${this._escapeHtml(it.color)}">${this._escapeHtml(it.valText)}</b></span>
             <span class="legend-ind-actions">
               <button class="btn-ind-eye" title="${it.isHidden ? 'გამოჩენა (Unhide)' : 'დამალვა (Hide)'}" data-action="toggle-visibility">${it.isHidden ? ChartPane.ICONS.eyeOff : ChartPane.ICONS.eyeOn}</button>
+              <button class="btn-ind-info-chart" title="როგორ მუშაობს?" data-action="info">${ChartPane.ICONS.info}</button>
               <button class="btn-ind-gear" title="პარამეტრები" data-action="settings">${ChartPane.ICONS.gear}</button>
               <button class="btn-ind-remove" title="წაშლა" data-action="remove">${ChartPane.ICONS.remove}</button>
             </span>
@@ -8631,6 +8637,10 @@ class ChartPane {
           ind.autoScale = true;
           this.render();
           if (this.onIndicatorsUpdated) this.onIndicatorsUpdated(this.indicators);
+        }
+      } else if (action === 'info') {
+        if (ind && this.onIndicatorInfo) {
+          this.onIndicatorInfo(ind, this);
         }
       } else if (action === 'settings') {
         if (ind && this.onIndicatorSettings) {
@@ -9052,6 +9062,7 @@ class ChartPane {
             ${(!isMobile && it.s < this._lastSubpaneLayouts.length - 1) ? `<button class="btn-sub-tool" data-sub-action="move-down" data-ind-id="${escId}" title="Move Down">▼</button>` : ''}
             ${!isMobile ? `<button class="btn-sub-tool" data-sub-action="maximize" data-ind-id="${escId}" title="${it.isMaximized ? 'Restore Pane' : 'Maximize Pane'}">${it.isMaximized ? '❐' : '⛶'}</button>` : ''}
             ${it.isCustomScaled ? `<button class="btn-sub-tool sub-tool-active" data-sub-action="reset-scale" data-ind-id="${escId}" title="Reset Scale (Double-click to reset)">⟲</button>` : ''}
+            <button class="btn-sub-tool" data-sub-action="info" data-ind-id="${escId}" title="როგორ მუშაობს?">${ChartPane.ICONS.info}</button>
             <button class="btn-sub-tool" data-sub-action="settings" data-ind-id="${escId}" title="Settings">${ChartPane.ICONS.gear}</button>
             ${!isMobile ? `<button class="btn-sub-tool" data-sub-action="toggle-visibility" data-ind-id="${escId}" title="${it.isHidden ? 'Show' : 'Hide'}">${it.isHidden ? ChartPane.ICONS.eyeOff : ChartPane.ICONS.eyeOn}</button>` : ''}
             <button class="btn-sub-tool danger" data-sub-action="remove" data-ind-id="${escId}" title="Close Pane">${ChartPane.ICONS.remove}</button>
