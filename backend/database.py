@@ -216,23 +216,56 @@ DEFAULT_WATCHLIST = [
     ("TM", "Toyota Motor Corp", "STOCKS", "YAHOO", 55),
     ("SHEL", "Shell PLC", "STOCKS", "YAHOO", 56),
     ("AZN", "AstraZeneca PLC", "STOCKS", "YAHOO", 57),
+    # US AI Hardware, Semiconductors & Cooling (9)
+    ("SMCI", "Super Micro Computer", "STOCKS", "YAHOO", 58),
+    ("MRVL", "Marvell Technology", "STOCKS", "YAHOO", 59),
+    ("QCOM", "Qualcomm Inc", "STOCKS", "YAHOO", 60),
+    ("INTC", "Intel Corp", "STOCKS", "YAHOO", 61),
+    ("MU", "Micron Technology", "STOCKS", "YAHOO", 62),
+    ("VRT", "Vertiv Holdings", "STOCKS", "YAHOO", 63),
+    ("ANET", "Arista Networks", "STOCKS", "YAHOO", 64),
+    ("DELL", "Dell Technologies", "STOCKS", "YAHOO", 65),
+    ("HPE", "Hewlett Packard Enterprise", "STOCKS", "YAHOO", 66),
+    # US AI Software, Agents, Cloud, Security & Robotics (12)
+    ("SNOW", "Snowflake Inc", "STOCKS", "YAHOO", 67),
+    ("MDB", "MongoDB Inc", "STOCKS", "YAHOO", 68),
+    ("NOW", "ServiceNow Inc", "STOCKS", "YAHOO", 69),
+    ("CRWD", "CrowdStrike Holdings", "STOCKS", "YAHOO", 70),
+    ("PANW", "Palo Alto Networks", "STOCKS", "YAHOO", 71),
+    ("AI", "C3.ai Inc", "STOCKS", "YAHOO", 72),
+    ("PATH", "UiPath Inc", "STOCKS", "YAHOO", 73),
+    ("SOUN", "SoundHound AI Inc", "STOCKS", "YAHOO", 74),
+    ("BBAI", "BigBear.ai Holdings", "STOCKS", "YAHOO", 75),
+    ("SYM", "Symbotic Inc", "STOCKS", "YAHOO", 76),
+    ("ESTC", "Elastic N.V.", "STOCKS", "YAHOO", 77),
+    ("APP", "AppLovin Corp", "STOCKS", "YAHOO", 78),
+    # Chinese AI, Autonomous Driving & Datacenters (9)
+    ("BILI", "Bilibili Inc", "STOCKS", "YAHOO", 79),
+    ("LI", "Li Auto Inc", "STOCKS", "YAHOO", 80),
+    ("XPEV", "XPeng Inc", "STOCKS", "YAHOO", 81),
+    ("GDS", "GDS Holdings Ltd", "STOCKS", "YAHOO", 82),
+    ("VNET", "VNET Group Inc", "STOCKS", "YAHOO", 83),
+    ("KC", "Kingsoft Cloud Holdings", "STOCKS", "YAHOO", 84),
+    ("TME", "Tencent Music Entertainment", "STOCKS", "YAHOO", 85),
+    ("WB", "Weibo Corp", "STOCKS", "YAHOO", 86),
+    ("KWEB", "KraneShares China Internet / AI", "STOCKS", "YAHOO", 87),
     # Forex
-    ("EURUSD=X", "EUR / USD", "FOREX", "YAHOO", 58),
-    ("GBPUSD=X", "GBP / USD", "FOREX", "YAHOO", 59),
-    ("USDJPY=X", "USD / JPY", "FOREX", "YAHOO", 60),
+    ("EURUSD=X", "EUR / USD", "FOREX", "YAHOO", 88),
+    ("GBPUSD=X", "GBP / USD", "FOREX", "YAHOO", 89),
+    ("USDJPY=X", "USD / JPY", "FOREX", "YAHOO", 90),
     # Commodities
-    ("GC=F", "Gold Futures", "COMMODITIES", "YAHOO", 61),
-    ("SI=F", "Silver Futures", "COMMODITIES", "YAHOO", 62),
-    ("CL=F", "Crude Oil WTI", "COMMODITIES", "YAHOO", 63),
-    ("BZ=F", "Brent Crude Oil", "COMMODITIES", "YAHOO", 64),
-    ("NG=F", "Natural Gas Futures", "COMMODITIES", "YAHOO", 65),
-    ("HG=F", "Copper Futures", "COMMODITIES", "YAHOO", 66),
-    ("ZW=F", "Wheat Futures", "COMMODITIES", "YAHOO", 67),
-    ("ZC=F", "Corn Futures", "COMMODITIES", "YAHOO", 68),
-    ("ZS=F", "Soybean Futures", "COMMODITIES", "YAHOO", 69),
-    ("PL=F", "Platinum Futures", "COMMODITIES", "YAHOO", 70),
-    ("KC=F", "Coffee Futures", "COMMODITIES", "YAHOO", 71),
-    ("SB=F", "Sugar Futures", "COMMODITIES", "YAHOO", 72)
+    ("GC=F", "Gold Futures", "COMMODITIES", "YAHOO", 91),
+    ("SI=F", "Silver Futures", "COMMODITIES", "YAHOO", 92),
+    ("CL=F", "Crude Oil WTI", "COMMODITIES", "YAHOO", 93),
+    ("BZ=F", "Brent Crude Oil", "COMMODITIES", "YAHOO", 94),
+    ("NG=F", "Natural Gas Futures", "COMMODITIES", "YAHOO", 95),
+    ("HG=F", "Copper Futures", "COMMODITIES", "YAHOO", 96),
+    ("ZW=F", "Wheat Futures", "COMMODITIES", "YAHOO", 97),
+    ("ZC=F", "Corn Futures", "COMMODITIES", "YAHOO", 98),
+    ("ZS=F", "Soybean Futures", "COMMODITIES", "YAHOO", 99),
+    ("PL=F", "Platinum Futures", "COMMODITIES", "YAHOO", 100),
+    ("KC=F", "Coffee Futures", "COMMODITIES", "YAHOO", 101),
+    ("SB=F", "Sugar Futures", "COMMODITIES", "YAHOO", 102)
 ]
 
 DEFAULT_SCRIPTS = [
@@ -635,7 +668,7 @@ def init_db(db_path: str = None) -> None:
         if meta_tbl:
             ver_row = check_conn.execute("SELECT value FROM app_meta WHERE key = 'schema_version'").fetchone()
             ws_cnt = check_conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
-            if ver_row and ver_row[0] == "6" and ws_cnt > 0:
+            if ver_row and ver_row[0] == "7" and ws_cnt > 0:
                 return
     except sqlite3.OperationalError:
         pass
@@ -875,6 +908,26 @@ def init_db(db_path: str = None) -> None:
                 "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '4')"
             )
 
+        if seed_ver < 5:
+            # Seed expanded AI companies (US AI hardware/cloud/software & Chinese AI leaders)
+            max_order_row = conn.execute("SELECT MAX(sort_order) FROM watchlist").fetchone()
+            curr_max_order = int(max_order_row[0]) if (max_order_row and max_order_row[0] is not None) else 80
+            for item in DEFAULT_WATCHLIST:
+                if item[2] == "STOCKS":
+                    exists = conn.execute("SELECT COUNT(*) FROM watchlist WHERE symbol = ?", (item[0],)).fetchone()[0]
+                    if not exists:
+                        curr_max_order += 1
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (item[0], item[1], item[2], item[3], curr_max_order)
+                        )
+            conn.execute(
+                "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '5')"
+            )
+
         # Seed starter custom scripts versioned so user deletions persist across restarts
         sc_seed_row = conn.execute("SELECT value FROM app_meta WHERE key = 'scripts_seed_version'").fetchone()
         sc_seed_ver = int(sc_seed_row[0]) if (sc_seed_row and str(sc_seed_row[0]).isdigit()) else 0
@@ -901,7 +954,7 @@ def init_db(db_path: str = None) -> None:
             except Exception:
                 pass
 
-        conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '6')")
+        conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '7')")
 
 
 # --- Workspaces CRUD ---

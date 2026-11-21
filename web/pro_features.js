@@ -392,7 +392,10 @@
           'AMZN', 'GOOGL', 'META', 'BRK-B', 'LLY', 'AVGO', 'JPM', 'V', 'WMT', 'MA', 'XOM',
           'UNH', 'COST', 'HD', 'PG', 'NFLX', 'AMD', 'ORCL', 'CRM', 'PLTR',
           'BABA', 'PDD', 'BIDU', 'JD', 'TCEHY', 'BYDDY',
-          'TSM', 'ASML', 'ARM', 'SAP', 'NVO', 'SONY', 'TM', 'SHEL', 'AZN'
+          'TSM', 'ASML', 'ARM', 'SAP', 'NVO', 'SONY', 'TM', 'SHEL', 'AZN',
+          'SMCI', 'MRVL', 'QCOM', 'INTC', 'MU', 'VRT', 'ANET', 'DELL', 'HPE',
+          'SNOW', 'MDB', 'NOW', 'CRWD', 'PANW', 'AI', 'PATH', 'SOUN', 'BBAI', 'SYM', 'ESTC', 'APP',
+          'BILI', 'LI', 'XPEV', 'GDS', 'VNET', 'KC', 'TME', 'WB', 'KWEB'
         ],
         FOREX: ['EURUSD=X', 'GBPUSD=X', 'USDJPY=X', 'AUDUSD=X', 'USDCAD=X', 'USDCHF=X'],
         COMMODITIES: ['GC=F', 'SI=F', 'CL=F', 'BZ=F', 'NG=F', 'HG=F', 'ZC=F', 'ZW=F', 'ZS=F', 'PL=F', 'KC=F', 'SB=F']
