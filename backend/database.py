@@ -253,19 +253,63 @@ DEFAULT_WATCHLIST = [
     ("EURUSD=X", "EUR / USD", "FOREX", "YAHOO", 88),
     ("GBPUSD=X", "GBP / USD", "FOREX", "YAHOO", 89),
     ("USDJPY=X", "USD / JPY", "FOREX", "YAHOO", 90),
+    # Georgian Lari (GEL) Forex Pairs — Official NBG 42 Currencies + Inverse USD
+    ("USDGEL=X", "USD / GEL (US Dollar)", "FOREX", "YAHOO", 91),
+    ("EURGEL=X", "EUR / GEL (Euro)", "FOREX", "YAHOO", 92),
+    ("GBPGEL=X", "GBP / GEL (British Pound)", "FOREX", "YAHOO", 93),
+    ("CHFGEL=X", "CHF / GEL (Swiss Franc)", "FOREX", "YAHOO", 94),
+    ("TRYGEL=X", "TRY / GEL (Turkish Lira)", "FOREX", "YAHOO", 95),
+    ("RUBGEL=X", "100 RUB / GEL (Russian Ruble)", "FOREX", "YAHOO", 96),
+    ("AZNGEL=X", "AZN / GEL (Azerbaijani Manat)", "FOREX", "YAHOO", 97),
+    ("AMDGEL=X", "1000 AMD / GEL (Armenian Dram)", "FOREX", "YAHOO", 98),
+    ("UAHGEL=X", "10 UAH / GEL (Ukrainian Hryvnia)", "FOREX", "YAHOO", 99),
+    ("CNYGEL=X", "10 CNY / GEL (Chinese Yuan)", "FOREX", "YAHOO", 100),
+    ("JPYGEL=X", "100 JPY / GEL (Japanese Yen)", "FOREX", "YAHOO", 101),
+    ("GELUSD=X", "GEL / USD (Georgian Lari)", "FOREX", "YAHOO", 102),
+    ("CADGEL=X", "CAD / GEL (Canadian Dollar)", "FOREX", "YAHOO", 103),
+    ("AUDGEL=X", "AUD / GEL (Australian Dollar)", "FOREX", "YAHOO", 104),
+    ("NZDGEL=X", "NZD / GEL (New Zealand Dollar)", "FOREX", "YAHOO", 105),
+    ("SGDGEL=X", "SGD / GEL (Singapore Dollar)", "FOREX", "YAHOO", 106),
+    ("HKDGEL=X", "10 HKD / GEL (Hong Kong Dollar)", "FOREX", "YAHOO", 107),
+    ("AEDGEL=X", "10 AED / GEL (UAE Dirham)", "FOREX", "YAHOO", 108),
+    ("QARGEL=X", "10 QAR / GEL (Qatari Riyal)", "FOREX", "YAHOO", 109),
+    ("KWDGEL=X", "KWD / GEL (Kuwaiti Dinar)", "FOREX", "YAHOO", 110),
+    ("ILSGEL=X", "10 ILS / GEL (Israeli Shekel)", "FOREX", "YAHOO", 111),
+    ("PLNGEL=X", "10 PLN / GEL (Polish Zloty)", "FOREX", "YAHOO", 112),
+    ("NOKGEL=X", "10 NOK / GEL (Norwegian Krone)", "FOREX", "YAHOO", 113),
+    ("SEKGEL=X", "10 SEK / GEL (Swedish Krona)", "FOREX", "YAHOO", 114),
+    ("DKKGEL=X", "10 DKK / GEL (Danish Krone)", "FOREX", "YAHOO", 115),
+    ("CZKGEL=X", "10 CZK / GEL (Czech Koruna)", "FOREX", "YAHOO", 116),
+    ("HUFGEL=X", "100 HUF / GEL (Hungarian Forint)", "FOREX", "YAHOO", 117),
+    ("RONGEL=X", "10 RON / GEL (Romanian Leu)", "FOREX", "YAHOO", 118),
+    ("ISKGEL=X", "100 ISK / GEL (Icelandic Krona)", "FOREX", "YAHOO", 119),
+    ("RSDGEL=X", "100 RSD / GEL (Serbian Dinar)", "FOREX", "YAHOO", 120),
+    ("MDLGEL=X", "10 MDL / GEL (Moldovan Leu)", "FOREX", "YAHOO", 121),
+    ("BYNGEL=X", "BYN / GEL (Belarusian Ruble)", "FOREX", "YAHOO", 122),
+    ("KZTGEL=X", "100 KZT / GEL (Kazakhstani Tenge)", "FOREX", "YAHOO", 123),
+    ("UZSGEL=X", "1000 UZS / GEL (Uzbekistani Som)", "FOREX", "YAHOO", 124),
+    ("KGSGEL=X", "100 KGS / GEL (Kyrgyzstani Som)", "FOREX", "YAHOO", 125),
+    ("TJSGEL=X", "10 TJS / GEL (Tajikistani Somoni)", "FOREX", "YAHOO", 126),
+    ("TMTGEL=X", "10 TMT / GEL (Turkmenistani Manat)", "FOREX", "YAHOO", 127),
+    ("INRGEL=X", "100 INR / GEL (Indian Rupee)", "FOREX", "YAHOO", 128),
+    ("KRWGEL=X", "1000 KRW / GEL (South Korean Won)", "FOREX", "YAHOO", 129),
+    ("BRLGEL=X", "BRL / GEL (Brazilian Real)", "FOREX", "YAHOO", 130),
+    ("ZARGEL=X", "10 ZAR / GEL (South African Rand)", "FOREX", "YAHOO", 131),
+    ("EGPGEL=X", "10 EGP / GEL (Egyptian Pound)", "FOREX", "YAHOO", 132),
+    ("IRRGEL=X", "10000 IRR / GEL (Iranian Rial)", "FOREX", "YAHOO", 133),
     # Commodities
-    ("GC=F", "Gold Futures", "COMMODITIES", "YAHOO", 91),
-    ("SI=F", "Silver Futures", "COMMODITIES", "YAHOO", 92),
-    ("CL=F", "Crude Oil WTI", "COMMODITIES", "YAHOO", 93),
-    ("BZ=F", "Brent Crude Oil", "COMMODITIES", "YAHOO", 94),
-    ("NG=F", "Natural Gas Futures", "COMMODITIES", "YAHOO", 95),
-    ("HG=F", "Copper Futures", "COMMODITIES", "YAHOO", 96),
-    ("ZW=F", "Wheat Futures", "COMMODITIES", "YAHOO", 97),
-    ("ZC=F", "Corn Futures", "COMMODITIES", "YAHOO", 98),
-    ("ZS=F", "Soybean Futures", "COMMODITIES", "YAHOO", 99),
-    ("PL=F", "Platinum Futures", "COMMODITIES", "YAHOO", 100),
-    ("KC=F", "Coffee Futures", "COMMODITIES", "YAHOO", 101),
-    ("SB=F", "Sugar Futures", "COMMODITIES", "YAHOO", 102)
+    ("GC=F", "Gold Futures", "COMMODITIES", "YAHOO", 134),
+    ("SI=F", "Silver Futures", "COMMODITIES", "YAHOO", 135),
+    ("CL=F", "Crude Oil WTI", "COMMODITIES", "YAHOO", 136),
+    ("BZ=F", "Brent Crude Oil", "COMMODITIES", "YAHOO", 137),
+    ("NG=F", "Natural Gas Futures", "COMMODITIES", "YAHOO", 138),
+    ("HG=F", "Copper Futures", "COMMODITIES", "YAHOO", 139),
+    ("ZW=F", "Wheat Futures", "COMMODITIES", "YAHOO", 140),
+    ("ZC=F", "Corn Futures", "COMMODITIES", "YAHOO", 141),
+    ("ZS=F", "Soybean Futures", "COMMODITIES", "YAHOO", 142),
+    ("PL=F", "Platinum Futures", "COMMODITIES", "YAHOO", 143),
+    ("KC=F", "Coffee Futures", "COMMODITIES", "YAHOO", 144),
+    ("SB=F", "Sugar Futures", "COMMODITIES", "YAHOO", 145)
 ]
 
 DEFAULT_SCRIPTS = [
@@ -926,6 +970,26 @@ def init_db(db_path: str = None) -> None:
                         )
             conn.execute(
                 "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '5')"
+            )
+
+        if seed_ver < 6:
+            # Seed Georgian Lari (GEL) Forex pairs (all 42 NBG currencies + GELUSD=X)
+            max_order_row = conn.execute("SELECT MAX(sort_order) FROM watchlist").fetchone()
+            curr_max_order = int(max_order_row[0]) if (max_order_row and max_order_row[0] is not None) else 102
+            for item in DEFAULT_WATCHLIST:
+                if item[2] == "FOREX":
+                    exists = conn.execute("SELECT COUNT(*) FROM watchlist WHERE symbol = ?", (item[0],)).fetchone()[0]
+                    if not exists:
+                        curr_max_order += 1
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (item[0], item[1], item[2], item[3], curr_max_order)
+                        )
+            conn.execute(
+                "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '6')"
             )
 
         # Seed starter custom scripts versioned so user deletions persist across restarts
@@ -2197,7 +2261,7 @@ def _reseed_default_watchlist(conn: sqlite3.Connection) -> None:
         DEFAULT_WATCHLIST,
     )
     conn.execute(
-        "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '2')"
+        "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '6')"
     )
 
 

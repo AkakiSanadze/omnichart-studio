@@ -397,7 +397,12 @@
           'SNOW', 'MDB', 'NOW', 'CRWD', 'PANW', 'AI', 'PATH', 'SOUN', 'BBAI', 'SYM', 'ESTC', 'APP',
           'BILI', 'LI', 'XPEV', 'GDS', 'VNET', 'KC', 'TME', 'WB', 'KWEB'
         ],
-        FOREX: ['EURUSD=X', 'GBPUSD=X', 'USDJPY=X', 'AUDUSD=X', 'USDCAD=X', 'USDCHF=X'],
+        FOREX: [
+          'EURUSD=X', 'GBPUSD=X', 'USDJPY=X', 'AUDUSD=X', 'USDCAD=X', 'USDCHF=X',
+          'USDGEL=X', 'EURGEL=X', 'GBPGEL=X', 'CHFGEL=X', 'TRYGEL=X', 'RUBGEL=X',
+          'AZNGEL=X', 'AMDGEL=X', 'UAHGEL=X', 'CNYGEL=X', 'JPYGEL=X', 'GELUSD=X',
+          'CADGEL=X', 'AUDGEL=X', 'PLNGEL=X', 'AEDGEL=X', 'ILSGEL=X', 'KZTGEL=X'
+        ],
         COMMODITIES: ['GC=F', 'SI=F', 'CL=F', 'BZ=F', 'NG=F', 'HG=F', 'ZC=F', 'ZW=F', 'ZS=F', 'PL=F', 'KC=F', 'SB=F']
       };
 

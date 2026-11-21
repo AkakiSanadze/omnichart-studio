@@ -240,7 +240,8 @@
     '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m',
     '1h': '1h', '2h': '2h', '4h': '4h', '6h': '6h', '12h': '12h',
     '1d': '1d', '1D': '1d', '3d': '3d', '3D': '3d', '5d': '1d', '5D': '1d',
-    '1w': '1w', '1W': '1w', '2w': '1w', '2W': '1w', '1M': '1M'
+    '1w': '1w', '1W': '1w', '2w': '1w', '2W': '1w',
+    '1M': '1M', '3M': '1M', '6M': '1M', '1y': '1M', '1Y': '1M'
   };
   const AGGREGATABLE_SOURCES = ['BINANCE', 'BINANCE_FUTURES', 'BYBIT'];
   const LIVE_STREAM_SOURCES = ['BINANCE', 'BINANCE_FUTURES', 'BYBIT', 'GECKOTERMINAL', 'COINGECKO'];
@@ -487,19 +488,63 @@
     { symbol: "EURUSD=X", display_name: "EUR / USD", category: "FOREX", source: "YAHOO", sort_order: 88 },
     { symbol: "GBPUSD=X", display_name: "GBP / USD", category: "FOREX", source: "YAHOO", sort_order: 89 },
     { symbol: "USDJPY=X", display_name: "USD / JPY", category: "FOREX", source: "YAHOO", sort_order: 90 },
+    // Georgian Lari (GEL) Forex Pairs — Official NBG 42 Currencies + Inverse USD
+    { symbol: "USDGEL=X", display_name: "USD / GEL (US Dollar)", category: "FOREX", source: "YAHOO", sort_order: 91 },
+    { symbol: "EURGEL=X", display_name: "EUR / GEL (Euro)", category: "FOREX", source: "YAHOO", sort_order: 92 },
+    { symbol: "GBPGEL=X", display_name: "GBP / GEL (British Pound)", category: "FOREX", source: "YAHOO", sort_order: 93 },
+    { symbol: "CHFGEL=X", display_name: "CHF / GEL (Swiss Franc)", category: "FOREX", source: "YAHOO", sort_order: 94 },
+    { symbol: "TRYGEL=X", display_name: "TRY / GEL (Turkish Lira)", category: "FOREX", source: "YAHOO", sort_order: 95 },
+    { symbol: "RUBGEL=X", display_name: "100 RUB / GEL (Russian Ruble)", category: "FOREX", source: "YAHOO", sort_order: 96 },
+    { symbol: "AZNGEL=X", display_name: "AZN / GEL (Azerbaijani Manat)", category: "FOREX", source: "YAHOO", sort_order: 97 },
+    { symbol: "AMDGEL=X", display_name: "1000 AMD / GEL (Armenian Dram)", category: "FOREX", source: "YAHOO", sort_order: 98 },
+    { symbol: "UAHGEL=X", display_name: "10 UAH / GEL (Ukrainian Hryvnia)", category: "FOREX", source: "YAHOO", sort_order: 99 },
+    { symbol: "CNYGEL=X", display_name: "10 CNY / GEL (Chinese Yuan)", category: "FOREX", source: "YAHOO", sort_order: 100 },
+    { symbol: "JPYGEL=X", display_name: "100 JPY / GEL (Japanese Yen)", category: "FOREX", source: "YAHOO", sort_order: 101 },
+    { symbol: "GELUSD=X", display_name: "GEL / USD (Georgian Lari)", category: "FOREX", source: "YAHOO", sort_order: 102 },
+    { symbol: "CADGEL=X", display_name: "CAD / GEL (Canadian Dollar)", category: "FOREX", source: "YAHOO", sort_order: 103 },
+    { symbol: "AUDGEL=X", display_name: "AUD / GEL (Australian Dollar)", category: "FOREX", source: "YAHOO", sort_order: 104 },
+    { symbol: "NZDGEL=X", display_name: "NZD / GEL (New Zealand Dollar)", category: "FOREX", source: "YAHOO", sort_order: 105 },
+    { symbol: "SGDGEL=X", display_name: "SGD / GEL (Singapore Dollar)", category: "FOREX", source: "YAHOO", sort_order: 106 },
+    { symbol: "HKDGEL=X", display_name: "10 HKD / GEL (Hong Kong Dollar)", category: "FOREX", source: "YAHOO", sort_order: 107 },
+    { symbol: "AEDGEL=X", display_name: "10 AED / GEL (UAE Dirham)", category: "FOREX", source: "YAHOO", sort_order: 108 },
+    { symbol: "QARGEL=X", display_name: "10 QAR / GEL (Qatari Riyal)", category: "FOREX", source: "YAHOO", sort_order: 109 },
+    { symbol: "KWDGEL=X", display_name: "KWD / GEL (Kuwaiti Dinar)", category: "FOREX", source: "YAHOO", sort_order: 110 },
+    { symbol: "ILSGEL=X", display_name: "10 ILS / GEL (Israeli Shekel)", category: "FOREX", source: "YAHOO", sort_order: 111 },
+    { symbol: "PLNGEL=X", display_name: "10 PLN / GEL (Polish Zloty)", category: "FOREX", source: "YAHOO", sort_order: 112 },
+    { symbol: "NOKGEL=X", display_name: "10 NOK / GEL (Norwegian Krone)", category: "FOREX", source: "YAHOO", sort_order: 113 },
+    { symbol: "SEKGEL=X", display_name: "10 SEK / GEL (Swedish Krona)", category: "FOREX", source: "YAHOO", sort_order: 114 },
+    { symbol: "DKKGEL=X", display_name: "10 DKK / GEL (Danish Krone)", category: "FOREX", source: "YAHOO", sort_order: 115 },
+    { symbol: "CZKGEL=X", display_name: "10 CZK / GEL (Czech Koruna)", category: "FOREX", source: "YAHOO", sort_order: 116 },
+    { symbol: "HUFGEL=X", display_name: "100 HUF / GEL (Hungarian Forint)", category: "FOREX", source: "YAHOO", sort_order: 117 },
+    { symbol: "RONGEL=X", display_name: "10 RON / GEL (Romanian Leu)", category: "FOREX", source: "YAHOO", sort_order: 118 },
+    { symbol: "ISKGEL=X", display_name: "100 ISK / GEL (Icelandic Krona)", category: "FOREX", source: "YAHOO", sort_order: 119 },
+    { symbol: "RSDGEL=X", display_name: "100 RSD / GEL (Serbian Dinar)", category: "FOREX", source: "YAHOO", sort_order: 120 },
+    { symbol: "MDLGEL=X", display_name: "10 MDL / GEL (Moldovan Leu)", category: "FOREX", source: "YAHOO", sort_order: 121 },
+    { symbol: "BYNGEL=X", display_name: "BYN / GEL (Belarusian Ruble)", category: "FOREX", source: "YAHOO", sort_order: 122 },
+    { symbol: "KZTGEL=X", display_name: "100 KZT / GEL (Kazakhstani Tenge)", category: "FOREX", source: "YAHOO", sort_order: 123 },
+    { symbol: "UZSGEL=X", display_name: "1000 UZS / GEL (Uzbekistani Som)", category: "FOREX", source: "YAHOO", sort_order: 124 },
+    { symbol: "KGSGEL=X", display_name: "100 KGS / GEL (Kyrgyzstani Som)", category: "FOREX", source: "YAHOO", sort_order: 125 },
+    { symbol: "TJSGEL=X", display_name: "10 TJS / GEL (Tajikistani Somoni)", category: "FOREX", source: "YAHOO", sort_order: 126 },
+    { symbol: "TMTGEL=X", display_name: "10 TMT / GEL (Turkmenistani Manat)", category: "FOREX", source: "YAHOO", sort_order: 127 },
+    { symbol: "INRGEL=X", display_name: "100 INR / GEL (Indian Rupee)", category: "FOREX", source: "YAHOO", sort_order: 128 },
+    { symbol: "KRWGEL=X", display_name: "1000 KRW / GEL (South Korean Won)", category: "FOREX", source: "YAHOO", sort_order: 129 },
+    { symbol: "BRLGEL=X", display_name: "BRL / GEL (Brazilian Real)", category: "FOREX", source: "YAHOO", sort_order: 130 },
+    { symbol: "ZARGEL=X", display_name: "10 ZAR / GEL (South African Rand)", category: "FOREX", source: "YAHOO", sort_order: 131 },
+    { symbol: "EGPGEL=X", display_name: "10 EGP / GEL (Egyptian Pound)", category: "FOREX", source: "YAHOO", sort_order: 132 },
+    { symbol: "IRRGEL=X", display_name: "10000 IRR / GEL (Iranian Rial)", category: "FOREX", source: "YAHOO", sort_order: 133 },
     // Commodities
-    { symbol: "GC=F", display_name: "Gold Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 91 },
-    { symbol: "SI=F", display_name: "Silver Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 92 },
-    { symbol: "CL=F", display_name: "Crude Oil WTI", category: "COMMODITIES", source: "YAHOO", sort_order: 93 },
-    { symbol: "BZ=F", display_name: "Brent Crude Oil", category: "COMMODITIES", source: "YAHOO", sort_order: 94 },
-    { symbol: "NG=F", display_name: "Natural Gas Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 95 },
-    { symbol: "HG=F", display_name: "Copper Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 96 },
-    { symbol: "ZW=F", display_name: "Wheat Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 97 },
-    { symbol: "ZC=F", display_name: "Corn Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 98 },
-    { symbol: "ZS=F", display_name: "Soybean Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 99 },
-    { symbol: "PL=F", display_name: "Platinum Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 100 },
-    { symbol: "KC=F", display_name: "Coffee Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 101 },
-    { symbol: "SB=F", display_name: "Sugar Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 102 }
+    { symbol: "GC=F", display_name: "Gold Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 134 },
+    { symbol: "SI=F", display_name: "Silver Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 135 },
+    { symbol: "CL=F", display_name: "Crude Oil WTI", category: "COMMODITIES", source: "YAHOO", sort_order: 136 },
+    { symbol: "BZ=F", display_name: "Brent Crude Oil", category: "COMMODITIES", source: "YAHOO", sort_order: 137 },
+    { symbol: "NG=F", display_name: "Natural Gas Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 138 },
+    { symbol: "HG=F", display_name: "Copper Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 139 },
+    { symbol: "ZW=F", display_name: "Wheat Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 140 },
+    { symbol: "ZC=F", display_name: "Corn Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 141 },
+    { symbol: "ZS=F", display_name: "Soybean Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 142 },
+    { symbol: "PL=F", display_name: "Platinum Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 143 },
+    { symbol: "KC=F", display_name: "Coffee Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 144 },
+    { symbol: "SB=F", display_name: "Sugar Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 145 }
   ];
 
   const DEFAULT_STATIC_SCRIPTS = [
@@ -1715,6 +1760,8 @@
         if (isCryptoSymbol(sym)) {
           let candles = null;
           let source = 'BINANCE';
+          let anyProviderOk = false;
+          let lastOkSource = null;
 
           // 1. Try Binance Direct
           try {
@@ -1729,6 +1776,10 @@
                 const bResp = await _nativeFetch(bUrl);
                 if (!bResp.ok) break;
                 const bData = await bResp.json();
+                if (Array.isArray(bData)) {
+                  anyProviderOk = true;
+                  lastOkSource = lastOkSource || 'BINANCE';
+                }
                 if (!Array.isArray(bData) || bData.length === 0) break;
                 allRaw = [...bData, ...allRaw];
                 if (bData.length < 1000) break;
@@ -1754,16 +1805,20 @@
               const resp = await _nativeFetch(binanceUrl);
               if (resp.ok) {
                 const raw = await resp.json();
-                if (Array.isArray(raw) && raw.length > 0) {
-                  candles = raw.map(k => ({
-                    time: Math.floor(k[0] / 1000),
-                    open: parseFloat(k[1]),
-                    high: parseFloat(k[2]),
-                    low: parseFloat(k[3]),
-                    close: parseFloat(k[4]),
-                    volume: parseFloat(k[5])
-                  }));
-                  source = 'BINANCE';
+                if (Array.isArray(raw)) {
+                  anyProviderOk = true;
+                  lastOkSource = lastOkSource || 'BINANCE';
+                  if (raw.length > 0) {
+                    candles = raw.map(k => ({
+                      time: Math.floor(k[0] / 1000),
+                      open: parseFloat(k[1]),
+                      high: parseFloat(k[2]),
+                      low: parseFloat(k[3]),
+                      close: parseFloat(k[4]),
+                      volume: parseFloat(k[5])
+                    }));
+                    source = 'BINANCE';
+                  }
                 }
               }
             }
@@ -1780,6 +1835,10 @@
               const bResp = await _nativeFetch(bybitUrl);
               if (bResp && bResp.ok) {
                 const bData = await bResp.json();
+                if (bData && bData.retCode === 0 && bData.result && Array.isArray(bData.result.list)) {
+                  anyProviderOk = true;
+                  lastOkSource = lastOkSource || 'BYBIT';
+                }
                 const list = (bData && bData.result && bData.result.list) || [];
                 if (list.length > 0) {
                   candles = list.map(k => ({
@@ -1807,16 +1866,20 @@
               const fResp = await _nativeFetch(futUrl);
               if (fResp && fResp.ok) {
                 const fRaw = await fResp.json();
-                if (Array.isArray(fRaw) && fRaw.length > 0) {
-                  candles = fRaw.map(k => ({
-                    time: Math.floor(k[0] / 1000),
-                    open: parseFloat(k[1]),
-                    high: parseFloat(k[2]),
-                    low: parseFloat(k[3]),
-                    close: parseFloat(k[4]),
-                    volume: parseFloat(k[5])
-                  }));
-                  source = 'BINANCE_FUTURES';
+                if (Array.isArray(fRaw)) {
+                  anyProviderOk = true;
+                  lastOkSource = lastOkSource || 'BINANCE_FUTURES';
+                  if (fRaw.length > 0) {
+                    candles = fRaw.map(k => ({
+                      time: Math.floor(k[0] / 1000),
+                      open: parseFloat(k[1]),
+                      high: parseFloat(k[2]),
+                      low: parseFloat(k[3]),
+                      close: parseFloat(k[4]),
+                      volume: parseFloat(k[5])
+                    }));
+                    source = 'BINANCE_FUTURES';
+                  }
                 }
               }
             } catch (e) {
@@ -1836,6 +1899,10 @@
               const yahooResp = await _nativeFetch(yahooUrl);
               if (yahooResp.ok) {
                 const yahooData = await yahooResp.json();
+                if (yahooData && Array.isArray(yahooData.candles)) {
+                  anyProviderOk = true;
+                  lastOkSource = lastOkSource || 'YAHOO_FALLBACK';
+                }
                 if (yahooData.candles && yahooData.candles.length > 0) {
                   candles = yahooData.candles.map(c => ({
                     time: c[0],
@@ -1863,6 +1930,16 @@
               interval: interval,
               source: source,
               candles: candles.slice(-returnLimit)
+            });
+          }
+
+          if (endTime && anyProviderOk) {
+            return makeJsonResponse({
+              symbol: sym,
+              interval: interval,
+              source: lastOkSource || 'BINANCE',
+              candles: [],
+              endOfHistory: true
             });
           }
 
@@ -5620,6 +5697,54 @@
   }
   window.fetchActiveOrderbook = fetchActiveOrderbook;
 
+  let _btcLthOnchainCache = null;
+  let _btcLthOnchainPromise = null;
+
+  function fetchBtcLthOnchainData(activePane, forceRefresh = false) {
+    if (!forceRefresh && _btcLthOnchainCache && _btcLthOnchainCache.ok) {
+      if (activePane) {
+        if (typeof activePane.setBtcLthOnchainData === 'function') activePane.setBtcLthOnchainData(_btcLthOnchainCache);
+        else { activePane._btcLthOnchain = _btcLthOnchainCache; activePane.render(); }
+      }
+      return Promise.resolve(_btcLthOnchainCache);
+    }
+    if (!forceRefresh && _btcLthOnchainPromise) {
+      return _btcLthOnchainPromise.then(data => {
+        if (activePane && data) {
+          if (typeof activePane.setBtcLthOnchainData === 'function') activePane.setBtcLthOnchainData(data);
+          else { activePane._btcLthOnchain = data; activePane.render(); }
+        }
+        return data;
+      });
+    }
+    const url = `/api/onchain/btc-lth-inflation${forceRefresh ? '?refresh=1' : ''}`;
+    _btcLthOnchainPromise = apiFetch(url)
+      .then(r => r.json())
+      .then(data => {
+        _btcLthOnchainPromise = null;
+        if (data && data.ok) {
+          _btcLthOnchainCache = data;
+          if (data.stale && data.source !== 'BGEOMETRICS_SNAPSHOT') {
+            showToast('⚠️ BGeometrics API დროებით მიუწვდომელია — გამოყენებულია დაკეშირებული on-chain მონაცემები', 'warn', 4500);
+          }
+        } else if (data && data.error) {
+          showToast(`⚠️ BTC LTH On-Chain შეცდომა: ${data.error}`, 'warn', 5000);
+        }
+        (state.panes || []).forEach(p => {
+          if (p && (p.indicators || []).some(i => i && i.type === 'BTC_LTH_INFLATION' && i.enabled)) {
+            if (typeof p.setBtcLthOnchainData === 'function') p.setBtcLthOnchainData(data);
+            else { p._btcLthOnchain = data; p.render(); }
+          }
+        });
+        return data;
+      })
+      .catch(() => {
+        _btcLthOnchainPromise = null;
+        return null;
+      });
+    return _btcLthOnchainPromise;
+  }
+
   async function loadPaneData(pane, resetView = false) {
     const reqId = (pane._loadReqId = (pane._loadReqId || 0) + 1);
     const symbol = pane.options.symbol;
@@ -7274,54 +7399,6 @@
       return true;
     }
 
-    let _btcLthOnchainCache = null;
-    let _btcLthOnchainPromise = null;
-
-    function fetchBtcLthOnchainData(activePane, forceRefresh = false) {
-      if (!forceRefresh && _btcLthOnchainCache && _btcLthOnchainCache.ok) {
-        if (activePane) {
-          if (typeof activePane.setBtcLthOnchainData === 'function') activePane.setBtcLthOnchainData(_btcLthOnchainCache);
-          else { activePane._btcLthOnchain = _btcLthOnchainCache; activePane.render(); }
-        }
-        return Promise.resolve(_btcLthOnchainCache);
-      }
-      if (!forceRefresh && _btcLthOnchainPromise) {
-        return _btcLthOnchainPromise.then(data => {
-          if (activePane && data) {
-            if (typeof activePane.setBtcLthOnchainData === 'function') activePane.setBtcLthOnchainData(data);
-            else { activePane._btcLthOnchain = data; activePane.render(); }
-          }
-          return data;
-        });
-      }
-      const url = `/api/onchain/btc-lth-inflation${forceRefresh ? '?refresh=1' : ''}`;
-      _btcLthOnchainPromise = apiFetch(url)
-        .then(r => r.json())
-        .then(data => {
-          _btcLthOnchainPromise = null;
-          if (data && data.ok) {
-            _btcLthOnchainCache = data;
-            if (data.stale && data.source !== 'BGEOMETRICS_SNAPSHOT') {
-              showToast('⚠️ BGeometrics API დროებით მიუწვდომელია — გამოყენებულია დაკეშირებული on-chain მონაცემები', 'warn', 4500);
-            }
-          } else if (data && data.error) {
-            showToast(`⚠️ BTC LTH On-Chain შეცდომა: ${data.error}`, 'warn', 5000);
-          }
-          (state.panes || []).forEach(p => {
-            if (p && (p.indicators || []).some(i => i && i.type === 'BTC_LTH_INFLATION' && i.enabled)) {
-              if (typeof p.setBtcLthOnchainData === 'function') p.setBtcLthOnchainData(data);
-              else { p._btcLthOnchain = data; p.render(); }
-            }
-          });
-          return data;
-        })
-        .catch(() => {
-          _btcLthOnchainPromise = null;
-          return null;
-        });
-      return _btcLthOnchainPromise;
-    }
-
     function fetchExtrasForIndicator(activePane, type) {
       if (!activePane) return;
       const t = String(type || '').toUpperCase();
@@ -8540,6 +8617,17 @@
     if (val === null || val === undefined || isNaN(val)) return '--';
     const num = Number(val);
     const abs = Math.abs(num);
+    const symUp = (symbol && typeof symbol === 'string') ? symbol.toUpperCase() : '';
+    if (symUp.endsWith('GEL=X') || symUp === 'GEL=X') {
+      const fxDec = abs >= 100 ? 2 : 4;
+      const fxFmt = num.toLocaleString(undefined, { minimumFractionDigits: fxDec, maximumFractionDigits: fxDec });
+      return '₾' + fxFmt;
+    }
+    if (symUp.endsWith('=X')) {
+      const fxDec = symUp.endsWith('JPY=X') ? 2 : 4;
+      const fxFmt = num.toLocaleString(undefined, { minimumFractionDigits: fxDec, maximumFractionDigits: fxDec });
+      return symUp.endsWith('USD=X') ? ('$' + fxFmt) : fxFmt;
+    }
     let dec = 2;
     if (abs >= 1000) dec = 2;
     else if (abs >= 1) dec = 2;
@@ -8547,7 +8635,7 @@
     else if (abs >= 0.0001) dec = 6;
     else dec = 8;
     const formatted = num.toLocaleString(undefined, { minimumFractionDigits: dec, maximumFractionDigits: dec });
-    if (symbol && typeof symbol === 'string' && symbol.toUpperCase().endsWith('.L')) {
+    if (symUp.endsWith('.L')) {
       return formatted + 'p';
     }
     return '$' + formatted;
@@ -9201,13 +9289,91 @@
       });
     }
 
+    // Curated catalog for Forex & Georgian Lari (GEL) pairs with bilingual search aliases
+    const FOREX_CATALOG = [
+      { symbol: 'USDGEL=X', displayName: 'USD / GEL (US Dollar)', source: 'YAHOO', category: 'FOREX', aliases: ['usd', 'gel', 'lari', 'dollar', 'ლარი', 'დოლარი', 'usd/gel', 'usdgel'] },
+      { symbol: 'EURGEL=X', displayName: 'EUR / GEL (Euro)', source: 'YAHOO', category: 'FOREX', aliases: ['eur', 'gel', 'lari', 'euro', 'ლარი', 'ევრო', 'eur/gel', 'eurgel'] },
+      { symbol: 'GBPGEL=X', displayName: 'GBP / GEL (British Pound)', source: 'YAHOO', category: 'FOREX', aliases: ['gbp', 'gel', 'pound', 'sterling', 'ლარი', 'ფუნტი', 'სტერლინგი', 'gbp/gel', 'gbpgel'] },
+      { symbol: 'CHFGEL=X', displayName: 'CHF / GEL (Swiss Franc)', source: 'YAHOO', category: 'FOREX', aliases: ['chf', 'gel', 'franc', 'swiss', 'ლარი', 'ფრანკი', 'შვეიცარიული', 'chf/gel', 'chfgel'] },
+      { symbol: 'TRYGEL=X', displayName: 'TRY / GEL (Turkish Lira)', source: 'YAHOO', category: 'FOREX', aliases: ['try', 'gel', 'lira', 'turkey', 'ლარი', 'ლირა', 'თურქული', 'try/gel', 'trygel'] },
+      { symbol: 'RUBGEL=X', displayName: '100 RUB / GEL (Russian Ruble)', source: 'YAHOO', category: 'FOREX', aliases: ['rub', 'gel', 'ruble', 'russia', 'ლარი', 'რუბლი', 'რუსული', 'rub/gel', 'rubgel'] },
+      { symbol: 'AZNGEL=X', displayName: 'AZN / GEL (Azerbaijani Manat)', source: 'YAHOO', category: 'FOREX', aliases: ['azn', 'gel', 'manat', 'azerbaijan', 'ლარი', 'მანათი', 'აზერბაიჯანული', 'azn/gel', 'azngel'] },
+      { symbol: 'AMDGEL=X', displayName: '1000 AMD / GEL (Armenian Dram)', source: 'YAHOO', category: 'FOREX', aliases: ['amd', 'gel', 'dram', 'armenia', 'ლარი', 'დრამი', 'სომხური', 'amd/gel', 'amdgel'] },
+      { symbol: 'UAHGEL=X', displayName: '10 UAH / GEL (Ukrainian Hryvnia)', source: 'YAHOO', category: 'FOREX', aliases: ['uah', 'gel', 'hryvnia', 'ukraine', 'ლარი', 'გრივნა', 'უკრაინული', 'uah/gel', 'uahgel'] },
+      { symbol: 'CNYGEL=X', displayName: '10 CNY / GEL (Chinese Yuan)', source: 'YAHOO', category: 'FOREX', aliases: ['cny', 'gel', 'yuan', 'rmb', 'china', 'ლარი', 'იუანი', 'ჩინური', 'cny/gel', 'cnygel'] },
+      { symbol: 'JPYGEL=X', displayName: '100 JPY / GEL (Japanese Yen)', source: 'YAHOO', category: 'FOREX', aliases: ['jpy', 'gel', 'yen', 'japan', 'ლარი', 'იენი', 'იაპონური', 'jpy/gel', 'jpygel'] },
+      { symbol: 'GELUSD=X', displayName: 'GEL / USD (Georgian Lari)', source: 'YAHOO', category: 'FOREX', aliases: ['gel', 'usd', 'lari', 'ლარი', 'დოლარი', 'gel/usd', 'gelusd'] },
+      { symbol: 'CADGEL=X', displayName: 'CAD / GEL (Canadian Dollar)', source: 'YAHOO', category: 'FOREX', aliases: ['cad', 'gel', 'canada', 'ლარი', 'კანადური დოლარი', 'cadgel'] },
+      { symbol: 'AUDGEL=X', displayName: 'AUD / GEL (Australian Dollar)', source: 'YAHOO', category: 'FOREX', aliases: ['aud', 'gel', 'australia', 'ლარი', 'ავსტრალიური დოლარი', 'audgel'] },
+      { symbol: 'NZDGEL=X', displayName: 'NZD / GEL (New Zealand Dollar)', source: 'YAHOO', category: 'FOREX', aliases: ['nzd', 'gel', 'new zealand', 'ლარი', 'ახალზელანდიური', 'nzdgel'] },
+      { symbol: 'SGDGEL=X', displayName: 'SGD / GEL (Singapore Dollar)', source: 'YAHOO', category: 'FOREX', aliases: ['sgd', 'gel', 'singapore', 'ლარი', 'სინგაპურული', 'sgdgel'] },
+      { symbol: 'HKDGEL=X', displayName: '10 HKD / GEL (Hong Kong Dollar)', source: 'YAHOO', category: 'FOREX', aliases: ['hkd', 'gel', 'hong kong', 'ლარი', 'ჰონკონგური', 'hkdgel'] },
+      { symbol: 'AEDGEL=X', displayName: '10 AED / GEL (UAE Dirham)', source: 'YAHOO', category: 'FOREX', aliases: ['aed', 'gel', 'dirham', 'uae', 'dubai', 'ლარი', 'დირჰამი', 'საამიროები', 'aedgel'] },
+      { symbol: 'QARGEL=X', displayName: '10 QAR / GEL (Qatari Riyal)', source: 'YAHOO', category: 'FOREX', aliases: ['qar', 'gel', 'qatar', 'riyal', 'ლარი', 'კატარული', 'qargel'] },
+      { symbol: 'KWDGEL=X', displayName: 'KWD / GEL (Kuwaiti Dinar)', source: 'YAHOO', category: 'FOREX', aliases: ['kwd', 'gel', 'kuwait', 'dinar', 'ლარი', 'ქუვეითური', 'kwdgel'] },
+      { symbol: 'ILSGEL=X', displayName: '10 ILS / GEL (Israeli Shekel)', source: 'YAHOO', category: 'FOREX', aliases: ['ils', 'gel', 'shekel', 'israel', 'ლარი', 'შეკელი', 'ისრაელი', 'ilsgel'] },
+      { symbol: 'PLNGEL=X', displayName: '10 PLN / GEL (Polish Zloty)', source: 'YAHOO', category: 'FOREX', aliases: ['pln', 'gel', 'zloty', 'poland', 'ლარი', 'ზლოტი', 'პოლონური', 'plngel'] },
+      { symbol: 'NOKGEL=X', displayName: '10 NOK / GEL (Norwegian Krone)', source: 'YAHOO', category: 'FOREX', aliases: ['nok', 'gel', 'norway', 'krone', 'ლარი', 'ნორვეგიული', 'nokgel'] },
+      { symbol: 'SEKGEL=X', displayName: '10 SEK / GEL (Swedish Krona)', source: 'YAHOO', category: 'FOREX', aliases: ['sek', 'gel', 'sweden', 'krona', 'ლარი', 'შვედური', 'sekgel'] },
+      { symbol: 'DKKGEL=X', displayName: '10 DKK / GEL (Danish Krone)', source: 'YAHOO', category: 'FOREX', aliases: ['dkk', 'gel', 'denmark', 'krone', 'ლარი', 'დანიური', 'dkkgel'] },
+      { symbol: 'CZKGEL=X', displayName: '10 CZK / GEL (Czech Koruna)', source: 'YAHOO', category: 'FOREX', aliases: ['czk', 'gel', 'czech', 'koruna', 'ლარი', 'ჩეხური', 'czkgel'] },
+      { symbol: 'HUFGEL=X', displayName: '100 HUF / GEL (Hungarian Forint)', source: 'YAHOO', category: 'FOREX', aliases: ['huf', 'gel', 'hungary', 'forint', 'ლარი', 'უნგრული', 'ფორინტი', 'hufgel'] },
+      { symbol: 'RONGEL=X', displayName: '10 RON / GEL (Romanian Leu)', source: 'YAHOO', category: 'FOREX', aliases: ['ron', 'gel', 'romania', 'leu', 'ლარი', 'რუმინული', 'rongel'] },
+      { symbol: 'ISKGEL=X', displayName: '100 ISK / GEL (Icelandic Krona)', source: 'YAHOO', category: 'FOREX', aliases: ['isk', 'gel', 'iceland', 'ლარი', 'ისლანდიური', 'iskgel'] },
+      { symbol: 'RSDGEL=X', displayName: '100 RSD / GEL (Serbian Dinar)', source: 'YAHOO', category: 'FOREX', aliases: ['rsd', 'gel', 'serbia', 'dinar', 'ლარი', 'სერბიული', 'rsdgel'] },
+      { symbol: 'MDLGEL=X', displayName: '10 MDL / GEL (Moldovan Leu)', source: 'YAHOO', category: 'FOREX', aliases: ['mdl', 'gel', 'moldova', 'ლარი', 'მოლდოვური', 'mdlgel'] },
+      { symbol: 'BYNGEL=X', displayName: 'BYN / GEL (Belarusian Ruble)', source: 'YAHOO', category: 'FOREX', aliases: ['byn', 'gel', 'belarus', 'ლარი', 'ბელარუსული', 'byngel'] },
+      { symbol: 'KZTGEL=X', displayName: '100 KZT / GEL (Kazakhstani Tenge)', source: 'YAHOO', category: 'FOREX', aliases: ['kzt', 'gel', 'tenge', 'kazakhstan', 'ლარი', 'ტენგე', 'ყაზახური', 'kztgel'] },
+      { symbol: 'UZSGEL=X', displayName: '1000 UZS / GEL (Uzbekistani Som)', source: 'YAHOO', category: 'FOREX', aliases: ['uzs', 'gel', 'uzbekistan', 'ლარი', 'უზბეკური', 'uzsgel'] },
+      { symbol: 'KGSGEL=X', displayName: '100 KGS / GEL (Kyrgyzstani Som)', source: 'YAHOO', category: 'FOREX', aliases: ['kgs', 'gel', 'kyrgyzstan', 'ლარი', 'ყირგიზული', 'kgsgel'] },
+      { symbol: 'TJSGEL=X', displayName: '10 TJS / GEL (Tajikistani Somoni)', source: 'YAHOO', category: 'FOREX', aliases: ['tjs', 'gel', 'tajikistan', 'ლარი', 'ტაჯიკური', 'tjsgel'] },
+      { symbol: 'TMTGEL=X', displayName: '10 TMT / GEL (Turkmenistani Manat)', source: 'YAHOO', category: 'FOREX', aliases: ['tmt', 'gel', 'turkmenistan', 'ლარი', 'თურქმენული', 'tmtgel'] },
+      { symbol: 'INRGEL=X', displayName: '100 INR / GEL (Indian Rupee)', source: 'YAHOO', category: 'FOREX', aliases: ['inr', 'gel', 'india', 'rupee', 'ლარი', 'ინდური', 'რუპია', 'inrgel'] },
+      { symbol: 'KRWGEL=X', displayName: '1000 KRW / GEL (South Korean Won)', source: 'YAHOO', category: 'FOREX', aliases: ['krw', 'gel', 'korea', 'won', 'ლარი', 'კორეული', 'ვონი', 'krwgel'] },
+      { symbol: 'BRLGEL=X', displayName: 'BRL / GEL (Brazilian Real)', source: 'YAHOO', category: 'FOREX', aliases: ['brl', 'gel', 'brazil', 'real', 'ლარი', 'ბრაზილიური', 'brlgel'] },
+      { symbol: 'ZARGEL=X', displayName: '10 ZAR / GEL (South African Rand)', source: 'YAHOO', category: 'FOREX', aliases: ['zar', 'gel', 'south africa', 'rand', 'ლარი', 'რანდი', 'zargel'] },
+      { symbol: 'EGPGEL=X', displayName: '10 EGP / GEL (Egyptian Pound)', source: 'YAHOO', category: 'FOREX', aliases: ['egp', 'gel', 'egypt', 'ლარი', 'ეგვიპტური', 'egpgel'] },
+      { symbol: 'IRRGEL=X', displayName: '10000 IRR / GEL (Iranian Rial)', source: 'YAHOO', category: 'FOREX', aliases: ['irr', 'gel', 'iran', 'rial', 'ლარი', 'ირანული', 'რიალი', 'irrgel'] },
+      { symbol: 'EURUSD=X', displayName: 'EUR / USD', source: 'YAHOO', category: 'FOREX', aliases: ['eur', 'usd', 'euro', 'dollar', 'ევრო', 'დოლარი', 'eurusd'] },
+      { symbol: 'GBPUSD=X', displayName: 'GBP / USD', source: 'YAHOO', category: 'FOREX', aliases: ['gbp', 'usd', 'pound', 'dollar', 'ფუნტი', 'დოლარი', 'gbpusd'] },
+      { symbol: 'USDJPY=X', displayName: 'USD / JPY', source: 'YAHOO', category: 'FOREX', aliases: ['usd', 'jpy', 'yen', 'dollar', 'იენი', 'დოლარი', 'usdjpy'] }
+    ];
+
+    if (catFilter === 'ALL' || catFilter === 'FOREX') {
+      FOREX_CATALOG.forEach(fx => {
+        const match = !q ||
+                      fx.symbol.toLowerCase().includes(q) ||
+                      fx.displayName.toLowerCase().includes(q) ||
+                      fx.aliases.some(a => a.toLowerCase().includes(q));
+        if (match) {
+          const existingIdx = matches.findIndex(m => (m.symbol || '').toUpperCase() === fx.symbol);
+          if (existingIdx >= 0) {
+            if (!matches[existingIdx].displayName && !matches[existingIdx].display_name) {
+              matches[existingIdx].displayName = fx.displayName;
+            }
+          } else {
+            const wlItem = (state.watchlist || []).find(w => (w.symbol || '').toUpperCase() === fx.symbol);
+            matches.push({
+              symbol: fx.symbol,
+              displayName: fx.displayName,
+              source: fx.source,
+              category: fx.category,
+              price: wlItem ? wlItem.price : null,
+              changePct: wlItem ? (wlItem.changePct ?? wlItem.change24h) : null
+            });
+          }
+        }
+      });
+    }
+
     // 3. Fallback direct match if user typed a specific symbol not yet in results
     if (q) {
       const upperQ = q.toUpperCase();
       const guessedCrypto = isCryptoSymbol(upperQ);
       const isCommodity = COMMODITY_CATALOG.some(c => c.symbol === upperQ);
       const isStock = STOCK_CATALOG.some(c => c.symbol === upperQ);
-      const guessedCat = isCommodity ? 'COMMODITIES' : (isStock ? 'STOCKS' : (guessedCrypto ? 'CRYPTO' : 'STOCKS'));
+      const isForex = FOREX_CATALOG.some(f => f.symbol === upperQ) || upperQ.endsWith('=X');
+      const guessedCat = isCommodity ? 'COMMODITIES' : (isForex ? 'FOREX' : (isStock ? 'STOCKS' : (guessedCrypto ? 'CRYPTO' : 'STOCKS')));
       if ((catFilter === 'ALL' || catFilter === guessedCat) && !matches.some(m => m.symbol.toUpperCase() === upperQ)) {
         matches.unshift({
           symbol: upperQ,
@@ -13646,23 +13812,33 @@
     }
 
     async function runSingleBacktest(configOverride = null, showNotification = true) {
-      const data = await getCandlesForBacktest();
-      if (!data || !data.candles || data.candles.length < 15) {
-        showToast('ბექთესტისთვის საკმარისი სანთლები ვერ მოიძებნა (მინ. 15)', 'warn');
-        return null;
-      }
-      const cfg = configOverride || buildBacktestConfig();
-      const res = ST.runUniversalBacktest(cfg, data.candles, data.context);
-      if (!res || !res.success) {
+      try {
+        const data = await getCandlesForBacktest();
+        if (!data || !data.candles || data.candles.length < 15) {
+          showToast('ბექთესტისთვის საკმარისი სანთლები ვერ მოიძებნა (მინ. 15)', 'warn');
+          return null;
+        }
+        const cfg = configOverride || buildBacktestConfig();
+        const res = ST.runUniversalBacktest(cfg, data.candles, data.context);
+        if (!res || !res.success) {
+          if (statusMsg) {
+            statusMsg.textContent = `Error: ${res?.error || 'Failed'}`;
+            statusMsg.style.color = '#ef4444';
+          }
+          showToast(`Backtest შეცდომა: ${res?.error || 'Failed'}`, 'error');
+          return null;
+        }
+        applyBacktestResultToUI(res, data, showNotification);
+        return res;
+      } catch (err) {
+        console.error('Strategy Tester backtest error:', err);
         if (statusMsg) {
-          statusMsg.textContent = `Error: ${res?.error || 'Failed'}`;
+          statusMsg.textContent = `Error: ${err?.message || 'Failed'}`;
           statusMsg.style.color = '#ef4444';
         }
-        showToast(`Backtest შეცდომა: ${res?.error || 'Failed'}`, 'error');
+        showToast(`Backtest შეცდომა: ${err?.message || 'Unexpected error'}`, 'error');
         return null;
       }
-      applyBacktestResultToUI(res, data, showNotification);
-      return res;
     }
 
     // Sub-Tabs Switching
@@ -13814,6 +13990,9 @@
             btnToggleTrades.classList.add('btn-primary-soft');
           }
         }
+        if (def.type === 'BTC_LTH_INFLATION' && !activePane._btcLthOnchain) {
+          fetchBtcLthOnchainData(activePane);
+        }
         activePane.invalidateIndicatorCache();
         activePane.render();
         syncIndicatorModalWithActivePane();
@@ -13865,7 +14044,14 @@
 
     async function startParameterOptimization() {
       if (isOptimizing) return;
-      const data = await getCandlesForBacktest();
+      let data = null;
+      try {
+        data = await getCandlesForBacktest();
+      } catch (err) {
+        console.error('Optimizer data fetch error:', err);
+        showToast(`ოპტიმიზაციის შეცდომა: ${err?.message || 'Unexpected error'}`, 'error');
+        return;
+      }
       if (!data || !data.candles || data.candles.length < 20) {
         showToast('ოპტიმიზაციისთვის არასაკმარისი სანთლებია', 'warn');
         return;
@@ -14016,7 +14202,14 @@
     if (btnStartCompare) {
       btnStartCompare.addEventListener('click', async () => {
         if (isComparing) return;
-        const data = await getCandlesForBacktest();
+        let data = null;
+        try {
+          data = await getCandlesForBacktest();
+        } catch (err) {
+          console.error('Comparator data fetch error:', err);
+          showToast(`შედარების შეცდომა: ${err?.message || 'Unexpected error'}`, 'error');
+          return;
+        }
         if (!data || !data.candles || data.candles.length < 15) {
           showToast('შედარებისთვის არასაკმარისი სანთლებია', 'warn');
           return;

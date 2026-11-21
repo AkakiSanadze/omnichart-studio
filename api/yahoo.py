@@ -12,7 +12,7 @@ import time
 import urllib.parse
 import urllib.request
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs
 
@@ -263,27 +263,115 @@ def _fetch_yahoo_chart(
     raise last_err or ValueError(f"Failed to fetch Yahoo chart for {sym}")
 
 
-def get_klines_data(
-    symbol: str,
-    interval: str = "1d",
-    range_param: str = None,
-    period2: int = None,
-) -> dict:
-    try:
-        data = _fetch_yahoo_chart(symbol, interval, range_param, period2=period2)
-    except Exception:
-        if period2 is not None:
-            return {"candles": [], "meta": {}}
-        raise
+_NBG_LOCK = threading.Lock()
+_NBG_DATE_CACHE = {}
+_NBG_LATEST_TTL = 60.0
+_NBG_HIST_TTL = 86400.0
 
+
+def _parse_gel_symbol(symbol: str):
+    """Return (base_code, is_inverse) if symbol is a Georgian Lari FX pair, else None."""
+    sym = (symbol or "").upper().strip()
+    if sym == "GEL=X":
+        return ("USD", False)
+    if not sym.endswith("=X") or len(sym) != 8:
+        return None
+    pair = sym[:-2]
+    if pair == "GELGEL":
+        return None
+    if pair.startswith("GEL"):
+        return (pair[3:], True)
+    if pair.endswith("GEL"):
+        return (pair[:-3], False)
+    return None
+
+
+def _fetch_nbg_date_map(date_str: str = None) -> dict:
+    """Fetch official National Bank of Georgia currency rates for a date (or latest)."""
+    today_str = datetime.now(timezone.utc).date().isoformat()
+    cache_key = date_str if date_str else "_latest"
+    ttl = _NBG_LATEST_TTL if (not date_str or date_str >= today_str) else _NBG_HIST_TTL
+
+    with _NBG_LOCK:
+        cached = _NBG_DATE_CACHE.get(cache_key)
+        if cached and (time.time() - cached["ts"]) < ttl:
+            return cached["data"]
+
+    url = "https://nbg.gov.ge/gw/api/ct/monetarypolicy/currencies/en/json/"
+    if date_str:
+        url += f"?date={urllib.parse.quote(date_str)}"
+
+    try:
+        req = urllib.request.Request(url, headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=6.0, context=_get_ssl_context()) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        if isinstance(payload, list) and payload and isinstance(payload[0], dict):
+            currencies = payload[0].get("currencies") or []
+            parsed = {}
+            top_date = str(payload[0].get("date") or "")[:10]
+            for c in currencies:
+                code = str(c.get("code") or "").upper().strip()
+                rate = c.get("rate")
+                if not code or rate is None:
+                    continue
+                parsed[code] = {
+                    "quantity": int(c.get("quantity") or 1),
+                    "rate": float(rate),
+                    "diff": float(c.get("diff") or 0.0),
+                    "validFrom": str(c.get("validFromDate") or top_date)[:10],
+                }
+            if parsed:
+                with _NBG_LOCK:
+                    if len(_NBG_DATE_CACHE) > 2000:
+                        for k in list(_NBG_DATE_CACHE.keys())[:400]:
+                            _NBG_DATE_CACHE.pop(k, None)
+                    _NBG_DATE_CACHE[cache_key] = {"ts": time.time(), "data": parsed}
+                return parsed
+    except Exception:
+        pass
+
+    return cached["data"] if cached else {}
+
+
+def _nbg_quote_entry(sym: str, nbg_map: dict):
+    """Build a quote payload for a GEL pair from an NBG currency map."""
+    parsed = _parse_gel_symbol(sym)
+    if not parsed or not nbg_map:
+        return None
+    code, is_inverse = parsed
+    entry = nbg_map.get(code)
+    if not entry:
+        return None
+    rate = entry["rate"]
+    diff = entry["diff"]
+    qty = max(1, entry["quantity"])
+    prev_rate = rate - diff
+    if is_inverse:
+        unit_rate = rate / qty
+        prev_unit = prev_rate / qty
+        if unit_rate <= 0:
+            return None
+        price = round(1.0 / unit_rate, 4)
+        prev_price = (1.0 / prev_unit) if prev_unit > 0 else price
+        chg = round(((1.0 / unit_rate) - prev_price) / prev_price * 100.0, 2) if prev_price > 0 else 0.0
+    else:
+        price = round(rate, 4)
+        chg = round((diff / prev_rate) * 100.0, 2) if prev_rate > 0 else 0.0
+    return {
+        "symbol": sym.upper().strip(),
+        "price": price,
+        "changePercent": chg,
+        "high24h": None,
+        "low24h": None,
+        "volume24h": None,
+    }
+
+
+def _extract_yahoo_raw_candles(data: dict, period2: int = None) -> tuple:
     chart_obj = data.get("chart") or {}
     res_list = chart_obj.get("result") or []
     if not res_list:
-        if period2 is not None:
-            return {"candles": [], "meta": {}}
-        error_msg = (chart_obj.get("error") or {}).get("description") or f"No data for symbol {symbol}"
-        raise ValueError(error_msg)
-
+        return [], {}, chart_obj
     res = res_list[0]
     meta = res.get("meta") or {}
     timestamps = res.get("timestamp") or []
@@ -317,9 +405,195 @@ def get_klines_data(
             round(float(v), 2),
         ])
 
-    # Filter trailing flat 0-volume synthetic doji artifacts (from pre/post market Yahoo queries)
     if len(candles) > 1 and candles[-1][5] == 0.0 and candles[-1][1] == candles[-1][2] == candles[-1][3] == candles[-1][4]:
         candles.pop()
+    return candles, meta, chart_obj
+
+
+def _fetch_nbg_history_maps(end_ts: int = None, cal_days: int = 180) -> list:
+    """Fetch chronological [(valid_date_str, nbg_map), ...] over the requested window."""
+    if end_ts is not None:
+        end_dt = datetime.fromtimestamp(int(end_ts), tz=timezone.utc).date() - timedelta(days=1)
+    else:
+        end_dt = datetime.now(timezone.utc).date()
+
+    date_strs = []
+    for i in range(cal_days - 1, -1, -1):
+        d = end_dt - timedelta(days=i)
+        if d.weekday() < 5 or i == 0:
+            date_strs.append(d.isoformat())
+
+    with ThreadPoolExecutor(max_workers=min(24, max(1, len(date_strs)))) as executor:
+        maps = list(executor.map(_fetch_nbg_date_map, date_strs))
+
+    deduped = {}
+    for req_date, m in zip(date_strs, maps):
+        if not m:
+            continue
+        usd_entry = m.get("USD")
+        valid_date = (usd_entry.get("validFrom") if usd_entry else None) or req_date
+        if len(valid_date) != 10:
+            valid_date = req_date
+        deduped[valid_date] = m
+
+    return sorted(deduped.items(), key=lambda x: x[0])
+
+
+def _build_nbg_daily_candles(code: str, is_inverse: bool, interval: str, period2: int = None, cal_days: int = None) -> list:
+    norm_int = _normalize_interval(interval)
+    if cal_days is None:
+        cal_days = 270 if norm_int in ("1w", "1W", "2w", "2W", "1M", "3M", "6M", "1y", "1Y") else 180
+
+    history = _fetch_nbg_history_maps(end_ts=period2, cal_days=cal_days)
+    candles = []
+    prev_val = None
+    for valid_date, nbg_map in history:
+        entry = nbg_map.get(code)
+        if not entry or entry["rate"] <= 0:
+            continue
+        ts_sec = int(datetime.strptime(valid_date, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
+        if period2 is not None and ts_sec >= int(period2):
+            continue
+        rate = entry["rate"]
+        qty = max(1, entry["quantity"])
+        if is_inverse:
+            val = 1.0 / (rate / qty)
+        else:
+            val = rate
+        if prev_val is None:
+            prev_rate = rate - entry["diff"]
+            if prev_rate > 0:
+                prev_val = (1.0 / (prev_rate / qty)) if is_inverse else prev_rate
+            else:
+                prev_val = val
+        o = round(prev_val, 6)
+        c = round(val, 6)
+        h = round(max(o, c), 6)
+        l = round(min(o, c), 6)
+        candles.append([ts_sec, o, h, l, c, 0.0])
+        prev_val = val
+
+    return aggregate_yahoo_candles(candles, norm_int)
+
+
+def _get_gel_klines_data(
+    symbol: str,
+    interval: str = "1d",
+    range_param: str = None,
+    period2: int = None,
+) -> dict:
+    parsed = _parse_gel_symbol(symbol)
+    code, is_inverse = parsed
+    norm_int = _normalize_interval(interval)
+    daily_or_higher = norm_int in ("1d", "3d", "3D", "5d", "5D", "1w", "1W", "2w", "2W", "1M", "3M", "6M", "1y", "1Y")
+    meta_currency = "USD" if is_inverse else "GEL"
+
+    if daily_or_higher:
+        candles = _build_nbg_daily_candles(code, is_inverse, interval, period2=period2)
+        if candles:
+            return {
+                "candles": candles,
+                "meta": {"symbol": symbol.upper().strip(), "currency": meta_currency, "source": "NBG"},
+            }
+
+    # Intraday: try accurate cross-rate via Yahoo USD/{code} ({code}=X) * NBG USD/GEL
+    nbg_latest = _fetch_nbg_date_map(None)
+    if code != "USD" and code in nbg_latest and "USD" in nbg_latest:
+        try:
+            cross_data = _fetch_yahoo_chart(f"{code}=X", interval, range_param, period2=period2)
+            raw_cross, cross_meta, _ = _extract_yahoo_raw_candles(cross_data, period2=period2)
+            if len(raw_cross) >= 25:
+                unique_dates = sorted({
+                    datetime.fromtimestamp(c[0], tz=timezone.utc).date().isoformat()
+                    for c in raw_cross
+                })
+                # Fetch NBG USD/GEL rates for covered dates (cached across symbols)
+                target_dates = unique_dates[-185:]
+                with ThreadPoolExecutor(max_workers=min(24, max(1, len(target_dates)))) as executor:
+                    date_maps = list(executor.map(_fetch_nbg_date_map, target_dates))
+                usd_gel_by_date = {}
+                for d_str, dm in zip(target_dates, date_maps):
+                    if dm and dm.get("USD"):
+                        usd_gel_by_date[d_str] = dm["USD"]["rate"]
+                fallback_usd_gel = nbg_latest["USD"]["rate"]
+                qty = max(1, nbg_latest[code]["quantity"])
+                synth_candles = []
+                last_usd_gel = fallback_usd_gel
+                for ts, o, h, l, c, v in raw_cross:
+                    if min(o, h, l, c) <= 0:
+                        continue
+                    d_str = datetime.fromtimestamp(ts, tz=timezone.utc).date().isoformat()
+                    if d_str in usd_gel_by_date:
+                        last_usd_gel = usd_gel_by_date[d_str]
+                    usd_gel = usd_gel_by_date.get(d_str, last_usd_gel)
+                    if is_inverse:
+                        co = round((o / qty) / usd_gel, 6)
+                        cc = round((c / qty) / usd_gel, 6)
+                        ch = round((h / qty) / usd_gel, 6)
+                        cl = round((l / qty) / usd_gel, 6)
+                    else:
+                        co = round((usd_gel / o) * qty, 6)
+                        cc = round((usd_gel / c) * qty, 6)
+                        ch = round((usd_gel / l) * qty, 6)
+                        cl = round((usd_gel / h) * qty, 6)
+                    synth_candles.append([ts, co, max(co, cc, ch), min(co, cc, cl), cc, v])
+                synth_candles = aggregate_yahoo_candles(synth_candles, norm_int)
+                if synth_candles:
+                    return {
+                        "candles": synth_candles,
+                        "meta": {"symbol": symbol.upper().strip(), "currency": meta_currency, "source": "NBG_CROSS"},
+                    }
+        except Exception:
+            pass
+
+    # Direct Yahoo intraday fallback (e.g. USDGEL=X) enriched with NBG daily history
+    yf_candles = []
+    meta = {"symbol": symbol.upper().strip(), "currency": meta_currency, "source": "NBG"}
+    try:
+        yf_data = _fetch_yahoo_chart(symbol, interval, range_param, period2=period2)
+        yf_candles, yf_meta, _ = _extract_yahoo_raw_candles(yf_data, period2=period2)
+        if yf_meta:
+            meta = yf_meta
+        yf_candles = aggregate_yahoo_candles(yf_candles, norm_int)
+    except Exception:
+        yf_candles = []
+
+    if len(yf_candles) < 30:
+        cutoff_p2 = yf_candles[0][0] if yf_candles else period2
+        hist_daily = _build_nbg_daily_candles(code, is_inverse, "1d", period2=cutoff_p2, cal_days=120)
+        combined = hist_daily + yf_candles
+        if combined:
+            return {"candles": combined, "meta": meta}
+
+    if yf_candles:
+        return {"candles": yf_candles, "meta": meta}
+    if period2 is not None:
+        return {"candles": [], "meta": meta}
+    raise ValueError(f"No data for GEL symbol {symbol}")
+
+
+def get_klines_data(
+    symbol: str,
+    interval: str = "1d",
+    range_param: str = None,
+    period2: int = None,
+) -> dict:
+    if _parse_gel_symbol(symbol) is not None:
+        return _get_gel_klines_data(symbol, interval=interval, range_param=range_param, period2=period2)
+
+    try:
+        data = _fetch_yahoo_chart(symbol, interval, range_param, period2=period2)
+    except Exception:
+        if period2 is not None:
+            return {"candles": [], "meta": {}}
+        raise
+
+    candles, meta, chart_obj = _extract_yahoo_raw_candles(data, period2=period2)
+    if not candles and not (chart_obj.get("result") or []):
+        if period2 is not None:
+            return {"candles": [], "meta": {}}
+        error_msg = (chart_obj.get("error") or {}).get("description") or f"No data for symbol {symbol}"
+        raise ValueError(error_msg)
 
     # Aggregate candles for intervals that require grouping
     candles = aggregate_yahoo_candles(candles, _normalize_interval(interval))
@@ -342,6 +616,10 @@ def _safe_float(val, digits=4):
 
 def get_single_quote(symbol: str) -> dict:
     sym = symbol.upper().strip()
+    if _parse_gel_symbol(sym) is not None:
+        nbg_q = _nbg_quote_entry(sym, _fetch_nbg_date_map(None))
+        if nbg_q is not None:
+            return nbg_q
     empty = {"symbol": sym, "price": None, "changePercent": None, "high24h": None, "low24h": None, "volume24h": None}
     try:
         data = _fetch_yahoo_chart(sym, interval="1d", range_param="1d")
@@ -376,9 +654,26 @@ def get_single_quote(symbol: str) -> dict:
 def get_quotes_batch(symbols: list) -> list:
     if not symbols:
         return []
-    with ThreadPoolExecutor(max_workers=min(16, len(symbols))) as executor:
-        results = list(executor.map(get_single_quote, symbols))
-    return results
+    has_gel = any(_parse_gel_symbol(s) is not None for s in symbols)
+    nbg_map = _fetch_nbg_date_map(None) if has_gel else {}
+
+    out = [None] * len(symbols)
+    fallback_indices = []
+    for idx, sym in enumerate(symbols):
+        if nbg_map:
+            nbg_q = _nbg_quote_entry(sym, nbg_map)
+            if nbg_q is not None:
+                out[idx] = nbg_q
+                continue
+        fallback_indices.append(idx)
+
+    if fallback_indices:
+        fallback_syms = [symbols[i] for i in fallback_indices]
+        with ThreadPoolExecutor(max_workers=min(16, len(fallback_syms))) as executor:
+            fetched = list(executor.map(get_single_quote, fallback_syms))
+        for idx, val in zip(fallback_indices, fetched):
+            out[idx] = val
+    return out
 
 
 def app(environ, start_response):

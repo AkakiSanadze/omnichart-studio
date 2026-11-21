@@ -311,6 +311,16 @@ def fetch_yahoo_klines(symbol: str, interval: str = "1h", limit: int = 500, end_
         except (ValueError, TypeError):
             et_sec = None
 
+    from api.yahoo import _parse_gel_symbol, get_klines_data as yf_get_klines_data
+    if _parse_gel_symbol(sym) is not None:
+        gel_res = yf_get_klines_data(sym, interval=interval, period2=et_sec)
+        raw_bars = gel_res.get("candles") or []
+        candles = [
+            {"time": b[0], "open": b[1], "high": b[2], "low": b[3], "close": b[4], "volume": b[5]}
+            for b in raw_bars
+        ]
+        return candles[-lim:]
+
     if et_sec is not None and et_sec > 0:
         from api.yahoo import _RANGE_LOOKBACK_SEC
         lookback = _RANGE_LOOKBACK_SEC.get(yf_range, 180 * 86400)
@@ -975,8 +985,13 @@ def get_watchlist_tickers(db_path: str = None) -> list:
         and item["symbol"] not in missing_cryptos
     ]
 
+    from api.yahoo import _parse_gel_symbol, get_quotes_batch as yf_get_quotes_batch
+    gel_syms = [s for s in other_syms if _parse_gel_symbol(s) is not None]
+    std_other_syms = [s for s in other_syms if _parse_gel_symbol(s) is None]
+
     bybit_futs = {ms: _HTTP_EXECUTOR.submit(_fetch_bybit_single_quote, ms) for ms in missing_cryptos}
-    yahoo_futs = {osym: _HTTP_EXECUTOR.submit(_fetch_yahoo_single_quote, osym) for osym in other_syms}
+    yahoo_futs = {osym: _HTTP_EXECUTOR.submit(_fetch_yahoo_single_quote, osym) for osym in std_other_syms}
+    gel_fut = _HTTP_EXECUTOR.submit(yf_get_quotes_batch, gel_syms) if gel_syms else None
 
     for ms, fut in bybit_futs.items():
         try:
@@ -987,6 +1002,20 @@ def get_watchlist_tickers(db_path: str = None) -> list:
             pass
 
     yahoo_map = {}
+    if gel_fut is not None:
+        try:
+            for gq in gel_fut.result() or []:
+                if gq and gq.get("symbol") and gq.get("price") is not None:
+                    yahoo_map[gq["symbol"]] = {
+                        "symbol": gq["symbol"],
+                        "price": gq["price"],
+                        "changePct": gq.get("changePercent"),
+                        "high24h": gq.get("high24h"),
+                        "low24h": gq.get("low24h"),
+                        "volume24h": gq.get("volume24h"),
+                    }
+        except Exception:
+            pass
     for osym, fut in yahoo_futs.items():
         try:
             yr = fut.result()

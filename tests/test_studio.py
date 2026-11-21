@@ -63,11 +63,11 @@ class TestOmniChartStudio(unittest.TestCase):
         try:
             ver_row = conn.execute("SELECT value FROM app_meta WHERE key = 'watchlist_seed_version'").fetchone()
             self.assertIsNotNone(ver_row)
-            self.assertEqual(ver_row[0], "5")
+            self.assertEqual(ver_row[0], "6")
         finally:
             conn.close()
 
-        # Initial watchlist should contain default items like VVVUSDT, ATOMUSDT, SI=F, ZW=F, BGEO.L, TBCG.L, AMZN, BABA, SMCI, VRT, BILI
+        # Initial watchlist should contain default items including GEL forex pairs
         syms_before = [item["symbol"] for item in get_watchlist(self.tmp_db)]
         self.assertIn("VVVUSDT", syms_before)
         self.assertIn("ATOMUSDT", syms_before)
@@ -80,6 +80,14 @@ class TestOmniChartStudio(unittest.TestCase):
         self.assertIn("SMCI", syms_before)
         self.assertIn("VRT", syms_before)
         self.assertIn("BILI", syms_before)
+        self.assertIn("USDGEL=X", syms_before)
+        self.assertIn("EURGEL=X", syms_before)
+        self.assertIn("GBPGEL=X", syms_before)
+        self.assertIn("TRYGEL=X", syms_before)
+        self.assertIn("RUBGEL=X", syms_before)
+        self.assertIn("AZNGEL=X", syms_before)
+        self.assertIn("AMDGEL=X", syms_before)
+        self.assertIn("GELUSD=X", syms_before)
 
         # Remove default symbols
         self.assertTrue(remove_watchlist_symbol("VVVUSDT", db_path=self.tmp_db))
@@ -362,6 +370,41 @@ class TestOmniChartStudio(unittest.TestCase):
         captured_status.clear()
         yahoo_app({"REQUEST_METHOD": "GET", "QUERY_STRING": f"quote={syms_151}"}, dummy_start_response)
         self.assertTrue(captured_status[0].startswith("400"))
+
+        # 3. GEL Forex symbol parsing, quote extraction, and daily candles via NBG
+        from api.yahoo import _parse_gel_symbol, _nbg_quote_entry, _build_nbg_daily_candles
+        self.assertEqual(_parse_gel_symbol("USDGEL=X"), ("USD", False))
+        self.assertEqual(_parse_gel_symbol("GEL=X"), ("USD", False))
+        self.assertEqual(_parse_gel_symbol("GELUSD=X"), ("USD", True))
+        self.assertEqual(_parse_gel_symbol("EURGEL=X"), ("EUR", False))
+        self.assertIsNone(_parse_gel_symbol("EURUSD=X"))
+
+        sample_nbg_map = {
+            "USD": {"quantity": 1, "rate": 2.6000, "diff": 0.0100, "validFrom": "2026-11-21"},
+            "RUB": {"quantity": 100, "rate": 3.1500, "diff": -0.0500, "validFrom": "2026-11-21"},
+        }
+        q_usd = _nbg_quote_entry("USDGEL=X", sample_nbg_map)
+        self.assertEqual(q_usd["price"], 2.6)
+        self.assertAlmostEqual(q_usd["changePercent"], 0.39, places=2)
+
+        q_inv = _nbg_quote_entry("GELUSD=X", sample_nbg_map)
+        self.assertAlmostEqual(q_inv["price"], round(1.0 / 2.6, 4), places=4)
+        self.assertLess(q_inv["changePercent"], 0)
+
+        q_rub = _nbg_quote_entry("RUBGEL=X", sample_nbg_map)
+        self.assertEqual(q_rub["price"], 3.15)
+        self.assertAlmostEqual(q_rub["changePercent"], -1.56, places=2)
+
+        fake_history = [
+            ("2026-11-19", {"USD": {"quantity": 1, "rate": 2.58, "diff": 0.0, "validFrom": "2026-11-19"}}),
+            ("2026-11-20", {"USD": {"quantity": 1, "rate": 2.59, "diff": 0.01, "validFrom": "2026-11-20"}}),
+            ("2026-11-21", {"USD": {"quantity": 1, "rate": 2.60, "diff": 0.01, "validFrom": "2026-11-21"}}),
+        ]
+        with patch("api.yahoo._fetch_nbg_history_maps", return_value=fake_history):
+            daily = _build_nbg_daily_candles("USD", False, "1d")
+            self.assertEqual(len(daily), 3)
+            self.assertEqual(daily[-1][1], 2.59)
+            self.assertEqual(daily[-1][4], 2.60)
 
     # 11. PWA Assets & Manifest Validation
     def test_pwa_assets_and_manifest(self):
