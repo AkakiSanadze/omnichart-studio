@@ -401,27 +401,72 @@
     { symbol: "LINKUSDT", display_name: "Chainlink / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 11 },
     { symbol: "SUIUSDT", display_name: "Sui / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 12 },
     { symbol: "ATOMUSDT", display_name: "Cosmos Hub / USDT", category: "CRYPTO", source: "BINANCE", sort_order: 13 },
-    { symbol: "SPY", display_name: "S&P 500 ETF", category: "STOCKS", source: "YAHOO", sort_order: 14 },
-    { symbol: "QQQ", display_name: "Nasdaq 100 ETF", category: "STOCKS", source: "YAHOO", sort_order: 15 },
-    { symbol: "NVDA", display_name: "NVIDIA Corp", category: "STOCKS", source: "YAHOO", sort_order: 16 },
-    { symbol: "AAPL", display_name: "Apple Inc", category: "STOCKS", source: "YAHOO", sort_order: 17 },
-    { symbol: "TSLA", display_name: "Tesla Inc", category: "STOCKS", source: "YAHOO", sort_order: 18 },
-    { symbol: "MSFT", display_name: "Microsoft Corp", category: "STOCKS", source: "YAHOO", sort_order: 19 },
-    { symbol: "EURUSD=X", display_name: "EUR / USD", category: "FOREX", source: "YAHOO", sort_order: 20 },
-    { symbol: "GBPUSD=X", display_name: "GBP / USD", category: "FOREX", source: "YAHOO", sort_order: 21 },
-    { symbol: "USDJPY=X", display_name: "USD / JPY", category: "FOREX", source: "YAHOO", sort_order: 22 },
-    { symbol: "GC=F", display_name: "Gold Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 23 },
-    { symbol: "SI=F", display_name: "Silver Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 24 },
-    { symbol: "CL=F", display_name: "Crude Oil WTI", category: "COMMODITIES", source: "YAHOO", sort_order: 25 },
-    { symbol: "BZ=F", display_name: "Brent Crude Oil", category: "COMMODITIES", source: "YAHOO", sort_order: 26 },
-    { symbol: "NG=F", display_name: "Natural Gas Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 27 },
-    { symbol: "HG=F", display_name: "Copper Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 28 },
-    { symbol: "ZW=F", display_name: "Wheat Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 29 },
-    { symbol: "ZC=F", display_name: "Corn Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 30 },
-    { symbol: "ZS=F", display_name: "Soybean Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 31 },
-    { symbol: "PL=F", display_name: "Platinum Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 32 },
-    { symbol: "KC=F", display_name: "Coffee Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 33 },
-    { symbol: "SB=F", display_name: "Sugar Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 34 }
+    // Georgian Companies on London Stock Exchange (LSE)
+    { symbol: "BGEO.L", display_name: "Bank of Georgia Group PLC", category: "STOCKS", source: "YAHOO", sort_order: 14 },
+    { symbol: "TBCG.L", display_name: "TBC Bank Group PLC", category: "STOCKS", source: "YAHOO", sort_order: 15 },
+    { symbol: "CGEO.L", display_name: "Georgia Capital PLC", category: "STOCKS", source: "YAHOO", sort_order: 16 },
+    // US Major ETFs & Tech Titans
+    { symbol: "SPY", display_name: "S&P 500 ETF", category: "STOCKS", source: "YAHOO", sort_order: 17 },
+    { symbol: "QQQ", display_name: "Nasdaq 100 ETF", category: "STOCKS", source: "YAHOO", sort_order: 18 },
+    { symbol: "NVDA", display_name: "NVIDIA Corp", category: "STOCKS", source: "YAHOO", sort_order: 19 },
+    { symbol: "AAPL", display_name: "Apple Inc", category: "STOCKS", source: "YAHOO", sort_order: 20 },
+    { symbol: "TSLA", display_name: "Tesla Inc", category: "STOCKS", source: "YAHOO", sort_order: 21 },
+    { symbol: "MSFT", display_name: "Microsoft Corp", category: "STOCKS", source: "YAHOO", sort_order: 22 },
+    // US Mega-Caps & Sector Leaders (20)
+    { symbol: "AMZN", display_name: "Amazon.com Inc", category: "STOCKS", source: "YAHOO", sort_order: 23 },
+    { symbol: "GOOGL", display_name: "Alphabet Inc", category: "STOCKS", source: "YAHOO", sort_order: 24 },
+    { symbol: "META", display_name: "Meta Platforms Inc", category: "STOCKS", source: "YAHOO", sort_order: 25 },
+    { symbol: "BRK-B", display_name: "Berkshire Hathaway Inc", category: "STOCKS", source: "YAHOO", sort_order: 26 },
+    { symbol: "LLY", display_name: "Eli Lilly and Co", category: "STOCKS", source: "YAHOO", sort_order: 27 },
+    { symbol: "AVGO", display_name: "Broadcom Inc", category: "STOCKS", source: "YAHOO", sort_order: 28 },
+    { symbol: "JPM", display_name: "JPMorgan Chase & Co", category: "STOCKS", source: "YAHOO", sort_order: 29 },
+    { symbol: "V", display_name: "Visa Inc", category: "STOCKS", source: "YAHOO", sort_order: 30 },
+    { symbol: "WMT", display_name: "Walmart Inc", category: "STOCKS", source: "YAHOO", sort_order: 31 },
+    { symbol: "MA", display_name: "Mastercard Inc", category: "STOCKS", source: "YAHOO", sort_order: 32 },
+    { symbol: "XOM", display_name: "Exxon Mobil Corp", category: "STOCKS", source: "YAHOO", sort_order: 33 },
+    { symbol: "UNH", display_name: "UnitedHealth Group", category: "STOCKS", source: "YAHOO", sort_order: 34 },
+    { symbol: "COST", display_name: "Costco Wholesale", category: "STOCKS", source: "YAHOO", sort_order: 35 },
+    { symbol: "HD", display_name: "Home Depot Inc", category: "STOCKS", source: "YAHOO", sort_order: 36 },
+    { symbol: "PG", display_name: "Procter & Gamble Co", category: "STOCKS", source: "YAHOO", sort_order: 37 },
+    { symbol: "NFLX", display_name: "Netflix Inc", category: "STOCKS", source: "YAHOO", sort_order: 38 },
+    { symbol: "AMD", display_name: "Advanced Micro Devices", category: "STOCKS", source: "YAHOO", sort_order: 39 },
+    { symbol: "ORCL", display_name: "Oracle Corp", category: "STOCKS", source: "YAHOO", sort_order: 40 },
+    { symbol: "CRM", display_name: "Salesforce Inc", category: "STOCKS", source: "YAHOO", sort_order: 41 },
+    { symbol: "PLTR", display_name: "Palantir Technologies", category: "STOCKS", source: "YAHOO", sort_order: 42 },
+    // Chinese Giants (6)
+    { symbol: "BABA", display_name: "Alibaba Group", category: "STOCKS", source: "YAHOO", sort_order: 43 },
+    { symbol: "PDD", display_name: "PDD Holdings (Temu)", category: "STOCKS", source: "YAHOO", sort_order: 44 },
+    { symbol: "BIDU", display_name: "Baidu Inc", category: "STOCKS", source: "YAHOO", sort_order: 45 },
+    { symbol: "JD", display_name: "JD.com Inc", category: "STOCKS", source: "YAHOO", sort_order: 46 },
+    { symbol: "TCEHY", display_name: "Tencent Holdings", category: "STOCKS", source: "YAHOO", sort_order: 47 },
+    { symbol: "BYDDY", display_name: "BYD Company", category: "STOCKS", source: "YAHOO", sort_order: 48 },
+    // Global Tech & Industry Titans (9)
+    { symbol: "TSM", display_name: "TSMC (Taiwan Semi)", category: "STOCKS", source: "YAHOO", sort_order: 49 },
+    { symbol: "ASML", display_name: "ASML Holding", category: "STOCKS", source: "YAHOO", sort_order: 50 },
+    { symbol: "ARM", display_name: "Arm Holdings", category: "STOCKS", source: "YAHOO", sort_order: 51 },
+    { symbol: "SAP", display_name: "SAP SE", category: "STOCKS", source: "YAHOO", sort_order: 52 },
+    { symbol: "NVO", display_name: "Novo Nordisk", category: "STOCKS", source: "YAHOO", sort_order: 53 },
+    { symbol: "SONY", display_name: "Sony Group Corp", category: "STOCKS", source: "YAHOO", sort_order: 54 },
+    { symbol: "TM", display_name: "Toyota Motor Corp", category: "STOCKS", source: "YAHOO", sort_order: 55 },
+    { symbol: "SHEL", display_name: "Shell PLC", category: "STOCKS", source: "YAHOO", sort_order: 56 },
+    { symbol: "AZN", display_name: "AstraZeneca PLC", category: "STOCKS", source: "YAHOO", sort_order: 57 },
+    // Forex
+    { symbol: "EURUSD=X", display_name: "EUR / USD", category: "FOREX", source: "YAHOO", sort_order: 58 },
+    { symbol: "GBPUSD=X", display_name: "GBP / USD", category: "FOREX", source: "YAHOO", sort_order: 59 },
+    { symbol: "USDJPY=X", display_name: "USD / JPY", category: "FOREX", source: "YAHOO", sort_order: 60 },
+    // Commodities
+    { symbol: "GC=F", display_name: "Gold Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 61 },
+    { symbol: "SI=F", display_name: "Silver Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 62 },
+    { symbol: "CL=F", display_name: "Crude Oil WTI", category: "COMMODITIES", source: "YAHOO", sort_order: 63 },
+    { symbol: "BZ=F", display_name: "Brent Crude Oil", category: "COMMODITIES", source: "YAHOO", sort_order: 64 },
+    { symbol: "NG=F", display_name: "Natural Gas Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 65 },
+    { symbol: "HG=F", display_name: "Copper Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 66 },
+    { symbol: "ZW=F", display_name: "Wheat Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 67 },
+    { symbol: "ZC=F", display_name: "Corn Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 68 },
+    { symbol: "ZS=F", display_name: "Soybean Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 69 },
+    { symbol: "PL=F", display_name: "Platinum Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 70 },
+    { symbol: "KC=F", display_name: "Coffee Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 71 },
+    { symbol: "SB=F", display_name: "Sugar Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 72 }
   ];
 
   const DEFAULT_STATIC_SCRIPTS = [
@@ -8451,7 +8496,7 @@
 
   // --- 9. Data Loaders & Renderers ---
 
-  function formatWatchlistPrice(val) {
+  function formatWatchlistPrice(val, symbol) {
     if (val === null || val === undefined || isNaN(val)) return '--';
     const num = Number(val);
     const abs = Math.abs(num);
@@ -8461,7 +8506,11 @@
     else if (abs >= 0.01) dec = 4;
     else if (abs >= 0.0001) dec = 6;
     else dec = 8;
-    return '$' + num.toLocaleString(undefined, { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    const formatted = num.toLocaleString(undefined, { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    if (symbol && typeof symbol === 'string' && symbol.toUpperCase().endsWith('.L')) {
+      return formatted + 'p';
+    }
+    return '$' + formatted;
   }
 
   async function loadWatchlist() {
@@ -8599,7 +8648,7 @@
           <div class="wl-sub">${escapeHtml(item.display_name || item.displayName || item.category || '')}</div>
         </div>
         <div class="wl-price-col">
-          <div class="wl-price${flashClass}">${escapeHtml(formatWatchlistPrice(item.price))}</div>
+          <div class="wl-price${flashClass}">${escapeHtml(formatWatchlistPrice(item.price, item.symbol))}</div>
           <div class="wl-chg ${chgCls}">${escapeHtml(chgStr)}</div>
         </div>
         <button class="wl-del-btn" title="Remove from watchlist" data-del-symbol="${escapeHtml(item.symbol)}">✕</button>
@@ -8999,12 +9048,93 @@
       });
     }
 
+    // Curated catalog for Major Stocks with Georgian and English search aliases
+    const STOCK_CATALOG = [
+      // Georgian LSE
+      { symbol: 'BGEO.L', displayName: 'Bank of Georgia Group PLC', source: 'YAHOO', category: 'STOCKS', aliases: ['საქართველოს ბანკი', 'საქბანკი', 'ბანკი', 'bgeo', 'bgeo.l', 'bank of georgia'] },
+      { symbol: 'TBCG.L', displayName: 'TBC Bank Group PLC', source: 'YAHOO', category: 'STOCKS', aliases: ['თიბისი', 'თიბისი ბანკი', 'tbc', 'tbcg', 'tbcg.l', 'tbc bank'] },
+      { symbol: 'CGEO.L', displayName: 'Georgia Capital PLC', source: 'YAHOO', category: 'STOCKS', aliases: ['საქართველოს კაპიტალი', 'ჯორჯია კაპიტალი', 'cgeo', 'cgeo.l', 'georgia capital'] },
+      // US Major ETFs & Tech Titans
+      { symbol: 'SPY', displayName: 'S&P 500 ETF', source: 'YAHOO', category: 'STOCKS', aliases: ['ესენპი', 'სპაი', 'spy', 's&p', 's&p 500'] },
+      { symbol: 'QQQ', displayName: 'Nasdaq 100 ETF', source: 'YAHOO', category: 'STOCKS', aliases: ['ნასდაკი', 'ქიუქიუქიუ', 'qqq', 'nasdaq'] },
+      { symbol: 'NVDA', displayName: 'NVIDIA Corp', source: 'YAHOO', category: 'STOCKS', aliases: ['ენვიდია', 'ნვიდია', 'nvidia', 'nvda'] },
+      { symbol: 'AAPL', displayName: 'Apple Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['ეფლი', 'ეპლი', 'apple', 'aapl'] },
+      { symbol: 'TSLA', displayName: 'Tesla Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['ტესლა', 'tesla', 'tsla'] },
+      { symbol: 'MSFT', displayName: 'Microsoft Corp', source: 'YAHOO', category: 'STOCKS', aliases: ['მაიკროსოფტი', 'microsoft', 'msft'] },
+      // US Mega-Caps & Sector Leaders (20)
+      { symbol: 'AMZN', displayName: 'Amazon.com Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['ამაზონი', 'amazon', 'amzn'] },
+      { symbol: 'GOOGL', displayName: 'Alphabet Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['გუგლი', 'ალფაბეტი', 'google', 'alphabet', 'googl'] },
+      { symbol: 'META', displayName: 'Meta Platforms Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['მეტა', 'ფეისბუქი', 'meta', 'facebook'] },
+      { symbol: 'BRK-B', displayName: 'Berkshire Hathaway Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['ბერკშირი', 'ბაფეტი', 'berkshire', 'hathaway', 'brk'] },
+      { symbol: 'LLY', displayName: 'Eli Lilly and Co', source: 'YAHOO', category: 'STOCKS', aliases: ['ილი ლილი', 'lilly', 'eli lilly', 'lly'] },
+      { symbol: 'AVGO', displayName: 'Broadcom Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['ბროდკომი', 'broadcom', 'avgo'] },
+      { symbol: 'JPM', displayName: 'JPMorgan Chase & Co', source: 'YAHOO', category: 'STOCKS', aliases: ['ჯეიპი მორგანი', 'ჯპ მორგანი', 'jpmorgan', 'jpm'] },
+      { symbol: 'V', displayName: 'Visa Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['ვიზა', 'visa'] },
+      { symbol: 'WMT', displayName: 'Walmart Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['ვოლმარტი', 'walmart', 'wmt'] },
+      { symbol: 'MA', displayName: 'Mastercard Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['მასტერქარდი', 'mastercard', 'ma'] },
+      { symbol: 'XOM', displayName: 'Exxon Mobil Corp', source: 'YAHOO', category: 'STOCKS', aliases: ['ექსონი', 'exxon', 'exxonmobil', 'xom'] },
+      { symbol: 'UNH', displayName: 'UnitedHealth Group', source: 'YAHOO', category: 'STOCKS', aliases: ['იუნაითედჰელთი', 'unitedhealth', 'unh'] },
+      { symbol: 'COST', displayName: 'Costco Wholesale', source: 'YAHOO', category: 'STOCKS', aliases: ['კოსტკო', 'costco', 'cost'] },
+      { symbol: 'HD', displayName: 'Home Depot Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['ჰოუმ დეპო', 'home depot', 'hd'] },
+      { symbol: 'PG', displayName: 'Procter & Gamble Co', source: 'YAHOO', category: 'STOCKS', aliases: ['პროქტერი', 'procter', 'gamble', 'pg'] },
+      { symbol: 'NFLX', displayName: 'Netflix Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['ნეტფლიქსი', 'netflix', 'nflx'] },
+      { symbol: 'AMD', displayName: 'Advanced Micro Devices', source: 'YAHOO', category: 'STOCKS', aliases: ['აემდე', 'amd'] },
+      { symbol: 'ORCL', displayName: 'Oracle Corp', source: 'YAHOO', category: 'STOCKS', aliases: ['ორაკლი', 'oracle', 'orcl'] },
+      { symbol: 'CRM', displayName: 'Salesforce Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['სეილსფორსი', 'salesforce', 'crm'] },
+      { symbol: 'PLTR', displayName: 'Palantir Technologies', source: 'YAHOO', category: 'STOCKS', aliases: ['პალანტირი', 'palantir', 'pltr'] },
+      // Chinese Giants (6)
+      { symbol: 'BABA', displayName: 'Alibaba Group', source: 'YAHOO', category: 'STOCKS', aliases: ['ალიბაბა', 'alibaba', 'baba'] },
+      { symbol: 'PDD', displayName: 'PDD Holdings (Temu)', source: 'YAHOO', category: 'STOCKS', aliases: ['ტემუ', 'პინდუოდუო', 'temu', 'pinduoduo', 'pdd'] },
+      { symbol: 'BIDU', displayName: 'Baidu Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['ბაიდუ', 'baidu', 'bidu'] },
+      { symbol: 'JD', displayName: 'JD.com Inc', source: 'YAHOO', category: 'STOCKS', aliases: ['ჯეიდი', 'jd', 'jd.com'] },
+      { symbol: 'TCEHY', displayName: 'Tencent Holdings', source: 'YAHOO', category: 'STOCKS', aliases: ['ტენსენტი', 'ტენცენტი', 'tencent', 'tcehy'] },
+      { symbol: 'BYDDY', displayName: 'BYD Company', source: 'YAHOO', category: 'STOCKS', aliases: ['ბივაიდი', 'ბიდი', 'byd', 'byddy'] },
+      // Global Tech & Industry Titans (9)
+      { symbol: 'TSM', displayName: 'TSMC (Taiwan Semi)', source: 'YAHOO', category: 'STOCKS', aliases: ['ტაივან სემიკონდაქტორი', 'ტსმც', 'tsmc', 'tsm'] },
+      { symbol: 'ASML', displayName: 'ASML Holding', source: 'YAHOO', category: 'STOCKS', aliases: ['ასმლ', 'asml'] },
+      { symbol: 'ARM', displayName: 'Arm Holdings', source: 'YAHOO', category: 'STOCKS', aliases: ['არმი', 'arm'] },
+      { symbol: 'SAP', displayName: 'SAP SE', source: 'YAHOO', category: 'STOCKS', aliases: ['საპი', 'sap'] },
+      { symbol: 'NVO', displayName: 'Novo Nordisk', source: 'YAHOO', category: 'STOCKS', aliases: ['ნოვო ნორდისკი', 'novo nordisk', 'nvo'] },
+      { symbol: 'SONY', displayName: 'Sony Group Corp', source: 'YAHOO', category: 'STOCKS', aliases: ['სონი', 'sony'] },
+      { symbol: 'TM', displayName: 'Toyota Motor Corp', source: 'YAHOO', category: 'STOCKS', aliases: ['ტოიოტა', 'toyota', 'tm'] },
+      { symbol: 'SHEL', displayName: 'Shell PLC', source: 'YAHOO', category: 'STOCKS', aliases: ['შელი', 'shell', 'shel'] },
+      { symbol: 'AZN', displayName: 'AstraZeneca PLC', source: 'YAHOO', category: 'STOCKS', aliases: ['ასტრაზენეკა', 'astrazeneca', 'azn'] }
+    ];
+
+    if (catFilter === 'ALL' || catFilter === 'STOCKS') {
+      STOCK_CATALOG.forEach(stk => {
+        const match = !q ||
+                      stk.symbol.toLowerCase().includes(q) ||
+                      stk.displayName.toLowerCase().includes(q) ||
+                      stk.aliases.some(a => a.toLowerCase().includes(q));
+        if (match) {
+          const existingIdx = matches.findIndex(m => (m.symbol || '').toUpperCase() === stk.symbol);
+          if (existingIdx >= 0) {
+            if (!matches[existingIdx].displayName && !matches[existingIdx].display_name) {
+              matches[existingIdx].displayName = stk.displayName;
+            }
+          } else {
+            const wlItem = (state.watchlist || []).find(w => (w.symbol || '').toUpperCase() === stk.symbol);
+            matches.push({
+              symbol: stk.symbol,
+              displayName: stk.displayName,
+              source: stk.source,
+              category: stk.category,
+              price: wlItem ? wlItem.price : null,
+              changePct: wlItem ? (wlItem.changePct ?? wlItem.change24h) : null
+            });
+          }
+        }
+      });
+    }
+
     // 3. Fallback direct match if user typed a specific symbol not yet in results
     if (q) {
       const upperQ = q.toUpperCase();
       const guessedCrypto = isCryptoSymbol(upperQ);
       const isCommodity = COMMODITY_CATALOG.some(c => c.symbol === upperQ);
-      const guessedCat = isCommodity ? 'COMMODITIES' : (guessedCrypto ? 'CRYPTO' : 'STOCKS');
+      const isStock = STOCK_CATALOG.some(c => c.symbol === upperQ);
+      const guessedCat = isCommodity ? 'COMMODITIES' : (isStock ? 'STOCKS' : (guessedCrypto ? 'CRYPTO' : 'STOCKS'));
       if ((catFilter === 'ALL' || catFilter === guessedCat) && !matches.some(m => m.symbol.toUpperCase() === upperQ)) {
         matches.unshift({
           symbol: upperQ,
@@ -9039,7 +9169,7 @@
           </div>
         </div>
         <div style="display: flex; align-items: center; gap: 8px;">
-          ${item.price ? `<span style="font-family: var(--font-mono); font-size: 0.78rem; color: var(--text-main);">${formatWatchlistPrice(item.price)}</span>` : ''}
+          ${item.price ? `<span style="font-family: var(--font-mono); font-size: 0.78rem; color: var(--text-main);">${formatWatchlistPrice(item.price, item.symbol)}</span>` : ''}
           ${chgStr ? `<span class="wl-chg ${chgCls}" style="font-size: 0.72rem;">${chgStr}</span>` : ''}
           <div style="font-size: 0.7rem; background: var(--color-accent-soft); color: var(--color-accent); padding: 2px 6px; border-radius: 4px;">
             ${escapeHtml(item.source || 'BINANCE')}

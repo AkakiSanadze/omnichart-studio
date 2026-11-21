@@ -167,27 +167,72 @@ DEFAULT_WATCHLIST = [
     ("LINKUSDT", "Chainlink / USDT", "CRYPTO", "BINANCE", 11),
     ("SUIUSDT", "Sui / USDT", "CRYPTO", "BINANCE", 12),
     ("ATOMUSDT", "Cosmos Hub / USDT", "CRYPTO", "BINANCE", 13),
-    ("SPY", "S&P 500 ETF", "STOCKS", "YAHOO", 14),
-    ("QQQ", "Nasdaq 100 ETF", "STOCKS", "YAHOO", 15),
-    ("NVDA", "NVIDIA Corp", "STOCKS", "YAHOO", 16),
-    ("AAPL", "Apple Inc", "STOCKS", "YAHOO", 17),
-    ("TSLA", "Tesla Inc", "STOCKS", "YAHOO", 18),
-    ("MSFT", "Microsoft Corp", "STOCKS", "YAHOO", 19),
-    ("EURUSD=X", "EUR / USD", "FOREX", "YAHOO", 20),
-    ("GBPUSD=X", "GBP / USD", "FOREX", "YAHOO", 21),
-    ("USDJPY=X", "USD / JPY", "FOREX", "YAHOO", 22),
-    ("GC=F", "Gold Futures", "COMMODITIES", "YAHOO", 23),
-    ("SI=F", "Silver Futures", "COMMODITIES", "YAHOO", 24),
-    ("CL=F", "Crude Oil WTI", "COMMODITIES", "YAHOO", 25),
-    ("BZ=F", "Brent Crude Oil", "COMMODITIES", "YAHOO", 26),
-    ("NG=F", "Natural Gas Futures", "COMMODITIES", "YAHOO", 27),
-    ("HG=F", "Copper Futures", "COMMODITIES", "YAHOO", 28),
-    ("ZW=F", "Wheat Futures", "COMMODITIES", "YAHOO", 29),
-    ("ZC=F", "Corn Futures", "COMMODITIES", "YAHOO", 30),
-    ("ZS=F", "Soybean Futures", "COMMODITIES", "YAHOO", 31),
-    ("PL=F", "Platinum Futures", "COMMODITIES", "YAHOO", 32),
-    ("KC=F", "Coffee Futures", "COMMODITIES", "YAHOO", 33),
-    ("SB=F", "Sugar Futures", "COMMODITIES", "YAHOO", 34)
+    # Georgian Companies on London Stock Exchange (LSE)
+    ("BGEO.L", "Bank of Georgia Group PLC", "STOCKS", "YAHOO", 14),
+    ("TBCG.L", "TBC Bank Group PLC", "STOCKS", "YAHOO", 15),
+    ("CGEO.L", "Georgia Capital PLC", "STOCKS", "YAHOO", 16),
+    # US Major ETFs & Tech Titans
+    ("SPY", "S&P 500 ETF", "STOCKS", "YAHOO", 17),
+    ("QQQ", "Nasdaq 100 ETF", "STOCKS", "YAHOO", 18),
+    ("NVDA", "NVIDIA Corp", "STOCKS", "YAHOO", 19),
+    ("AAPL", "Apple Inc", "STOCKS", "YAHOO", 20),
+    ("TSLA", "Tesla Inc", "STOCKS", "YAHOO", 21),
+    ("MSFT", "Microsoft Corp", "STOCKS", "YAHOO", 22),
+    # US Mega-Caps & Sector Leaders (20)
+    ("AMZN", "Amazon.com Inc", "STOCKS", "YAHOO", 23),
+    ("GOOGL", "Alphabet Inc", "STOCKS", "YAHOO", 24),
+    ("META", "Meta Platforms Inc", "STOCKS", "YAHOO", 25),
+    ("BRK-B", "Berkshire Hathaway Inc", "STOCKS", "YAHOO", 26),
+    ("LLY", "Eli Lilly and Co", "STOCKS", "YAHOO", 27),
+    ("AVGO", "Broadcom Inc", "STOCKS", "YAHOO", 28),
+    ("JPM", "JPMorgan Chase & Co", "STOCKS", "YAHOO", 29),
+    ("V", "Visa Inc", "STOCKS", "YAHOO", 30),
+    ("WMT", "Walmart Inc", "STOCKS", "YAHOO", 31),
+    ("MA", "Mastercard Inc", "STOCKS", "YAHOO", 32),
+    ("XOM", "Exxon Mobil Corp", "STOCKS", "YAHOO", 33),
+    ("UNH", "UnitedHealth Group", "STOCKS", "YAHOO", 34),
+    ("COST", "Costco Wholesale", "STOCKS", "YAHOO", 35),
+    ("HD", "Home Depot Inc", "STOCKS", "YAHOO", 36),
+    ("PG", "Procter & Gamble Co", "STOCKS", "YAHOO", 37),
+    ("NFLX", "Netflix Inc", "STOCKS", "YAHOO", 38),
+    ("AMD", "Advanced Micro Devices", "STOCKS", "YAHOO", 39),
+    ("ORCL", "Oracle Corp", "STOCKS", "YAHOO", 40),
+    ("CRM", "Salesforce Inc", "STOCKS", "YAHOO", 41),
+    ("PLTR", "Palantir Technologies", "STOCKS", "YAHOO", 42),
+    # Chinese Giants (6)
+    ("BABA", "Alibaba Group", "STOCKS", "YAHOO", 43),
+    ("PDD", "PDD Holdings (Temu)", "STOCKS", "YAHOO", 44),
+    ("BIDU", "Baidu Inc", "STOCKS", "YAHOO", 45),
+    ("JD", "JD.com Inc", "STOCKS", "YAHOO", 46),
+    ("TCEHY", "Tencent Holdings", "STOCKS", "YAHOO", 47),
+    ("BYDDY", "BYD Company", "STOCKS", "YAHOO", 48),
+    # Global Tech & Industry Titans (9)
+    ("TSM", "TSMC (Taiwan Semi)", "STOCKS", "YAHOO", 49),
+    ("ASML", "ASML Holding", "STOCKS", "YAHOO", 50),
+    ("ARM", "Arm Holdings", "STOCKS", "YAHOO", 51),
+    ("SAP", "SAP SE", "STOCKS", "YAHOO", 52),
+    ("NVO", "Novo Nordisk", "STOCKS", "YAHOO", 53),
+    ("SONY", "Sony Group Corp", "STOCKS", "YAHOO", 54),
+    ("TM", "Toyota Motor Corp", "STOCKS", "YAHOO", 55),
+    ("SHEL", "Shell PLC", "STOCKS", "YAHOO", 56),
+    ("AZN", "AstraZeneca PLC", "STOCKS", "YAHOO", 57),
+    # Forex
+    ("EURUSD=X", "EUR / USD", "FOREX", "YAHOO", 58),
+    ("GBPUSD=X", "GBP / USD", "FOREX", "YAHOO", 59),
+    ("USDJPY=X", "USD / JPY", "FOREX", "YAHOO", 60),
+    # Commodities
+    ("GC=F", "Gold Futures", "COMMODITIES", "YAHOO", 61),
+    ("SI=F", "Silver Futures", "COMMODITIES", "YAHOO", 62),
+    ("CL=F", "Crude Oil WTI", "COMMODITIES", "YAHOO", 63),
+    ("BZ=F", "Brent Crude Oil", "COMMODITIES", "YAHOO", 64),
+    ("NG=F", "Natural Gas Futures", "COMMODITIES", "YAHOO", 65),
+    ("HG=F", "Copper Futures", "COMMODITIES", "YAHOO", 66),
+    ("ZW=F", "Wheat Futures", "COMMODITIES", "YAHOO", 67),
+    ("ZC=F", "Corn Futures", "COMMODITIES", "YAHOO", 68),
+    ("ZS=F", "Soybean Futures", "COMMODITIES", "YAHOO", 69),
+    ("PL=F", "Platinum Futures", "COMMODITIES", "YAHOO", 70),
+    ("KC=F", "Coffee Futures", "COMMODITIES", "YAHOO", 71),
+    ("SB=F", "Sugar Futures", "COMMODITIES", "YAHOO", 72)
 ]
 
 DEFAULT_SCRIPTS = [
@@ -590,7 +635,7 @@ def init_db(db_path: str = None) -> None:
         if meta_tbl:
             ver_row = check_conn.execute("SELECT value FROM app_meta WHERE key = 'schema_version'").fetchone()
             ws_cnt = check_conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
-            if ver_row and ver_row[0] == "5" and ws_cnt > 0:
+            if ver_row and ver_row[0] == "6" and ws_cnt > 0:
                 return
     except sqlite3.OperationalError:
         pass
@@ -810,6 +855,26 @@ def init_db(db_path: str = None) -> None:
                 "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '3')"
             )
 
+        if seed_ver < 4:
+            # Seed expanded stocks (Georgian LSE, US leaders, Chinese giants, global titans)
+            max_order_row = conn.execute("SELECT MAX(sort_order) FROM watchlist").fetchone()
+            curr_max_order = int(max_order_row[0]) if (max_order_row and max_order_row[0] is not None) else 50
+            for item in DEFAULT_WATCHLIST:
+                if item[2] == "STOCKS":
+                    exists = conn.execute("SELECT COUNT(*) FROM watchlist WHERE symbol = ?", (item[0],)).fetchone()[0]
+                    if not exists:
+                        curr_max_order += 1
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (item[0], item[1], item[2], item[3], curr_max_order)
+                        )
+            conn.execute(
+                "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '4')"
+            )
+
         # Seed starter custom scripts versioned so user deletions persist across restarts
         sc_seed_row = conn.execute("SELECT value FROM app_meta WHERE key = 'scripts_seed_version'").fetchone()
         sc_seed_ver = int(sc_seed_row[0]) if (sc_seed_row and str(sc_seed_row[0]).isdigit()) else 0
@@ -836,7 +901,7 @@ def init_db(db_path: str = None) -> None:
             except Exception:
                 pass
 
-        conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '5')")
+        conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '6')")
 
 
 # --- Workspaces CRUD ---

@@ -386,7 +386,14 @@
 
       const DEFAULT_POOLS = {
         CRYPTO: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT', 'AVAXUSDT', 'LINKUSDT', 'NEARUSDT', 'SUIUSDT', 'ATOMUSDT'],
-        STOCKS: ['SPY', 'QQQ', 'AAPL', 'NVDA', 'TSLA', 'MSFT', 'AMZN', 'GOOGL', 'META'],
+        STOCKS: [
+          'BGEO.L', 'TBCG.L', 'CGEO.L',
+          'SPY', 'QQQ', 'NVDA', 'AAPL', 'TSLA', 'MSFT',
+          'AMZN', 'GOOGL', 'META', 'BRK-B', 'LLY', 'AVGO', 'JPM', 'V', 'WMT', 'MA', 'XOM',
+          'UNH', 'COST', 'HD', 'PG', 'NFLX', 'AMD', 'ORCL', 'CRM', 'PLTR',
+          'BABA', 'PDD', 'BIDU', 'JD', 'TCEHY', 'BYDDY',
+          'TSM', 'ASML', 'ARM', 'SAP', 'NVO', 'SONY', 'TM', 'SHEL', 'AZN'
+        ],
         FOREX: ['EURUSD=X', 'GBPUSD=X', 'USDJPY=X', 'AUDUSD=X', 'USDCAD=X', 'USDCHF=X'],
         COMMODITIES: ['GC=F', 'SI=F', 'CL=F', 'BZ=F', 'NG=F', 'HG=F', 'ZC=F', 'ZW=F', 'ZS=F', 'PL=F', 'KC=F', 'SB=F']
       };

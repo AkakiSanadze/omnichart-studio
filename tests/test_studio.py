@@ -63,16 +63,20 @@ class TestOmniChartStudio(unittest.TestCase):
         try:
             ver_row = conn.execute("SELECT value FROM app_meta WHERE key = 'watchlist_seed_version'").fetchone()
             self.assertIsNotNone(ver_row)
-            self.assertEqual(ver_row[0], "3")
+            self.assertEqual(ver_row[0], "4")
         finally:
             conn.close()
 
-        # Initial watchlist should contain default items like VVVUSDT, ATOMUSDT, SI=F, ZW=F
+        # Initial watchlist should contain default items like VVVUSDT, ATOMUSDT, SI=F, ZW=F, BGEO.L, TBCG.L, AMZN, BABA
         syms_before = [item["symbol"] for item in get_watchlist(self.tmp_db)]
         self.assertIn("VVVUSDT", syms_before)
         self.assertIn("ATOMUSDT", syms_before)
         self.assertIn("SI=F", syms_before)
         self.assertIn("ZW=F", syms_before)
+        self.assertIn("BGEO.L", syms_before)
+        self.assertIn("TBCG.L", syms_before)
+        self.assertIn("AMZN", syms_before)
+        self.assertIn("BABA", syms_before)
 
         # Remove default symbols
         self.assertTrue(remove_watchlist_symbol("VVVUSDT", db_path=self.tmp_db))
@@ -761,21 +765,21 @@ class TestOmniChartStudio(unittest.TestCase):
         )
 
         # Explicitly place a symbol with high sort_order and re-upsert without sort_order
-        add_watchlist_symbol("CUSTOMSORTUSDT", display_name="Custom Sort", sort_order=42, db_path=self.tmp_db)
+        add_watchlist_symbol("CUSTOMSORTUSDT", display_name="Custom Sort", sort_order=100, db_path=self.tmp_db)
         add_watchlist_symbol("CUSTOMSORTUSDT", display_name="Custom Sort Updated", db_path=self.tmp_db)
         add_watchlist_symbol("CUSTOMNEXTUSDT", display_name="Custom Next", db_path=self.tmp_db)
 
         wl = {item["symbol"]: item for item in get_watchlist(db_path=self.tmp_db)}
-        self.assertEqual(wl["CUSTOMSORTUSDT"]["sort_order"], 42)
+        self.assertEqual(wl["CUSTOMSORTUSDT"]["sort_order"], 100)
         self.assertEqual(wl["CUSTOMSORTUSDT"]["display_name"], "Custom Sort Updated")
-        self.assertEqual(wl["CUSTOMNEXTUSDT"]["sort_order"], 43)
+        self.assertEqual(wl["CUSTOMNEXTUSDT"]["sort_order"], 101)
 
         # Round-trip backup/restore must keep watchlist sort_order intact
         backup = export_full_backup(db_path=self.tmp_db)
         import_full_backup(backup, db_path=self.tmp_db)
         restored = {item["symbol"]: item for item in get_watchlist(db_path=self.tmp_db)}
-        self.assertEqual(restored["CUSTOMSORTUSDT"]["sort_order"], 42)
-        self.assertEqual(restored["CUSTOMNEXTUSDT"]["sort_order"], 43)
+        self.assertEqual(restored["CUSTOMSORTUSDT"]["sort_order"], 100)
+        self.assertEqual(restored["CUSTOMNEXTUSDT"]["sort_order"], 101)
 
     # 21. API Common Helpers (CORS, SSRF Allowlist, Error Statuses)
     def test_api_common_cors_and_push_ssrf_allowlist(self):
