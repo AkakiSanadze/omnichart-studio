@@ -20,6 +20,14 @@
       "dest": "/api/yahoo.py"
     },
     {
+      "src": "/api/fundamentals/?$",
+      "dest": "/api/yahoo.py"
+    },
+    {
+      "src": "/api/macro/buffett/?$",
+      "dest": "/api/yahoo.py"
+    },
+    {
       "src": "/api/calendar/?$",
       "dest": "/api/calendar.py"
     },

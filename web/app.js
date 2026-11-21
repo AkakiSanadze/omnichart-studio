@@ -4098,7 +4098,7 @@
       const activePane = state.panes[state.activeSlotIndex] || state.panes[0];
       if (activePane) {
         syncActivePaneHeader(activePane);
-    window.OmniProFeatures?.updatePredictionControlsState?.();
+        if (typeof window !== 'undefined') window.OmniProFeatures?.updatePredictionControlsState?.();
         document.getElementById('btn-ob-chart-walls')?.classList.toggle('active', !!activePane.options.showOrderbookWalls);
       }
       if (typeof state._syncMaximizeChartBtn === 'function') {
@@ -5324,7 +5324,7 @@
               'LS_RATIO', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT',
               'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2',
               'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B',
-              'BTC_LTH_INFLATION'
+              'BTC_LTH_INFLATION', 'STOCK_VALUATION', 'BUFFETT_MOAT', 'MACRO_BUFFETT'
             ].includes(targetType);
             const isOverlay = p.overlay !== undefined ? !!p.overlay : !isSubpaneType;
             let ind = (targetPane.indicators || []).find(i =>
@@ -5368,6 +5368,12 @@
             }
             if (enable && targetType === 'BTC_LTH_INFLATION') {
               fetchBtcLthOnchainData(targetPane);
+            }
+            if (enable && ['BUFFETT_VALUE', 'STOCK_VALUATION', 'BUFFETT_MOAT'].includes(targetType)) {
+              fetchStockFundamentalsData(targetPane);
+            }
+            if (enable && targetType === 'MACRO_BUFFETT') {
+              fetchMacroBuffettData(targetPane);
             }
             if (enable && targetType === 'MTF_RADAR') {
               const radTfs = (Array.isArray(p.params?.timeframes) && p.params.timeframes.length) ? p.params.timeframes : ['15m', '1h', '4h', '1D', '1W'];
@@ -5839,6 +5845,107 @@
     return _btcLthOnchainPromise;
   }
 
+  const _stockFundamentalsCache = new Map();
+  const _stockFundamentalsPromises = new Map();
+
+  function fetchStockFundamentalsData(activePane, forceRefresh = false) {
+    const sym = String(activePane?.options?.symbol || '').toUpperCase().trim();
+    if (!sym) return Promise.resolve(null);
+
+    if (!forceRefresh && _stockFundamentalsCache.has(sym)) {
+      const cached = _stockFundamentalsCache.get(sym);
+      if (activePane) {
+        if (typeof activePane.setStockFundamentalsData === 'function') activePane.setStockFundamentalsData(cached);
+        else { activePane._stockFundamentals = cached; activePane.render(); }
+      }
+      return Promise.resolve(cached);
+    }
+
+    if (!forceRefresh && _stockFundamentalsPromises.has(sym)) {
+      return _stockFundamentalsPromises.get(sym).then(data => {
+        if (activePane && data && String(activePane.options?.symbol || '').toUpperCase().trim() === sym) {
+          if (typeof activePane.setStockFundamentalsData === 'function') activePane.setStockFundamentalsData(data);
+          else { activePane._stockFundamentals = data; activePane.render(); }
+        }
+        return data;
+      });
+    }
+
+    const url = `/api/yahoo?fundamentals=${encodeURIComponent(sym)}${forceRefresh ? '&refresh=1' : ''}`;
+    const prom = apiFetch(url)
+      .then(r => r.json())
+      .then(data => {
+        _stockFundamentalsPromises.delete(sym);
+        if (data && data.ok) {
+          _stockFundamentalsCache.set(sym, data);
+        } else if (data && data.error) {
+          showToast(`⚠️ ფუნდამენტური მონაცემების შეცდომა (${sym}): ${data.error}`, 'warn', 4500);
+        }
+        (state.panes || []).forEach(p => {
+          if (!p) return;
+          const pSym = String(p.options?.symbol || '').toUpperCase().trim();
+          if (pSym === sym) {
+            if (typeof p.setStockFundamentalsData === 'function') p.setStockFundamentalsData(data);
+            else { p._stockFundamentals = data; p.render(); }
+          }
+        });
+        return data;
+      })
+      .catch(() => {
+        _stockFundamentalsPromises.delete(sym);
+        return null;
+      });
+
+    _stockFundamentalsPromises.set(sym, prom);
+    return prom;
+  }
+  window.fetchStockFundamentalsData = fetchStockFundamentalsData;
+  window._stockFundamentalsCache = _stockFundamentalsCache;
+
+  let _macroBuffettCache = null;
+  let _macroBuffettPromise = null;
+
+  function fetchMacroBuffettData(activePane, forceRefresh = false) {
+    if (!forceRefresh && _macroBuffettCache && _macroBuffettCache.ok) {
+      if (activePane) {
+        if (typeof activePane.setMacroBuffettData === 'function') activePane.setMacroBuffettData(_macroBuffettCache);
+        else { activePane._macroBuffettData = _macroBuffettCache; activePane.render(); }
+      }
+      return Promise.resolve(_macroBuffettCache);
+    }
+    if (!forceRefresh && _macroBuffettPromise) {
+      return _macroBuffettPromise.then(data => {
+        if (activePane && data) {
+          if (typeof activePane.setMacroBuffettData === 'function') activePane.setMacroBuffettData(data);
+          else { activePane._macroBuffettData = data; activePane.render(); }
+        }
+        return data;
+      });
+    }
+    const url = `/api/yahoo?macro_buffett=1${forceRefresh ? '&refresh=1' : ''}`;
+    _macroBuffettPromise = apiFetch(url)
+      .then(r => r.json())
+      .then(data => {
+        _macroBuffettPromise = null;
+        if (data && data.ok) {
+          _macroBuffettCache = data;
+        }
+        (state.panes || []).forEach(p => {
+          if (p && (p.indicators || []).some(i => i && i.type === 'MACRO_BUFFETT' && i.enabled)) {
+            if (typeof p.setMacroBuffettData === 'function') p.setMacroBuffettData(data);
+            else { p._macroBuffettData = data; p.render(); }
+          }
+        });
+        return data;
+      })
+      .catch(() => {
+        _macroBuffettPromise = null;
+        return null;
+      });
+    return _macroBuffettPromise;
+  }
+  window.fetchMacroBuffettData = fetchMacroBuffettData;
+
   async function loadPaneData(pane, resetView = false) {
     const reqId = (pane._loadReqId = (pane._loadReqId || 0) + 1);
     const symbol = pane.options.symbol;
@@ -5936,6 +6043,21 @@
       const hasBtcLthInd = (pane.indicators || []).some(ind => ind && ind.type === 'BTC_LTH_INFLATION' && ind.enabled);
       if (hasBtcLthInd && !pane._btcLthOnchain) {
         fetchBtcLthOnchainData(pane);
+      }
+
+      // 4b-3. Fetch Stock Fundamentals & Macro Buffett if active on pane
+      const hasStockFundInd = (pane.indicators || []).some(ind => ind && ind.enabled && ['BUFFETT_VALUE', 'STOCK_VALUATION', 'BUFFETT_MOAT'].includes(ind.type));
+      if (hasStockFundInd) {
+        const curFundSym = String(pane._stockFundamentals?.symbol || '').toUpperCase();
+        if (curFundSym !== String(symbol || '').toUpperCase()) {
+          if (typeof pane.setStockFundamentalsData === 'function') pane.setStockFundamentalsData(null);
+          else pane._stockFundamentals = null;
+          fetchStockFundamentalsData(pane);
+        }
+      }
+      const hasMacroBuffettInd = (pane.indicators || []).some(ind => ind && ind.type === 'MACRO_BUFFETT' && ind.enabled);
+      if (hasMacroBuffettInd && !pane._macroBuffettData) {
+        fetchMacroBuffettData(pane);
       }
 
       // 4c. Pre-fetch higher-TF candles for any enabled MTF indicators
@@ -7487,6 +7609,12 @@
       { id: 'ind-sentiment-extreme', type: 'SENTIMENT_EXTREME', overlay: false, params: { length: 20, rsiLength: 14, bloodLevel: 15, tattooLevel: 85, wickConfirm: true, showOnMainChart: true } },
       { id: 'ind-btc-lth-inflation', type: 'BTC_LTH_INFLATION', overlay: false, params: { smoothDays: 365, nominalSmaDays: 7, showNominal: true, showAccum: false, color: '#f97316' } },
 
+      // Stock Fundamental & Warren Buffett "Intelligent Investor" Suite (4)
+      { id: 'ind-buffett-value', type: 'BUFFETT_VALUE', overlay: true, params: { model: 'adaptive', marginOfSafetyPct: 25, overvaluedPct: 35, requireQualityGuard: true, requireTechConfirm: true, showZones: true, showHud: true } },
+      { id: 'ind-stock-valuation', type: 'STOCK_VALUATION', overlay: false, params: { primaryMetric: 'PE', showSecondaryPb: true, showBands: true, bandLookback: 120 } },
+      { id: 'ind-buffett-moat', type: 'BUFFETT_MOAT', overlay: false, params: { showRoe: true, showFcfYield: true, strongMoatLevel: 70, weakMoatLevel: 40 } },
+      { id: 'ind-macro-buffett', type: 'MACRO_BUFFETT', overlay: false, params: { mode: 'raw', smaLength: 20, undervaluedLevel: 85, overvaluedLevel: 145 } },
+
       // Multi-Timeframe Indicators (2)
       { id: 'ind-mtf-ema', type: 'MTF_EMA', overlay: true, params: { period: 50, color: '#f59e0b', width: 2 } },
       { id: 'ind-mtf-rsi', type: 'MTF_RSI', overlay: false, params: { period: 14, color: '#a78bfa', width: 1.8, overbought: 70, oversold: 30 } }
@@ -7535,6 +7663,12 @@
       if (t === 'BTC_LTH_INFLATION') {
         fetchBtcLthOnchainData(activePane);
       }
+      if (['BUFFETT_VALUE', 'STOCK_VALUATION', 'BUFFETT_MOAT'].includes(t)) {
+        fetchStockFundamentalsData(activePane);
+      }
+      if (t === 'MACRO_BUFFETT') {
+        fetchMacroBuffettData(activePane);
+      }
     }
 
     function getIndicatorDisplayInfo(ind) {
@@ -7580,7 +7714,11 @@
         SENTIMENT_EXTREME: '#ef4444',
         CVD_ABSORPTION: '#06b6d4',
         VOL_SQUEEZE: '#f97316',
-        BTC_LTH_INFLATION: '#f97316'
+        BTC_LTH_INFLATION: '#f97316',
+        BUFFETT_VALUE: '#f59e0b',
+        STOCK_VALUATION: '#38bdf8',
+        BUFFETT_MOAT: '#10b981',
+        MACRO_BUFFETT: '#f59e0b'
       };
       const friendlyNames = {
         GAUSSIAN: `Gaussian (${p.period || 144})`,
@@ -7606,6 +7744,10 @@
         BTC_CONFLUENCE: 'BTC Confluence',
         BTC_CONFLUENCE_PI: 'BTC Confluence + Pi 2',
         BTC_LTH_INFLATION: `BTC LTH Market Inflation (${p.smoothDays || 365}d)`,
+        BUFFETT_VALUE: `🎩 Intelligent Investor (${String(p.model || 'adaptive').toUpperCase()})`,
+        STOCK_VALUATION: `📊 Valuation (${p.primaryMetric || 'PE'})`,
+        BUFFETT_MOAT: '🏰 Buffett Moat & F-Score',
+        MACRO_BUFFETT: `🌍 Macro Buffett (${p.mode === 'detrended' ? 'Detrend' : 'GDP%'})`,
         GLOBAL_LIQUIDITY: 'Global Liquidity',
         GLOBAL_M2: 'Global M2 Supply',
         UVOV: 'UV-OV Index',
@@ -7981,6 +8123,12 @@
         name: '🏆 BTC Top 3',
         builtin: true,
         mappingIds: ['ind-btc-macd-trail', 'ind-btc-obv-trend', 'ind-btc-sma50-cross', 'ind-volume']
+      },
+      {
+        id: 'builtin_buffett',
+        name: '🎩 Buffett Value',
+        builtin: true,
+        mappingIds: ['ind-buffett-value', 'ind-stock-valuation', 'ind-buffett-moat', 'ind-volume']
       }
     ];
 
@@ -8676,7 +8824,7 @@
       const activePane = state.panes[state.activeSlotIndex];
       const alertTf = (tfSelect && tfSelect.value) ? tfSelect.value : (activePane?.options?.interval || '4h');
       const isPriceCross = condition === 'PRICE_CROSS' || condition === 'CROSS_ABOVE' || condition === 'CROSS_BELOW' || condition === 'DRAWING_CROSS';
-      const isIndicator = condition.startsWith('RSI_') || condition.startsWith('EMA_') || condition.startsWith('MACD_') || condition.startsWith('SUPERTREND_') || condition.startsWith('APEX_') || condition.startsWith('MM_') || condition === 'BLOODBATH_BUY' || condition === 'TATTOO_SELL';
+      const isIndicator = condition.startsWith('RSI_') || condition.startsWith('EMA_') || condition.startsWith('MACD_') || condition.startsWith('SUPERTREND_') || condition.startsWith('APEX_') || condition.startsWith('MM_') || condition.startsWith('BUFFETT_') || condition === 'MOAT_STRONG' || condition === 'BLOODBATH_BUY' || condition === 'TATTOO_SELL';
       const alertType = isPriceCross ? (condition === 'DRAWING_CROSS' ? 'DRAWING' : 'PRICE') : (isIndicator ? 'INDICATOR' : 'SCRIPT');
 
       if (isPriceCross && (!targetPrice || targetPrice <= 0)) {
@@ -10073,6 +10221,102 @@
           <label for="ind-set-lth-accum" style="margin:0;">Show Inverted LTH Accumulation Rate (%)</label>
         </div>
       `;
+    } else if (type === 'BUFFETT_VALUE') {
+      const curModel = String(p.model || 'adaptive').toLowerCase();
+      fieldsHtml += `
+        <div class="field">
+          <label>შეფასების მოდელი (Intrinsic Value Model)</label>
+          <select id="ind-set-bv-model" class="form-select">
+            <option value="adaptive" ${curModel === 'adaptive' ? 'selected' : ''}>Adaptive Hybrid (Graham + DCF + Hist P/E)</option>
+            <option value="graham" ${curModel === 'graham' ? 'selected' : ''}>Classic Graham Number √(22.5×EPS×BVPS)</option>
+            <option value="dcf_growth" ${curModel === 'dcf_growth' ? 'selected' : ''}>Graham-Buffett Growth &amp; Owner Earnings</option>
+            <option value="hist_pe" ${curModel === 'hist_pe' ? 'selected' : ''}>Historical Mean P/E Fair Value</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Margin of Safety ფასდაკლება (%)</label>
+          <input type="number" id="ind-set-bv-mos" class="form-input" min="5" max="60" value="${p.marginOfSafetyPct !== undefined ? p.marginOfSafetyPct : 25}">
+        </div>
+        <div class="field">
+          <label>Overvalued ზღვარი (+% Fair Value-ს ზემოთ)</label>
+          <input type="number" id="ind-set-bv-ov" class="form-input" min="10" max="150" value="${p.overvaluedPct !== undefined ? p.overvaluedPct : 35}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-bv-qual" ${p.requireQualityGuard !== false ? 'checked' : ''}>
+          <label for="ind-set-bv-qual" style="margin:0;cursor:pointer;">Anti-Value-Trap Quality Guard (EPS/FCF &gt; 0 &amp; Moat ≥ 40)</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-bv-tech" ${p.requireTechConfirm !== false ? 'checked' : ''}>
+          <label for="ind-set-bv-tech" style="margin:0;cursor:pointer;">ტექნიკური შემობრუნების ფილტრი (RSI/EMA21)</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-bv-zones" ${p.showZones !== false ? 'checked' : ''}>
+          <label for="ind-set-bv-zones" style="margin:0;cursor:pointer;">Margin of Safety &amp; Overvalued ზონების შეფერადება</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-bv-hud" ${p.showHud !== false ? 'checked' : ''}>
+          <label for="ind-set-bv-hud" style="margin:0;cursor:pointer;">Buffett Scorecard HUD პანელი</label>
+        </div>
+      `;
+    } else if (type === 'STOCK_VALUATION') {
+      const curPM = String(p.primaryMetric || 'PE').toUpperCase();
+      fieldsHtml += `
+        <div class="field">
+          <label>მთავარი კოეფიციენტი (Primary Multiple)</label>
+          <select id="ind-set-sv-metric" class="form-select">
+            <option value="PE" ${curPM === 'PE' ? 'selected' : ''}>P/E Ratio (Price / Earnings)</option>
+            <option value="PB" ${curPM === 'PB' ? 'selected' : ''}>P/B Ratio (Book-to-Value)</option>
+            <option value="PFCF" ${curPM === 'PFCF' ? 'selected' : ''}>P/FCF (Price / Free Cash Flow)</option>
+            <option value="GRAHAM_PRODUCT" ${curPM === 'GRAHAM_PRODUCT' ? 'selected' : ''}>Graham Product (P/E × P/B ≤ 22.5)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>±1σ/2σ ზონების ფანჯარა (Lookback Bars)</label>
+          <input type="number" id="ind-set-sv-lb" class="form-input" min="20" max="500" value="${p.bandLookback || 120}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-sv-pb" ${p.showSecondaryPb !== false ? 'checked' : ''}>
+          <label for="ind-set-sv-pb" style="margin:0;cursor:pointer;">მეორადი P/B (Book-to-Value) ხაზის ჩვენება</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-sv-bands" ${p.showBands !== false ? 'checked' : ''}>
+          <label for="ind-set-sv-bands" style="margin:0;cursor:pointer;">ისტორიული საშუალო და ±1σ/2σ ზონები</label>
+        </div>
+      `;
+    } else if (type === 'BUFFETT_MOAT') {
+      fieldsHtml += `
+        <div class="field">
+          <label>Wide Moat ზღვარი (0–100, Default: 70)</label>
+          <input type="number" id="ind-set-bm-strong" class="form-input" min="50" max="95" value="${p.strongMoatLevel || 70}">
+        </div>
+        <div class="field">
+          <label>Weak / Risk ზღვარი (0–100, Default: 40)</label>
+          <input type="number" id="ind-set-bm-weak" class="form-input" min="15" max="55" value="${p.weakMoatLevel || 40}">
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <input type="checkbox" id="ind-set-bm-roe" ${p.showRoe !== false ? 'checked' : ''}>
+          <label for="ind-set-bm-roe" style="margin:0;cursor:pointer;">ROE (%) ხაზის ჩვენება</label>
+        </div>
+        <div class="field" style="display:flex;align-items:center;gap:8px;">
+          <input type="checkbox" id="ind-set-bm-fcf" ${p.showFcfYield !== false ? 'checked' : ''}>
+          <label for="ind-set-bm-fcf" style="margin:0;cursor:pointer;">FCF Yield (%) ხაზის ჩვენება</label>
+        </div>
+      `;
+    } else if (type === 'MACRO_BUFFETT') {
+      const curMode = String(p.mode || 'raw').toLowerCase();
+      fieldsHtml += `
+        <div class="field">
+          <label>ჩვენების რეჟიმი</label>
+          <select id="ind-set-mb-mode" class="form-select">
+            <option value="raw" ${curMode === 'raw' ? 'selected' : ''}>Raw US Market Cap / GDP (%)</option>
+            <option value="detrended" ${curMode === 'detrended' ? 'selected' : ''}>Detrended (გადახრა სეკულარული ტრენდიდან %)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>SMA პერიოდი</label>
+          <input type="number" id="ind-set-mb-sma" class="form-input" min="2" max="200" value="${p.smaLength || 20}">
+        </div>
+      `;
     } else if (type === 'MTF_EMA') {
       const curTf = normalizeTimeframe(p.higherTF || '1h');
       const mtfChoices = ['15m', '30m', '1h', '4h', '1D', '3D', '5D', '1W', '2W', '1M'];
@@ -10812,6 +11056,40 @@
         if (col) { p.color = col; ind.color = col; }
         if (showNom !== undefined) p.showNominal = showNom;
         if (showAcc !== undefined) p.showAccum = showAcc;
+      } else if (type === 'BUFFETT_VALUE') {
+        const md = dialog.querySelector('#ind-set-bv-model')?.value;
+        const mos = parseFloat(dialog.querySelector('#ind-set-bv-mos')?.value);
+        const ov = parseFloat(dialog.querySelector('#ind-set-bv-ov')?.value);
+        if (md) p.model = md;
+        if (!isNaN(mos) && mos >= 5 && mos <= 60) p.marginOfSafetyPct = mos;
+        if (!isNaN(ov) && ov >= 10 && ov <= 150) p.overvaluedPct = ov;
+        p.requireQualityGuard = !!dialog.querySelector('#ind-set-bv-qual')?.checked;
+        p.requireTechConfirm = !!dialog.querySelector('#ind-set-bv-tech')?.checked;
+        p.showZones = !!dialog.querySelector('#ind-set-bv-zones')?.checked;
+        p.showHud = !!dialog.querySelector('#ind-set-bv-hud')?.checked;
+      } else if (type === 'STOCK_VALUATION') {
+        const pm = dialog.querySelector('#ind-set-sv-metric')?.value;
+        const lb = parseInt(dialog.querySelector('#ind-set-sv-lb')?.value, 10);
+        if (pm) p.primaryMetric = pm;
+        if (!isNaN(lb) && lb >= 20 && lb <= 500) p.bandLookback = lb;
+        p.showSecondaryPb = !!dialog.querySelector('#ind-set-sv-pb')?.checked;
+        p.showBands = !!dialog.querySelector('#ind-set-sv-bands')?.checked;
+      } else if (type === 'BUFFETT_MOAT') {
+        const st = parseInt(dialog.querySelector('#ind-set-bm-strong')?.value, 10);
+        const wk = parseInt(dialog.querySelector('#ind-set-bm-weak')?.value, 10);
+        if (!isNaN(st) && st >= 50 && st <= 95) p.strongMoatLevel = st;
+        if (!isNaN(wk) && wk >= 15 && wk <= 55) p.weakMoatLevel = wk;
+        p.showRoe = !!dialog.querySelector('#ind-set-bm-roe')?.checked;
+        p.showFcfYield = !!dialog.querySelector('#ind-set-bm-fcf')?.checked;
+      } else if (type === 'MACRO_BUFFETT') {
+        const md = dialog.querySelector('#ind-set-mb-mode')?.value;
+        const sm = parseInt(dialog.querySelector('#ind-set-mb-sma')?.value, 10);
+        if (md) {
+          p.mode = md;
+          p.undervaluedLevel = md === 'detrended' ? -15 : 85;
+          p.overvaluedLevel = md === 'detrended' ? 15 : 145;
+        }
+        if (!isNaN(sm) && sm >= 2 && sm <= 200) p.smaLength = sm;
       } else if (type === 'MTF_EMA') {
         const per = parseInt(dialog.querySelector('#ind-set-period')?.value);
         const htf = dialog.querySelector('#ind-set-highertf')?.value;
@@ -12753,6 +13031,9 @@
       else if (a.condition === 'MM_LOCK_LOW') condLabel = `🔒 MM Lock Low${tfTag}`;
       else if (a.condition === 'MM_TP_HIT') condLabel = `🔒 MM 1R Target Hit${tfTag}`;
       else if (a.condition === 'MM_SL_HIT') condLabel = `🔒 MM Stop Hit${tfTag}`;
+      else if (a.condition === 'BUFFETT_BUY') condLabel = `🎩 Buffett Margin of Safety BUY${tfTag}`;
+      else if (a.condition === 'BUFFETT_OVERVALUED') condLabel = `🎩 Buffett Overvalued TRIM${tfTag}`;
+      else if (a.condition === 'MOAT_STRONG') condLabel = `🏰 Wide Moat (≥ 70)${tfTag}`;
       else if (a.condition === 'DRAWING_CROSS') condLabel = `Drawing Cross $${formatAssetPrice(targetP)}`;
       else if (a.condition === 'SCRIPT_ALERT') condLabel = `Script Alert`;
 
@@ -13009,6 +13290,41 @@
             } else if (condUpper === 'MM_SL_HIT' && st.lastTradeExitBar === lastBar && st.lastTradeOutcome === 'SL') {
               triggered = true;
               triggerDesc = `🔒 MM Stop Loss Hit`;
+            }
+          }
+        } else if ((condUpper === 'BUFFETT_BUY' || condUpper === 'BUFFETT_OVERVALUED' || condUpper === 'MOAT_STRONG') && typeof IndicatorsEngine.calculateBuffettValueOverlay === 'function') {
+          let fundData = (pane && pane._stockFundamentals && pane._stockFundamentals.symbol === symbol && pane._stockFundamentals.ok)
+            ? pane._stockFundamentals
+            : (_stockFundamentalsCache.get(symbol) || null);
+          if (!fundData) {
+            fundData = await fetchStockFundamentalsData(pane || { options: { symbol } }).catch(() => null);
+          }
+          if (fundData && fundData.ok && fundData.isEquity !== false) {
+            const lastBar = candles.length - 1;
+            if (condUpper === 'MOAT_STRONG' && typeof IndicatorsEngine.calculateBuffettMoatScore === 'function') {
+              const moatRes = IndicatorsEngine.calculateBuffettMoatScore(candles, Object.assign({}, cfg.indParams || {}), fundData);
+              const lastMoat = moatRes?.moatScoreSeries?.[lastBar] ?? moatRes?.summary?.moatScore;
+              const threshold = targetP > 0 ? targetP : 70;
+              if (moatRes && moatRes.hasData && lastMoat !== null && lastMoat !== undefined && Number(lastMoat) >= threshold) {
+                triggered = true;
+                const fSc = moatRes.summary?.piotroskiFScore;
+                triggerDesc = `🏰 Strong Moat Score ${Number(lastMoat).toFixed(0)}/100 (>= ${threshold})${fSc !== null && fSc !== undefined ? ` | F-Score ${fSc}/9` : ''}`;
+              }
+            } else {
+              const bvRes = IndicatorsEngine.calculateBuffettValueOverlay(candles, Object.assign({}, cfg.indParams || {}), fundData);
+              if (bvRes && bvRes.hasData) {
+                const sm = bvRes.summary || {};
+                const mosTarget = sm.activeMosTarget;
+                const ovTarget = sm.activeOvervaluedTarget;
+                const discStr = Number.isFinite(sm.discountPct) ? `${sm.discountPct.toFixed(1)}%` : '--';
+                if (condUpper === 'BUFFETT_BUY' && (bvRes.buySignals?.[lastBar] || (mosTarget > 0 && curPrice <= mosTarget && sm.qualityOk !== false))) {
+                  triggered = true;
+                  triggerDesc = `🏛️ Buffett Margin of Safety Buy (Discount ${discStr}, Moat ${sm.moatScore ?? '--'}/100)`;
+                } else if (condUpper === 'BUFFETT_OVERVALUED' && (bvRes.closeSignals?.[lastBar] || bvRes.rawSell?.[lastBar] || (ovTarget > 0 && curPrice >= ovTarget))) {
+                  triggered = true;
+                  triggerDesc = `⚠️ Buffett Overvalued Trim Zone (Premium/Discount ${discStr})`;
+                }
+              }
             }
           }
         } else if (condUpper === 'SCRIPT_ALERT') {
@@ -13867,6 +14183,21 @@
       if (!btcLthOnchain && selectStrategy && selectStrategy.value === 'ind-btc-lth-inflation') {
         btcLthOnchain = await fetchBtcLthOnchainData(activePane);
       }
+      let stockFundamentals = (activePane._stockFundamentals?.symbol === sym.toUpperCase())
+        ? activePane._stockFundamentals
+        : (_stockFundamentalsCache.get(sym.toUpperCase()) || null);
+      const selStratId = selectStrategy ? selectStrategy.value : '';
+      if (!stockFundamentals && ['ind-buffett-value', 'ind-stock-valuation', 'ind-buffett-moat'].includes(selStratId)) {
+        const resF = await apiFetch(`/api/yahoo?fundamentals=${encodeURIComponent(sym)}`).then(r => r.json()).catch(() => null);
+        if (resF && resF.ok) {
+          stockFundamentals = resF;
+          _stockFundamentalsCache.set(sym.toUpperCase(), resF);
+        }
+      }
+      let macroBuffettData = activePane._macroBuffettData || _macroBuffettCache || null;
+      if (!macroBuffettData && selStratId === 'ind-macro-buffett') {
+        macroBuffettData = await fetchMacroBuffettData(activePane);
+      }
       return {
         candles,
         symbol: sym,
@@ -13875,6 +14206,8 @@
           scriptCode: document.getElementById('script-editor')?.value || '',
           futuresMetrics: activePane._futuresMetrics || null,
           btcLthOnchain,
+          stockFundamentals,
+          macroBuffettData,
           orderbook: activePane.orderbook || null
         }
       };
@@ -14147,6 +14480,12 @@
         }
         if (def.type === 'BTC_LTH_INFLATION' && !activePane._btcLthOnchain) {
           fetchBtcLthOnchainData(activePane);
+        }
+        if (['BUFFETT_VALUE', 'STOCK_VALUATION', 'BUFFETT_MOAT'].includes(def.type)) {
+          fetchStockFundamentalsData(activePane);
+        }
+        if (def.type === 'MACRO_BUFFETT' && !activePane._macroBuffettData) {
+          fetchMacroBuffettData(activePane);
         }
         activePane.invalidateIndicatorCache();
         activePane.render();
@@ -14591,7 +14930,7 @@
     if (typeof cond !== 'string') return false;
     return cond.startsWith('APEX_') || cond.startsWith('RSI_') ||
       cond.startsWith('EMA_') || cond.startsWith('MACD_') ||
-      cond.startsWith('SUPERTREND_') || cond.startsWith('MM_') || cond === 'BLOODBATH_BUY' || cond === 'TATTOO_SELL';
+      cond.startsWith('SUPERTREND_') || cond.startsWith('MM_') || cond.startsWith('BUFFETT_') || cond === 'MOAT_STRONG' || cond === 'BLOODBATH_BUY' || cond === 'TATTOO_SELL';
   }
 
   let _bgAlertsPolling = false;

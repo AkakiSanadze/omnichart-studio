@@ -480,6 +480,35 @@ class ChartPane {
     this.scheduleRender();
   }
 
+  setStockFundamentalsData(data) {
+    this._stockFundamentals = data || null;
+    if (this._indCache) {
+      for (const k of Array.from(this._indCache.overlays.keys())) {
+        if (k.includes('BUFFETT_VALUE')) {
+          this._indCache.overlays.delete(k);
+        }
+      }
+      for (const k of Array.from(this._indCache.subpanes.keys())) {
+        if (k.includes('STOCK_VALUATION') || k.includes('BUFFETT_MOAT')) {
+          this._indCache.subpanes.delete(k);
+        }
+      }
+    }
+    this.scheduleRender();
+  }
+
+  setMacroBuffettData(data) {
+    this._macroBuffettData = data || null;
+    if (this._indCache) {
+      for (const k of Array.from(this._indCache.subpanes.keys())) {
+        if (k.includes('MACRO_BUFFETT')) {
+          this._indCache.subpanes.delete(k);
+        }
+      }
+    }
+    this.scheduleRender();
+  }
+
   setCandles(candles, resetView = false) {
     const isFirstLoad = !this.candles || this.candles.length === 0;
     this.candles = Array.isArray(candles) ? candles : [];
@@ -1004,6 +1033,22 @@ class ChartPane {
               if (ml !== null && !isNaN(ml)) {
                 if (ml > max && ml <= max * 1.5) max = ml;
                 if (ml < min && ml >= min * 0.5) min = ml;
+              }
+            }
+          }
+        } else if (ind.type === 'BUFFETT_VALUE') {
+          const bv = this._ensureBuffettValueOverlay(ind, candles, cache, indKey);
+          if (bv && bv.hasData) {
+            for (let i = visRange.start; i <= visRange.end; i++) {
+              const iv = bv.intrinsicValue[i];
+              const mos = bv.mosLine[i];
+              if (iv !== null && !isNaN(iv) && iv <= max * 1.8 && iv >= min * 0.45) {
+                if (iv > max) max = iv;
+                if (iv < min) min = iv;
+              }
+              if (mos !== null && !isNaN(mos) && mos <= max * 1.8 && mos >= min * 0.45) {
+                if (mos > max) max = mos;
+                if (mos < min) min = mos;
               }
             }
           }
@@ -2569,6 +2614,12 @@ class ChartPane {
           this._drawBtcStrategyOverlay(strat, candles, visRange, priceRange, areaH, btcHudSlot);
           if (strat.params?.showHud !== false) btcHudSlot++;
         }
+      } else if (ind.type === 'BUFFETT_VALUE') {
+        const bv = this._ensureBuffettValueOverlay(ind, candles, cache, indKey);
+        if (bv) {
+          this._drawBuffettValueOverlay(bv, candles, visRange, priceRange, areaH, btcHudSlot);
+          if (bv.params?.showHud !== false) btcHudSlot++;
+        }
       } else if (ind.type === 'LIQUIDITY_MAP') {
         const liq = this._ensureLiquidityMap(ind, candles);
         if (liq && liq.success) {
@@ -3753,6 +3804,250 @@ class ChartPane {
           const uSign = st.openTrade.unrealizedPct >= 0 ? '+' : '';
           const tStr = st.openTrade.trailStop ? ` | Trail ${this.formatPrice(st.openTrade.trailStop)}` : '';
           ctx.fillText(`Open ${st.openTrade.side}: ${uSign}${st.openTrade.unrealizedPct.toFixed(1)}%${tStr}`, hudX + 10, hudY + 63);
+        }
+      }
+    }
+
+    ctx.restore();
+  }
+
+  _ensureBuffettValueOverlay(ind, candles, cache, indKey) {
+    const fund = this._stockFundamentals || null;
+    const fundStamp = fund
+      ? `${fund.symbol || ''}_${fund.updatedAt || 0}_${fund.source || ''}_${(fund.points || []).length}`
+      : 'loading';
+    const fullKey = `${indKey}_${fundStamp}`;
+    let res = cache.overlays.get(fullKey);
+    if (!res && typeof IndicatorsEngine !== 'undefined' && typeof IndicatorsEngine.calculateBuffettValueOverlay === 'function') {
+      res = IndicatorsEngine.calculateBuffettValueOverlay(candles, ind.params || {}, fund);
+      if (res) cache.overlays.set(fullKey, res);
+    }
+    return res;
+  }
+
+  _drawBuffettValueOverlay(bv, candles, visRange, priceRange, areaH, hudSlot = 0) {
+    if (!bv) return;
+    const ctx = this.ctx;
+    const plotW = this.getChartArea().w;
+    const isLight = this._isLightTheme();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, plotW, areaH);
+    ctx.clip();
+
+    const drawLineSeries = (arr, color, width, dash = []) => {
+      if (!Array.isArray(arr)) return;
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      let started = false;
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const v = arr[i];
+        if (v === null || v === undefined || !Number.isFinite(v)) {
+          started = false;
+          continue;
+        }
+        const x = this.barIndexToX(i);
+        const y = this.priceToY(v, priceRange, areaH);
+        if (!started) { ctx.moveTo(x, y); started = true; }
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    if (bv.hasData) {
+      if (bv.params?.showZones !== false) {
+        const stripW = Math.max(1.5, this.barSpacing * 0.9);
+        for (let i = visRange.start; i <= visRange.end; i++) {
+          const c = candles[i].close;
+          const mos = bv.mosLine[i];
+          const ov = bv.overvaluedLine[i];
+          const x = this.barIndexToX(i);
+          if (mos !== null && c <= mos) {
+            const yMos = this.priceToY(mos, priceRange, areaH);
+            const yCl = this.priceToY(c, priceRange, areaH);
+            ctx.fillStyle = isLight ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 185, 129, 0.16)';
+            ctx.fillRect(x - stripW / 2, Math.min(yMos, yCl), stripW, Math.max(2, Math.abs(yCl - yMos)));
+          } else if (ov !== null && c >= ov) {
+            const yOv = this.priceToY(ov, priceRange, areaH);
+            const yCl = this.priceToY(c, priceRange, areaH);
+            ctx.fillStyle = isLight ? 'rgba(239, 68, 68, 0.12)' : 'rgba(239, 68, 68, 0.14)';
+            ctx.fillRect(x - stripW / 2, Math.min(yOv, yCl), stripW, Math.max(2, Math.abs(yCl - yOv)));
+          }
+        }
+      }
+
+      drawLineSeries(bv.intrinsicValue, '#f59e0b', 2.0, []);
+      drawLineSeries(bv.mosLine, '#10b981', 1.6, [5, 4]);
+      drawLineSeries(bv.overvaluedLine, '#ef4444', 1.4, [4, 4]);
+
+      let lastIdx = visRange.end;
+      while (lastIdx >= visRange.start && bv.intrinsicValue[lastIdx] === null) lastIdx--;
+      if (lastIdx >= visRange.start) {
+        const xEnd = Math.min(plotW - 6, this.barIndexToX(lastIdx) + 8);
+        const drawTag = (val, txt, bg, fg) => {
+          if (val === null || val === undefined || !Number.isFinite(val)) return;
+          const y = this.priceToY(val, priceRange, areaH);
+          if (y < 10 || y > areaH - 10) return;
+          ctx.font = 'bold 9.5px JetBrains Mono, monospace';
+          const tw = ctx.measureText(txt).width + 8;
+          const tx = Math.min(plotW - tw - 4, xEnd);
+          ctx.fillStyle = bg;
+          ctx.fillRect(tx, y - 8, tw, 16);
+          ctx.fillStyle = fg;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(txt, tx + 4, y);
+        };
+        const sm = bv.summary || {};
+        drawTag(bv.intrinsicValue[lastIdx], `Fair ${this.formatPrice(bv.intrinsicValue[lastIdx])}`, 'rgba(245, 158, 11, 0.92)', '#0f172a');
+        drawTag(bv.mosLine[lastIdx], `MOS -${bv.params?.marginOfSafetyPct || 25}% ${this.formatPrice(bv.mosLine[lastIdx])}`, 'rgba(16, 185, 129, 0.92)', '#022c22');
+        if (sm.discountPct !== null && sm.discountPct !== undefined && sm.discountPct <= -(bv.params?.overvaluedPct || 35) * 0.6) {
+          drawTag(bv.overvaluedLine[lastIdx], `Overval ${this.formatPrice(bv.overvaluedLine[lastIdx])}`, 'rgba(239, 68, 68, 0.92)', '#ffffff');
+        }
+      }
+
+      const showBadges = this.barSpacing >= 4.0;
+      ctx.font = 'bold 9px JetBrains Mono, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const x = this.barIndexToX(i);
+        if (bv.buySignals && bv.buySignals[i]) {
+          const yLow = this.priceToY(candles[i].low, priceRange, areaH);
+          ctx.fillStyle = '#10b981';
+          ctx.beginPath();
+          ctx.moveTo(x, yLow + 5);
+          ctx.lineTo(x - 4.5, yLow + 13);
+          ctx.lineTo(x + 4.5, yLow + 13);
+          ctx.closePath();
+          ctx.fill();
+          if (showBadges) {
+            const lbl = '🎯 BUFFETT BUY';
+            const tw = ctx.measureText(lbl).width + 10;
+            const py = Math.min(areaH - 14, yLow + 24);
+            ctx.fillStyle = '#064e3b';
+            ctx.strokeStyle = '#10b981';
+            ctx.lineWidth = 1.1;
+            ctx.beginPath();
+            if (typeof ctx.roundRect === 'function') ctx.roundRect(x - tw / 2, py - 8, tw, 16, 4);
+            else ctx.rect(x - tw / 2, py - 8, tw, 16);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#34d399';
+            ctx.fillText(lbl, x, py);
+          }
+        } else if ((bv.closeSignals && bv.closeSignals[i]) || (bv.rawSell && bv.rawSell[i])) {
+          const yHigh = this.priceToY(candles[i].high, priceRange, areaH);
+          ctx.fillStyle = '#ef4444';
+          ctx.beginPath();
+          ctx.moveTo(x, yHigh - 5);
+          ctx.lineTo(x - 4.5, yHigh - 13);
+          ctx.lineTo(x + 4.5, yHigh - 13);
+          ctx.closePath();
+          ctx.fill();
+          if (showBadges) {
+            const lbl = '⚠️ OVERVALUED';
+            const tw = ctx.measureText(lbl).width + 10;
+            const py = Math.max(14, yHigh - 24);
+            ctx.fillStyle = '#450a0a';
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = 1.1;
+            ctx.beginPath();
+            if (typeof ctx.roundRect === 'function') ctx.roundRect(x - tw / 2, py - 8, tw, 16, 4);
+            else ctx.rect(x - tw / 2, py - 8, tw, 16);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#fca5a5';
+            ctx.fillText(lbl, x, py);
+          }
+        }
+      }
+    }
+
+    if (bv.params?.showHud !== false && plotW >= 320 && areaH >= 150) {
+      const hudBg = isLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(11, 15, 25, 0.90)';
+      const hudTitle = isLight ? '#0f172a' : '#f1f5f9';
+      const hudMuted = isLight ? '#475569' : '#94a3b8';
+      const posCol = isLight ? '#059669' : '#34d399';
+      const negCol = isLight ? '#dc2626' : '#f87171';
+      const warnCol = isLight ? '#d97706' : '#fbbf24';
+
+      const hudW = 316;
+      const hudH = bv.hasData ? 102 : 48;
+      const hudX = plotW - hudW - 12;
+      const hudY = 12 + hudSlot * 82;
+
+      if (hudY + hudH < areaH - 10) {
+        const sm = bv.summary || {};
+        const verdict = sm.verdict || (bv.isEquity === false ? 'EQUITY ONLY' : 'LOADING…');
+        const accent = !bv.hasData ? '#64748b'
+          : (verdict.includes('BUY') || verdict === 'UNDERVALUED' ? '#10b981'
+            : (verdict.includes('OVERVALUED') || verdict.includes('TRAP') ? '#ef4444' : '#f59e0b'));
+
+        ctx.fillStyle = hudBg;
+        ctx.strokeStyle = isLight ? accent : accent + '99';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') ctx.roundRect(hudX, hudY, hudW, hudH, 7);
+        else ctx.rect(hudX, hudY, hudW, hudH);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.font = 'bold 10px JetBrains Mono, monospace';
+        ctx.fillStyle = hudTitle;
+        const modelTag = String(bv.params?.model || 'adaptive').toUpperCase();
+        ctx.fillText(`🎩 INTELLIGENT INVESTOR (${modelTag})`, hudX + 10, hudY + 14);
+
+        if (!bv.hasData) {
+          ctx.font = '9.5px JetBrains Mono, monospace';
+          ctx.fillStyle = hudMuted;
+          const msg = bv.isEquity === false
+            ? 'Switch to a Stock (e.g. AAPL, NVDA, BGEO.L)'
+            : (bv.source === 'LOADING' ? 'Fetching Yahoo Fundamentals…' : 'Fundamental data unavailable');
+          ctx.fillText(msg, hudX + 10, hudY + 33);
+        } else {
+          const disc = sm.discountPct;
+          const discStr = (disc !== null && disc !== undefined && Number.isFinite(disc))
+            ? `${disc >= 0 ? '+' : ''}${disc.toFixed(1)}% MOS`
+            : '';
+          ctx.textAlign = 'right';
+          ctx.font = 'bold 9.5px JetBrains Mono, monospace';
+          ctx.fillStyle = verdict.includes('BUY') || verdict === 'UNDERVALUED' ? posCol
+            : (verdict.includes('OVERVALUED') || verdict.includes('TRAP') ? negCol : warnCol);
+          ctx.fillText(`${verdict}${discStr ? ` (${discStr})` : ''}`, hudX + hudW - 10, hudY + 31);
+
+          ctx.textAlign = 'left';
+          ctx.font = '9.5px JetBrains Mono, monospace';
+          ctx.fillStyle = hudMuted;
+          const curTag = bv.currency && bv.currency !== 'USD' ? ` ${bv.currency}` : '';
+          const fvStr = sm.activeFairValue ? `${this.formatPrice(sm.activeFairValue)}${curTag}` : '--';
+          const grStr = sm.grahamNumber ? `${this.formatPrice(sm.grahamNumber)}` : '--';
+          ctx.fillText(`Fair: ${fvStr}`, hudX + 10, hudY + 31);
+
+          ctx.fillStyle = hudTitle;
+          const mosStr = sm.activeMosTarget ? this.formatPrice(sm.activeMosTarget) : '--';
+          ctx.fillText(`Graham #: ${grStr}  |  MOS Target: ${mosStr}`, hudX + 10, hudY + 50);
+
+          const peStr = sm.pe ? `${sm.pe.toFixed(1)}x` : '--';
+          const pbStr = sm.pb ? `${sm.pb.toFixed(2)}x` : '--';
+          const pfcfStr = sm.pfcf ? `${sm.pfcf.toFixed(1)}x` : '--';
+          const pegStr = sm.pegRatio ? sm.pegRatio.toFixed(2) : '--';
+          ctx.fillStyle = hudMuted;
+          ctx.fillText(`P/E ${peStr} · P/B ${pbStr} · P/FCF ${pfcfStr} · PEG ${pegStr}`, hudX + 10, hudY + 68);
+
+          const roeStr = sm.roePct !== null && sm.roePct !== undefined ? `${sm.roePct.toFixed(1)}%` : '--';
+          const deStr = sm.debtToEquity !== null && sm.debtToEquity !== undefined ? sm.debtToEquity.toFixed(2) : '--';
+          const fStr = sm.piotroskiFScore !== null && sm.piotroskiFScore !== undefined ? `${sm.piotroskiFScore}/9` : '--';
+          const moatStr = sm.moatScore !== null && sm.moatScore !== undefined ? `${sm.moatScore}` : '--';
+          ctx.fillStyle = (sm.moatScore || 0) >= 70 ? posCol : ((sm.moatScore || 0) < 40 ? negCol : hudTitle);
+          ctx.fillText(`ROE ${roeStr} · D/E ${deStr} · F-Score ${fStr} · Moat ${moatStr}/100`, hudX + 10, hudY + 86);
         }
       }
     }
@@ -6127,7 +6422,7 @@ class ChartPane {
       const pad = (maxVal - minVal) * 0.08;
       return { min: minVal - pad, max: maxVal + pad };
     }
-    const customTypes = ['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B', 'BTC_LTH_INFLATION'];
+    const customTypes = ['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B', 'BTC_LTH_INFLATION', 'STOCK_VALUATION', 'BUFFETT_MOAT', 'MACRO_BUFFETT'];
     if (customTypes.includes(type)) {
       const res = this._ensureSubpaneScriptResult(ind, candles);
       if (res) {
@@ -6176,6 +6471,15 @@ class ChartPane {
         }
         if (type === 'BTC_LTH_INFLATION' && !res.hasData) {
           return { min: -2, max: 3 };
+        }
+        if (type === 'BUFFETT_MOAT') {
+          return { min: Math.min(0, minVal - 5), max: Math.max(100, maxVal + 5) };
+        }
+        if (type === 'STOCK_VALUATION' && !res.hasData) {
+          return { min: 0, max: 40 };
+        }
+        if (type === 'MACRO_BUFFETT' && !res.hasData) {
+          return { min: 50, max: 230 };
         }
         const pad = Math.max(0.001, (maxVal - minVal) * 0.08);
         return { min: minVal - pad, max: maxVal + pad };
@@ -6960,7 +7264,7 @@ class ChartPane {
         }
         ctx.stroke();
         ctx.restore();
-      } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B', 'BTC_LTH_INFLATION'].includes(ind.type)) {
+      } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B', 'BTC_LTH_INFLATION', 'STOCK_VALUATION', 'BUFFETT_MOAT', 'MACRO_BUFFETT'].includes(ind.type)) {
         const res = this._ensureSubpaneScriptResult(ind, candles);
         if (res) {
           this._renderCustomSubpaneContent(res, ind, candles, visRange, chartW, topY, botY, h, theme);
@@ -6996,6 +7300,9 @@ class ChartPane {
       else if (type === 'VOL_SQUEEZE') res = IndicatorsEngine.calculateVolatilitySqueeze(candles, p, this._futuresMetrics);
       else if (type === 'MC_B') res = IndicatorsEngine.calculateMarketCipherB(candles, p);
       else if (type === 'BTC_LTH_INFLATION') res = IndicatorsEngine.calculateBtcLthInflation(candles, p, this._btcLthOnchain);
+      else if (type === 'STOCK_VALUATION') res = IndicatorsEngine.calculateStockValuationMultiples(candles, p, this._stockFundamentals);
+      else if (type === 'BUFFETT_MOAT') res = IndicatorsEngine.calculateBuffettMoatScore(candles, p, this._stockFundamentals);
+      else if (type === 'MACRO_BUFFETT') res = IndicatorsEngine.calculateMacroBuffettIndicator(candles, p, this._macroBuffettData);
       else if (type === 'CUSTOM' && ind.code) {
         const canRunAsync = typeof Worker !== 'undefined' && typeof IndicatorsEngine.runCustomScriptAsync === 'function';
         if (canRunAsync) {
@@ -7940,6 +8247,9 @@ class ChartPane {
           label = `🥈 BTC #2 OBV (EMA ${params.emaLength || 18})`;
         } else if (ind.type === 'BTC_SMA50_CROSS') {
           label = `🥉 BTC #3 SMA ${params.length || 50} Swing`;
+        } else if (ind.type === 'BUFFETT_VALUE') {
+          const mLbl = String(params.model || 'adaptive').toUpperCase();
+          label = `🎩 Intelligent Investor (${mLbl})`;
         } else if (ind.type === 'APEX_CYCLE') {
           const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}`;
           const apexSeries = cache.overlays.get(indKey);
@@ -8006,6 +8316,9 @@ class ChartPane {
           }
           if (!series && (ind.type === 'BTC_MACD_TRAIL' || ind.type === 'BTC_OBV_TREND' || ind.type === 'BTC_SMA50_CROSS')) {
             series = this._ensureBtcStrategyOverlay(ind, candles, cache, indKey);
+          }
+          if (!series && ind.type === 'BUFFETT_VALUE') {
+            series = this._ensureBuffettValueOverlay(ind, candles, cache, indKey);
           }
           if (!series && ind.type === 'SAR') {
             series = IndicatorsEngine.parabolicSar(candles, params.step || 0.02, params.maxStep || 0.20);
@@ -8093,6 +8406,18 @@ class ChartPane {
             const trStr = tr !== null && tr !== undefined ? ` Trail ${this.formatPrice(tr)}` : '';
             const posLbl = pos === 1 ? 'LONG' : (pos === -1 ? 'SHORT' : 'CASH');
             valText = `: ${posLbl}${maStr}${trStr}${totStr}`;
+          } else if (ind.type === 'BUFFETT_VALUE' && series) {
+            if (series.hasData) {
+              const iv = series.intrinsicValue ? series.intrinsicValue[hoverIdx] : null;
+              const mos = series.mosLine ? series.mosLine[hoverIdx] : null;
+              const disc = series.discountPct ? series.discountPct[hoverIdx] : null;
+              const ivStr = iv !== null && iv !== undefined ? this.formatPrice(iv) : '--';
+              const mosStr = mos !== null && mos !== undefined ? this.formatPrice(mos) : '--';
+              const dStr = (disc !== null && disc !== undefined) ? ` (${disc >= 0 ? '+' : ''}${disc.toFixed(1)}% MOS)` : '';
+              valText = `: Fair ${ivStr} | MOS ${mosStr}${dStr}`;
+            } else {
+              valText = series.isEquity === false ? ': Stock only' : ': Loading…';
+            }
           } else if (Array.isArray(series)) {
             const item = series[hoverIdx];
             if (item && typeof item === 'object' && item.sar !== undefined) {
@@ -8362,6 +8687,9 @@ class ChartPane {
         BTC_CONFLUENCE: `BTC Confluence (7-Factor)`,
         BTC_CONFLUENCE_PI: `BTC Confluence + Pi Cycle 2`,
         BTC_LTH_INFLATION: `BTC LTH Market Inflation (${ind.params?.smoothDays || 365}d)${!this._btcLthOnchain ? ' (loading…)' : (!this._btcLthOnchain.ok ? ' (unavailable)' : (this._btcLthOnchain.stale ? ' · STALE CACHE' : ''))}`,
+        STOCK_VALUATION: `📊 Valuation Multiples (${ind.params?.primaryMetric || 'PE'})${!this._stockFundamentals ? ' (loading…)' : (this._stockFundamentals.isEquity === false ? ' · Stock Only' : '')}`,
+        BUFFETT_MOAT: `🏰 Buffett Moat & F-Score${!this._stockFundamentals ? ' (loading…)' : (this._stockFundamentals.isEquity === false ? ' · Stock Only' : '')}`,
+        MACRO_BUFFETT: `🌍 Macro Buffett (MktCap/GDP)${!this._macroBuffettData ? ' (loading…)' : (this._macroBuffettData.stale ? ' · CACHED' : '')}`,
         GLOBAL_LIQUIDITY: `Global Liquidity Index (${ind.params?.smaLength || 14})`,
         GLOBAL_M2: `Global M2 (${ind.params?.smaLength || 10} SMA)`,
         UVOV: `UV-OV (${ind.params?.length || 20})`,
@@ -8560,7 +8888,7 @@ class ChartPane {
           const lPct = ((res.longPcts[hoverIdx] || 0.5) * 100).toFixed(1);
           const sPct = ((res.shortPcts[hoverIdx] || 0.5) * 100).toFixed(1);
           valText = `: ${r.toFixed(2)} (L: ${lPct}% / S: ${sPct}%)`;
-        } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B', 'BTC_LTH_INFLATION'].includes(ind.type)) {
+        } else if (['CUSTOM', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT', 'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2', 'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B', 'BTC_LTH_INFLATION', 'STOCK_VALUATION', 'BUFFETT_MOAT', 'MACRO_BUFFETT'].includes(ind.type)) {
           const res = this._ensureSubpaneScriptResult(ind, candles);
           if (res && res.plots && res.plots.length > 0) {
             const parts = [];
@@ -8615,6 +8943,59 @@ class ChartPane {
                 else parts.push('🟠 ABSORPTION');
               } else if (!res.hasData) {
                 parts.push(this._btcLthOnchain && !this._btcLthOnchain.ok ? '⚠️ No On-Chain Data' : '⏳ Fetching…');
+              }
+            } else if (ind.type === 'STOCK_VALUATION') {
+              parts.length = 0;
+              if (!res.hasData) {
+                parts.push(res.isEquity === false ? 'Stock only' : '⏳ Fetching…');
+              } else {
+                const pe = res.peSeries?.[hoverIdx];
+                const pb = res.pbSeries?.[hoverIdx];
+                const pfcf = res.pfcfSeries?.[hoverIdx];
+                const gp = res.grahamProdSeries?.[hoverIdx];
+                const mn = res.meanSeries?.[hoverIdx];
+                if (pe !== null && pe !== undefined) parts.push(`P/E ${pe.toFixed(1)}x`);
+                if (pb !== null && pb !== undefined) parts.push(`P/B ${pb.toFixed(2)}x`);
+                if (pfcf !== null && pfcf !== undefined) parts.push(`P/FCF ${pfcf.toFixed(1)}x`);
+                if (gp !== null && gp !== undefined) parts.push(`PE×PB ${gp.toFixed(1)}`);
+                if (mn !== null && mn !== undefined) parts.push(`Mean ${mn.toFixed(1)}`);
+              }
+            } else if (ind.type === 'BUFFETT_MOAT') {
+              parts.length = 0;
+              if (!res.hasData) {
+                parts.push(res.isEquity === false ? 'Stock only' : '⏳ Fetching…');
+              } else {
+                const mt = res.moatScoreSeries?.[hoverIdx];
+                const fs = res.piotroskiSeries?.[hoverIdx];
+                const roe = res.roeSeries?.[hoverIdx];
+                const fy = res.fcfYieldSeries?.[hoverIdx];
+                const de = res.debtToEqSeries?.[hoverIdx];
+                if (mt !== null && mt !== undefined) {
+                  const tag = mt >= 70 ? 'WIDE MOAT' : (mt < 40 ? 'WEAK' : 'SOLID');
+                  parts.push(`Moat ${Math.round(mt)}/100 (${tag})`);
+                }
+                if (fs !== null && fs !== undefined) parts.push(`F-Score ${Math.round(fs)}/9`);
+                if (roe !== null && roe !== undefined) parts.push(`ROE ${roe.toFixed(1)}%`);
+                if (fy !== null && fy !== undefined) parts.push(`FCF Yld ${fy.toFixed(1)}%`);
+                if (de !== null && de !== undefined) parts.push(`D/E ${de.toFixed(2)}`);
+              }
+            } else if (ind.type === 'MACRO_BUFFETT') {
+              parts.length = 0;
+              if (!res.hasData) {
+                parts.push('⏳ Fetching US MktCap/GDP…');
+              } else {
+                const rt = res.ratioSeries?.[hoverIdx];
+                const tr = res.trendSeries?.[hoverIdx];
+                const dt = res.detrendedSeries?.[hoverIdx];
+                if (rt !== null && rt !== undefined) parts.push(`MktCap/GDP ${rt.toFixed(1)}%`);
+                if (tr !== null && tr !== undefined) parts.push(`Trend ${tr.toFixed(1)}%`);
+                if (dt !== null && dt !== undefined) parts.push(`Detrend ${dt >= 0 ? '+' : ''}${dt.toFixed(1)}%`);
+                if (rt !== null && rt !== undefined) {
+                  if (rt < 85) parts.push('🟢 UNDERVALUED');
+                  else if (rt <= 115) parts.push('🔵 FAIR VALUE');
+                  else if (rt <= 155) parts.push('🟡 MOD. OVERVALUED');
+                  else parts.push('🔴 STRONGLY OVERVALUED');
+                }
               }
             }
             if (res.shapes && res.shapes.length > 0) {

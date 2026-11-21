@@ -41,10 +41,10 @@ function testHtmlRegistryParity() {
   for (const m of cardMatches) {
     if (m[1]) htmlIds.add(m[1]);
   }
-  assert.strictEqual(htmlIds.size, 68, `Expected 68 .ind-card elements in index.html, got ${htmlIds.size}`);
+  assert.strictEqual(htmlIds.size, 72, `Expected 72 .ind-card elements in index.html, got ${htmlIds.size}`);
 
   const registry = StrategyTesterEngine.INDICATOR_STRATEGY_REGISTRY;
-  assert.strictEqual(registry.length, 68, `Expected 68 registry entries, got ${registry.length}`);
+  assert.strictEqual(registry.length, 72, `Expected 72 registry entries, got ${registry.length}`);
 
   const regIds = new Set(registry.map((r) => r.id));
   const missingFromReg = [...htmlIds].filter((id) => !regIds.has(id));
@@ -52,7 +52,7 @@ function testHtmlRegistryParity() {
   assert.deepStrictEqual(missingFromReg, [], `HTML indicators missing from StrategyTester registry: ${missingFromReg}`);
   assert.deepStrictEqual(extraInReg, [], `Extra registry indicators not in HTML: ${extraInReg}`);
 
-  console.log('✓ 68/68 HTML .ind-card <-> StrategyTesterEngine registry parity verified');
+  console.log('✓ 72/72 HTML .ind-card <-> StrategyTesterEngine registry parity verified');
 }
 
 function testAll64IndicatorsAndSignalModes() {
@@ -94,7 +94,7 @@ function testAll64IndicatorsAndSignalModes() {
     }
   }
 
-  console.log(`✓ All 68 indicators across ${totalModesTested} signal modes evaluated and backtested cleanly`);
+  console.log(`✓ All 72 indicators across ${totalModesTested} signal modes evaluated and backtested cleanly`);
 }
 
 function testZeroLookAheadBias() {

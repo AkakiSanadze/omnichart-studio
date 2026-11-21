@@ -38,6 +38,7 @@ from backend.database import (
 )
 from backend.market_data import (
     get_klines, get_orderbook_walls, get_watchlist_tickers,
+    get_stock_fundamentals, get_macro_buffett_indicator,
     _get_ssl_context
 )
 from api.predictions import (
@@ -575,6 +576,48 @@ def cmd_market(args: argparse.Namespace):
             print(f"Bloodbath & Tattoo: {sentiment_score}/100 ({'🩸 Capitulation Buy' if sentiment_score <= 15 else '💀 Tattoo Euphoria Sell' if sentiment_score >= 85 else 'Neutral'})")
             print("=======================================================\n")
 
+    elif action == "fundamentals":
+        res = get_stock_fundamentals(symbol, force_refresh=bool(getattr(args, "refresh", False)))
+        if args.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            if not res.get("ok"):
+                print(f"Fundamentals unavailable for {symbol}: {res.get('error', 'unknown error')}", file=sys.stderr)
+                sys.exit(1)
+            meta = res.get("meta") or {}
+            cur = res.get("current") or {}
+            cur_code = res.get("currency") or "USD"
+            print(f"\n=======================================================")
+            print(f"🏛️ Warren Buffett Fundamentals: {symbol} ({meta.get('name', symbol)})")
+            print(f"   Sector: {meta.get('sector', '--')} | Currency: {cur_code} | Source: {res.get('source')}")
+            print("=======================================================")
+            print(f"Price            : {cur.get('price', '--')} {cur_code}")
+            print(f"Intrinsic Value  : {cur.get('compositeFairValue', '--')} {cur_code} (Verdict: {cur.get('verdict', '--')})")
+            print(f"Graham Number    : {cur.get('grahamNumber', '--')} {cur_code} | DCF: {cur.get('dcfValue', '--')} {cur_code}")
+            print(f"Valuation Multiples: P/E={cur.get('pe', '--')} | P/B={cur.get('pb', '--')} | P/FCF={cur.get('pfcf', '--')} | Graham(PE×PB)={cur.get('grahamProduct', '--')}")
+            print(f"Quality & Moat   : Moat={cur.get('moatScore', '--')}/100 | Piotroski F-Score={cur.get('piotroskiFScore', '--')}/9")
+            print(f"Profitability    : ROE={cur.get('roePct', '--')}% | FCF Yield={cur.get('fcfYieldPct', '--')}% | D/E={cur.get('debtToEquity', '--')}")
+            print("=======================================================\n")
+
+    elif action == "macro-buffett":
+        res = get_macro_buffett_indicator(force_refresh=bool(getattr(args, "refresh", False)))
+        if args.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            if not res.get("ok"):
+                print(f"Macro Buffett Indicator unavailable: {res.get('error', 'unknown error')}", file=sys.stderr)
+                sys.exit(1)
+            sm = res.get("summary") or {}
+            print(f"\n=======================================================")
+            print(f"🌐 Macro Buffett Indicator (US Wilshire 5000 / Nominal GDP)")
+            print(f"   Source: {res.get('source')} | Updated: {sm.get('date', '--')}")
+            print("=======================================================")
+            print(f"Market Cap / GDP : {sm.get('buffettRatioPct', '--')}%")
+            print(f"Secular Trend    : {sm.get('trendPct', '--')}%")
+            print(f"Detrended Spread : {sm.get('detrendedPct', '--')}%")
+            print(f"Regime           : {sm.get('regime', '--')}")
+            print("=======================================================\n")
+
 
 def cmd_chart(args: argparse.Namespace):
     init_db()
@@ -639,6 +682,7 @@ def cmd_chart(args: argparse.Namespace):
             "BTC_CONFLUENCE_PI", "GLOBAL_LIQUIDITY", "GLOBAL_M2", "UVOV",
             "MTF_RSI", "FUNDING_RATE", "OPEN_INTEREST", "LS_RATIO", "VOLUME",
             "CVD_ABSORPTION", "VOL_SQUEEZE", "MC_B", "BTC_LTH_INFLATION",
+            "STOCK_VALUATION", "BUFFETT_MOAT", "MACRO_BUFFETT",
         }
         default_params_map = {
             "LIQUIDITY_MAP": {
@@ -678,6 +722,20 @@ def cmd_chart(args: argparse.Namespace):
             },
             "BTC_LTH_INFLATION": {
                 "smoothDays": 365, "nominalSmaDays": 7, "showNominal": True, "showAccum": False,
+            },
+            "BUFFETT_VALUE": {
+                "model": "adaptive", "marginOfSafetyPct": 25, "overvaluedPct": 35,
+                "requireQualityGuard": True, "requireTechConfirm": True,
+                "showZones": True, "showHud": True,
+            },
+            "STOCK_VALUATION": {
+                "primaryMetric": "PE", "showSecondaryPb": True, "showBands": True, "bandLookback": 120,
+            },
+            "BUFFETT_MOAT": {
+                "showRoe": True, "showFcfYield": True, "strongMoatLevel": 70, "weakMoatLevel": 40,
+            },
+            "MACRO_BUFFETT": {
+                "mode": "raw", "smaLength": 20, "undervaluedLevel": 85, "overvaluedLevel": 145,
             },
         }
         default_params = dict(default_params_map.get(ind_type, {}))
@@ -871,7 +929,7 @@ def cmd_alert(args: argparse.Namespace):
 
     elif action == "add":
         cond = (args.condition or "PRICE_CROSS").strip().upper()
-        is_indicator = cond.startswith(("APEX_", "RSI_", "EMA_", "MACD_", "SUPERTREND_", "BLOODBATH_", "TATTOO_"))
+        is_indicator = cond.startswith(("APEX_", "RSI_", "EMA_", "MACD_", "SUPERTREND_", "BLOODBATH_", "TATTOO_", "BUFFETT_", "MOAT_"))
         is_apex = cond.startswith("APEX_")
         if not is_indicator and args.price is None:
             print("Error: --price is required for price-based alert conditions", file=sys.stderr)
@@ -1206,10 +1264,11 @@ def main():
 
     # 2. market
     p_market = subparsers.add_parser("market", help="Market data and technical indicators")
-    p_market.add_argument("market_action", choices=["klines", "orderbook", "tickers", "analyze"], help="Market action")
+    p_market.add_argument("market_action", choices=["klines", "orderbook", "tickers", "analyze", "fundamentals", "macro-buffett"], help="Market action")
     p_market.add_argument("symbol", nargs="?", default="BTCUSDT", help="Asset symbol")
     p_market.add_argument("--tf", default="1h", help="Timeframe (1m, 5m, 15m, 1h, 4h, 1D, 3D, 5D, 1W, 2W, 1M, 3M)")
     p_market.add_argument("--limit", type=int, default=50, help="Number of records")
+    p_market.add_argument("--refresh", action="store_true", help="Force refresh cache for fundamentals")
     p_market.add_argument("--json", action="store_true", help="Output raw JSON")
 
     # 3. chart
@@ -1229,7 +1288,7 @@ def main():
     p_c_style.add_argument("--pane", type=int, default=None, help="Pane slot index (defaults to all panes)")
 
     p_c_ind = sub_chart.add_parser("indicator", help="Toggle technical indicator on active pane")
-    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, KDJ, MACD, SUPERTREND, APEX_CYCLE, MM_SESSION_LOCK, LIQUIDITY_MAP, EMA21_DIV, SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE, MC_A, MC_B, MC_SR, MC_DBSI, SENTIMENT_EXTREME, BTC_LTH_INFLATION, BB, GAUSSIAN, VOLUME)")
+    p_c_ind.add_argument("indicator_type", help="Indicator type (e.g. RSI, KDJ, MACD, SUPERTREND, APEX_CYCLE, MM_SESSION_LOCK, LIQUIDITY_MAP, EMA21_DIV, SMC_PRO, ANCHORED_VWAP, MTF_RADAR, CVD_ABSORPTION, VOL_SQUEEZE, MC_A, MC_B, MC_SR, MC_DBSI, SENTIMENT_EXTREME, BTC_LTH_INFLATION, BUFFETT_VALUE, STOCK_VALUATION, BUFFETT_MOAT, MACRO_BUFFETT, BB, GAUSSIAN, VOLUME)")
     ind_grp = p_c_ind.add_mutually_exclusive_group()
     ind_grp.add_argument("--on", action="store_true", help="Turn on (default)")
     ind_grp.add_argument("--off", action="store_true", help="Turn off")

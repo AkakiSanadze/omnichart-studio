@@ -1362,11 +1362,12 @@
             <button type="button" id="btn-clear-ind-search" class="btn-clear-search" title="გასუფთავება" style="display: none;">✕</button>
           </div>
           <div class="indicator-filter-chips">
-            <button type="button" class="chip-filter active" data-filter="all" data-label="ყველა">ყველა (68)</button>
+            <button type="button" class="chip-filter active" data-filter="all" data-label="ყველა">ყველა (72)</button>
             <button type="button" class="chip-filter chip-filter-fav" data-filter="favorites" data-label="⭐ ფავორიტები">⭐ ფავორიტები (0)</button>
-            <button type="button" class="chip-filter" data-filter="overlay" data-label="ფენები">ფენები (37)</button>
-            <button type="button" class="chip-filter" data-filter="oscillator" data-label="ოსცილ.">ოსცილ. (31)</button>
-            <button type="button" class="chip-filter" data-filter="custom" data-label="ქასტამ">ქასტამ (26)</button>
+            <button type="button" class="chip-filter" data-filter="fundamental" data-label="🏛️ აქციები / Buffett">🏛️ აქციები / Buffett (4)</button>
+            <button type="button" class="chip-filter" data-filter="overlay" data-label="ფენები">ფენები (38)</button>
+            <button type="button" class="chip-filter" data-filter="oscillator" data-label="ოსცილ.">ოსცილ. (34)</button>
+            <button type="button" class="chip-filter" data-filter="custom" data-label="ქასტამ">ქასტამ (30)</button>
             <button type="button" class="chip-filter" data-filter="mtf" data-label="MTF">MTF (3)</button>
           </div>
         </div>
@@ -1381,8 +1382,20 @@
                 <span class="col-icon">📈</span>
                 <h4>გრაფიკის ფენები (Main Chart Overlays)</h4>
               </div>
-              <span class="col-badge" data-unit="ინდიკატორი">37 ინდიკატორი</span>
+              <span class="col-badge" data-unit="ინდიკატორი">38 ინდიკატორი</span>
             </div>
+
+            <!-- Buffett & Graham Intelligent Investor Overlay -->
+            <label class="ind-card" data-category="overlay custom fundamental" data-name="buffett graham intelligent investor intrinsic value margin of safety fair value ბაფეტი გრემი სამართლიანი ფასი აქციები">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-buffett-value">
+                <div>
+                  <div class="ind-name">🎩 Buffett &amp; Graham "Intelligent Investor" <span class="color-dot" style="background: #f59e0b;"></span></div>
+                  <div class="ind-desc">სამართლიანი ფასი (Graham + DCF + Hist P/E), Margin of Safety ზონები, BUY/TRIM სიგნალები &amp; HUD</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Buffett</span>
+            </label>
 
             <!-- MTF EMA -->
             <label class="ind-card" data-category="overlay mtf" data-name="mtf ema multi timeframe exponential moving average მრავალ-tf">
@@ -1836,8 +1849,44 @@
                 <span class="col-icon">📊</span>
                 <h4>ქვედა პანელის ოსცილატორები (Sub-pane Oscillators)</h4>
               </div>
-              <span class="col-badge" data-unit="ოსცილატორი">31 ოსცილატორი</span>
+              <span class="col-badge" data-unit="ოსცილატორი">34 ოსცილატორი</span>
             </div>
+
+            <!-- Stock Valuation Multiples (P/E, P/B, P/FCF) -->
+            <label class="ind-card" data-category="oscillator custom fundamental" data-name="stock valuation multiples pe pb book to value pfcf graham product აქციები კოეფიციენტები ძვირია იაფია">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-stock-valuation">
+                <div>
+                  <div class="ind-name">📊 Stock Valuation Multiples (P/E, P/B, P/FCF) <span class="color-dot" style="background: #38bdf8;"></span></div>
+                  <div class="ind-desc">ისტორიული P/E, Book-to-Value (P/B) და P/FCF ±1σ/2σ ზონებით და გრემის 22.5 ზღვრით</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Valuation</span>
+            </label>
+
+            <!-- Buffett Financial Moat & Piotroski F-Score -->
+            <label class="ind-card" data-category="oscillator custom fundamental" data-name="buffett financial moat quality roe fcf yield debt equity piotroski f-score peg ხარისხი ვალი">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-buffett-moat">
+                <div>
+                  <div class="ind-name">🏰 Buffett Moat &amp; Piotroski F-Score (0–100) <span class="color-dot" style="background: #10b981;"></span></div>
+                  <div class="ind-desc">კომპანიის ხარისხი: ROE, FCF Yield, Debt/Equity, Peter Lynch PEG და F-Score (0–9)</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Moat</span>
+            </label>
+
+            <!-- Macro Buffett Indicator (US Market Cap / GDP) -->
+            <label class="ind-card" data-category="oscillator custom fundamental" data-name="macro buffett indicator market cap gdp wilshire 5000 მშპ კაპიტალიზაცია მაკრო თერმომეტრი">
+              <div class="ind-card-left">
+                <input type="checkbox" id="ind-macro-buffett">
+                <div>
+                  <div class="ind-name">🌍 Macro Buffett Indicator (MktCap / GDP %) <span class="color-dot" style="background: #f59e0b;"></span></div>
+                  <div class="ind-desc">ბაფეტის მაკრო თერმომეტრი: Wilshire 5000 / US Nominal GDP (%) &amp; სეკულარული ტრენდის გადახრა</div>
+                </div>
+              </div>
+              <span class="ind-tag tag-custom">Macro</span>
+            </label>
 
             <!-- MTF RSI -->
             <label class="ind-card" data-category="oscillator mtf" data-name="mtf rsi multi timeframe relative strength index მრავალ-tf">
@@ -2285,6 +2334,9 @@
             <option value="MM_LOCK_LOW">🔒 MM Playbook #11 — Locked Low დადასტურდა</option>
             <option value="MM_TP_HIT">🔒 MM Playbook #11 — 1R სამიზნე შესრულდა</option>
             <option value="MM_SL_HIT">🔒 MM Playbook #11 — სტოპი დაირტყა</option>
+            <option value="BUFFETT_BUY">🎩 Intelligent Investor — Margin of Safety BUY</option>
+            <option value="BUFFETT_OVERVALUED">🎩 Intelligent Investor — Overvalued TRIM</option>
+            <option value="MOAT_STRONG">🏰 Buffett Moat — Wide Moat (≥ 70) &amp; F-Score</option>
             <option value="SCRIPT_ALERT">Pine სკრიპტის alertcondition()</option>
           </select>
         </div>
@@ -2874,11 +2926,11 @@
   </dialog>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=64"></script>
-  <script src="strategy_tester.js?v=64"></script>
-  <script src="chart_engine.js?v=64"></script>
-  <script src="app.js?v=64"></script>
-  <script src="pro_features.js?v=64"></script>
-  <script src="venice_ai.js?v=64"></script>
+  <script src="indicators_engine.js?v=65"></script>
+  <script src="strategy_tester.js?v=65"></script>
+  <script src="chart_engine.js?v=65"></script>
+  <script src="app.js?v=65"></script>
+  <script src="pro_features.js?v=65"></script>
+  <script src="venice_ai.js?v=65"></script>
 </body>
 </html>

@@ -44,7 +44,8 @@ from backend.database import (
 )
 from backend.market_data import (
     get_klines, get_orderbook_walls, get_watchlist_tickers, parse_imported_candles,
-    get_futures_metrics, get_btc_lth_inflation
+    get_futures_metrics, get_btc_lth_inflation, get_stock_fundamentals,
+    get_macro_buffett_indicator
 )
 import importlib
 from api.calendar import _fetch_calendar
@@ -417,7 +418,30 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     return self._send_json({"error": "VAPID not configured"}, status=HTTPStatus.INTERNAL_SERVER_ERROR, extra_headers=[("Cache-Control", "no-store")])
                 return self._send_json({"publicKey": key}, extra_headers=[("Cache-Control", "no-store")])
 
+            elif path == "/api/fundamentals":
+                symbol = (qs.get("symbol", [""])[0] or "").strip().upper()
+                if not symbol or not YF_SYMBOL_REGEX.match(symbol):
+                    return self._send_json({"error": "Invalid or missing symbol parameter"}, status=HTTPStatus.BAD_REQUEST)
+                force_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                res = get_stock_fundamentals(symbol, force_refresh=force_refresh)
+                return self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY)
+
+            elif path == "/api/macro/buffett":
+                force_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                res = get_macro_buffett_indicator(force_refresh=force_refresh)
+                return self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY)
+
             elif path == "/api/yahoo":
+                force_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                if "macro_buffett" in qs:
+                    res = get_macro_buffett_indicator(force_refresh=force_refresh)
+                    return self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY)
+                if "fundamentals" in qs:
+                    fund_sym = (qs.get("fundamentals", [""])[0] or "").strip().upper()
+                    if not fund_sym or not YF_SYMBOL_REGEX.match(fund_sym):
+                        return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
+                    res = get_stock_fundamentals(fund_sym, force_refresh=force_refresh)
+                    return self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY)
                 if "quote" in qs:
                     raw_quote = qs.get("quote", [""])[0]
                     symbols = [s.strip().upper() for s in raw_quote.split(",") if s.strip()]

@@ -34,6 +34,9 @@ from api.yahoo import (
     _normalize_interval as _normalize_yahoo_interval,
     _yf_bucket_key as _candle_bucket_key,
     estimate_base_step,
+    get_stock_fundamentals_data as _yf_get_stock_fundamentals,
+    get_macro_buffett_data as _yf_get_macro_buffett,
+    _load_fundamentals_snapshot,
 )
 from api.predictions import (
     is_prediction_symbol,
@@ -1707,6 +1710,159 @@ def get_btc_lth_inflation(force_refresh: bool = False, smooth_days: int = 365, d
                 "stale": False,
                 "updatedAt": now_ts,
                 "smoothDays": smooth_w,
+                "count": 0,
+                "summary": None,
+                "points": [],
+                "error": str(exc),
+            }
+
+
+_STOCK_FUND_TTL_SEC = 6 * 3600
+_MACRO_BUFFETT_TTL_SEC = 12 * 3600
+
+
+def get_stock_fundamentals(
+    symbol: str,
+    force_refresh: bool = False,
+    db_path: str = None,
+    allow_snapshot: bool = True,
+) -> dict:
+    """Return cached or freshly fetched stock fundamentals & Buffett valuation metrics."""
+    sym = (symbol or "").upper().strip()
+    now_ts = int(time.time())
+    mem_key = f"stock_fund_v1:{sym}:{db_path or 'default'}"
+    db_key = f"stock_fund_v1:{sym}"
+
+    if not force_refresh:
+        mem_cached = _cache_get(mem_key, ttl=1800.0)
+        if mem_cached and mem_cached.get("ok"):
+            return mem_cached
+
+    with _ONCHAIN_LOCK:
+        db_cached = _db.get_onchain_cache(db_key, db_path=db_path)
+        if not force_refresh and db_cached:
+            age = now_ts - int(db_cached.get("updatedTs", 0))
+            payload = db_cached.get("payload") or {}
+            if payload.get("ok") and age < _STOCK_FUND_TTL_SEC:
+                res = dict(payload)
+                res["stale"] = False
+                res["source"] = payload.get("source") or "YAHOO_FUNDAMENTALS_CACHE"
+                _cache_set(mem_key, res)
+                return res
+
+        try:
+            fresh = _yf_get_stock_fundamentals(sym, force_refresh=force_refresh)
+            if fresh.get("ok") and fresh.get("source") not in ("UNAVAILABLE",):
+                if fresh.get("isEquity") and not fresh.get("stale"):
+                    _db.set_onchain_cache(
+                        db_key,
+                        fresh,
+                        source=fresh.get("source", "YAHOO_FUNDAMENTALS"),
+                        updated_ts=now_ts,
+                        db_path=db_path,
+                    )
+                _cache_set(mem_key, fresh)
+                return fresh
+            raise RuntimeError(fresh.get("error") or "Fundamentals unavailable")
+        except Exception as exc:
+            if db_cached and (db_cached.get("payload") or {}).get("ok"):
+                stale = dict(db_cached["payload"])
+                stale["stale"] = True
+                stale["source"] = "YAHOO_FUNDAMENTALS_STALE_CACHE"
+                stale["warning"] = str(exc)
+                _cache_set(mem_key, stale)
+                return stale
+            if allow_snapshot:
+                snap = _load_fundamentals_snapshot()
+                s_entry = (snap.get("stocks") or {}).get(sym)
+                if isinstance(s_entry, dict):
+                    out = dict(s_entry)
+                    out["ok"] = True
+                    out["stale"] = True
+                    out["source"] = "FUNDAMENTALS_SNAPSHOT"
+                    out["warning"] = str(exc)
+                    _cache_set(mem_key, out)
+                    return out
+            return {
+                "ok": False,
+                "symbol": sym,
+                "isEquity": True,
+                "source": "UNAVAILABLE",
+                "stale": False,
+                "updatedAt": now_ts,
+                "points": [],
+                "trailingMultiples": [],
+                "current": None,
+                "error": str(exc),
+            }
+
+
+def get_macro_buffett_indicator(
+    force_refresh: bool = False,
+    db_path: str = None,
+    allow_snapshot: bool = True,
+) -> dict:
+    """Return cached or freshly fetched US Macro Buffett Indicator (Market Cap / GDP %)."""
+    now_ts = int(time.time())
+    mem_key = f"macro_buffett_us_v1:{db_path or 'default'}"
+    db_key = "macro_buffett_us_v1"
+
+    if not force_refresh:
+        mem_cached = _cache_get(mem_key, ttl=1800.0)
+        if mem_cached and mem_cached.get("ok") and mem_cached.get("points"):
+            return mem_cached
+
+    with _ONCHAIN_LOCK:
+        db_cached = _db.get_onchain_cache(db_key, db_path=db_path)
+        if not force_refresh and db_cached:
+            age = now_ts - int(db_cached.get("updatedTs", 0))
+            payload = db_cached.get("payload") or {}
+            if payload.get("ok") and payload.get("points") and age < _MACRO_BUFFETT_TTL_SEC:
+                res = dict(payload)
+                res["stale"] = False
+                res["source"] = payload.get("source") or "WILSHIRE5000_CACHE"
+                _cache_set(mem_key, res)
+                return res
+
+        try:
+            fresh = _yf_get_macro_buffett(force_refresh=force_refresh)
+            if fresh.get("ok") and fresh.get("points"):
+                if not fresh.get("stale"):
+                    _db.set_onchain_cache(
+                        db_key,
+                        fresh,
+                        source=fresh.get("source", "WILSHIRE5000_WORLDBANK"),
+                        updated_ts=now_ts,
+                        db_path=db_path,
+                    )
+                _cache_set(mem_key, fresh)
+                return fresh
+            raise RuntimeError(fresh.get("error") or "Macro Buffett unavailable")
+        except Exception as exc:
+            if db_cached and (db_cached.get("payload") or {}).get("points"):
+                stale = dict(db_cached["payload"])
+                stale["stale"] = True
+                stale["source"] = "MACRO_BUFFETT_STALE_CACHE"
+                stale["warning"] = str(exc)
+                _cache_set(mem_key, stale)
+                return stale
+            if allow_snapshot:
+                snap = _load_fundamentals_snapshot()
+                m_entry = snap.get("macro_buffett")
+                if isinstance(m_entry, dict) and m_entry.get("points"):
+                    out = dict(m_entry)
+                    out["ok"] = True
+                    out["stale"] = True
+                    out["source"] = "MACRO_BUFFETT_SNAPSHOT"
+                    out["warning"] = str(exc)
+                    _cache_set(mem_key, out)
+                    return out
+            return {
+                "ok": False,
+                "symbol": "US_MACRO_BUFFETT",
+                "source": "UNAVAILABLE",
+                "stale": False,
+                "updatedAt": now_ts,
                 "count": 0,
                 "summary": None,
                 "points": [],

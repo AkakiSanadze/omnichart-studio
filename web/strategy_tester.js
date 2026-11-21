@@ -1682,6 +1682,126 @@
         }
         return out;
       }
+    },
+    {
+      id: 'ind-buffett-value',
+      mappingId: 'ind-buffett-value',
+      type: 'BUFFETT_VALUE',
+      name: '🏛️ Warren Buffett Intrinsic Value & MOS',
+      category: 'custom',
+      signalModes: [
+        { id: 'mos_signals', label: 'Margin of Safety Buy & Overvalued Trim' },
+        { id: 'raw_cross', label: 'Raw MOS / Overvalued Band Crossings' }
+      ],
+      params: [
+        { id: 'model', label: 'Model', type: 'select', def: 'adaptive', options: [
+          { value: 'adaptive', label: 'Adaptive Composite' },
+          { value: 'graham', label: 'Graham Number' },
+          { value: 'dcf_growth', label: 'DCF Growth' },
+          { value: 'hist_pe', label: 'Historical P/E' }
+        ] },
+        { id: 'marginOfSafetyPct', label: 'MOS %', type: 'number', def: 25, min: 5, max: 60, step: 5 },
+        { id: 'overvaluedPct', label: 'Overval %', type: 'number', def: 35, min: 10, max: 150, step: 5 },
+        { id: 'requireQualityGuard', label: 'Quality Guard', type: 'boolean', def: true },
+        { id: 'requireTechConfirm', label: 'Tech Confirm', type: 'boolean', def: true }
+      ],
+      computeSignals(candles, p, mode, context) {
+        const n = candles.length;
+        const out = makeSignalArrays(n);
+        if (typeof Engine.calculateBuffettValueOverlay !== 'function') return out;
+        const res = Engine.calculateBuffettValueOverlay(candles, p, context?.stockFundamentals || null);
+        if (!res || !res.success || !res.hasData) return out;
+        if (mode === 'raw_cross' && Array.isArray(res.rawBuy) && Array.isArray(res.rawSell)) {
+          for (let i = 0; i < n; i++) {
+            out.buySignals[i] = !!res.rawBuy[i];
+            out.sellSignals[i] = !!res.rawSell[i];
+          }
+        } else {
+          mapShapeSignals(res, n, out);
+        }
+        return out;
+      }
+    },
+    {
+      id: 'ind-stock-valuation',
+      mappingId: 'ind-stock-valuation',
+      type: 'STOCK_VALUATION',
+      name: '📊 Stock Valuation Multiples (P/E, P/B, P/FCF)',
+      category: 'custom',
+      signalModes: [
+        { id: 'sigma_bands', label: 'Valuation Mean -1σ Cheap / +1.5σ Rich' }
+      ],
+      params: [
+        { id: 'primaryMetric', label: 'Metric', type: 'select', def: 'PE', options: [
+          { value: 'PE', label: 'P/E Ratio' },
+          { value: 'PB', label: 'P/B Ratio' },
+          { value: 'PFCF', label: 'P/FCF Ratio' },
+          { value: 'GRAHAM_PRODUCT', label: 'Graham (PE×PB)' }
+        ] },
+        { id: 'bandLookback', label: 'Band Lookback', type: 'number', def: 120, min: 20, max: 500, step: 20 }
+      ],
+      computeSignals(candles, p, _m, context) {
+        const n = candles.length;
+        const out = makeSignalArrays(n);
+        if (typeof Engine.calculateStockValuationMultiples !== 'function') return out;
+        const res = Engine.calculateStockValuationMultiples(candles, p, context?.stockFundamentals || null);
+        if (res && res.success && res.hasData) {
+          mapShapeSignals(res, n, out);
+        }
+        return out;
+      }
+    },
+    {
+      id: 'ind-buffett-moat',
+      mappingId: 'ind-buffett-moat',
+      type: 'BUFFETT_MOAT',
+      name: '🏰 Buffett Moat & Piotroski Quality Score',
+      category: 'custom',
+      signalModes: [
+        { id: 'moat_regime', label: 'Wide Moat Crossing (Buy) / Weak Moat (Exit)' }
+      ],
+      params: [
+        { id: 'strongMoatLevel', label: 'Strong Moat', type: 'number', def: 70, min: 50, max: 95, step: 5 },
+        { id: 'weakMoatLevel', label: 'Weak Moat', type: 'number', def: 40, min: 15, max: 60, step: 5 }
+      ],
+      computeSignals(candles, p, _m, context) {
+        const n = candles.length;
+        const out = makeSignalArrays(n);
+        if (typeof Engine.calculateBuffettMoatScore !== 'function') return out;
+        const res = Engine.calculateBuffettMoatScore(candles, p, context?.stockFundamentals || null);
+        if (res && res.success && res.hasData) {
+          mapShapeSignals(res, n, out);
+        }
+        return out;
+      }
+    },
+    {
+      id: 'ind-macro-buffett',
+      mappingId: 'ind-macro-buffett',
+      type: 'MACRO_BUFFETT',
+      name: '🌐 Macro Buffett Indicator (US MktCap / GDP %)',
+      category: 'custom',
+      signalModes: [
+        { id: 'macro_zones', label: 'Undervalued Macro Buy / Overvalued Top' }
+      ],
+      params: [
+        { id: 'mode', label: 'Mode', type: 'select', def: 'raw', options: [
+          { value: 'raw', label: 'Raw MktCap / GDP (%)' },
+          { value: 'detrended', label: 'Detrended vs Trend (%)' }
+        ] },
+        { id: 'undervaluedLevel', label: 'Undervalued', type: 'number', def: 85, min: -50, max: 150, step: 5 },
+        { id: 'overvaluedLevel', label: 'Overvalued', type: 'number', def: 145, min: 0, max: 250, step: 5 }
+      ],
+      computeSignals(candles, p, _m, context) {
+        const n = candles.length;
+        const out = makeSignalArrays(n);
+        if (typeof Engine.calculateMacroBuffettIndicator !== 'function') return out;
+        const res = Engine.calculateMacroBuffettIndicator(candles, p, context?.macroBuffettData || null);
+        if (res && res.success && res.hasData) {
+          mapShapeSignals(res, n, out);
+        }
+        return out;
+      }
     }
   ];
 

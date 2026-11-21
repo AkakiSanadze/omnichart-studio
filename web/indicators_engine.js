@@ -7528,6 +7528,760 @@ const IndicatorsEngine = (function () {
     };
   }
 
+  // --- Stock Fundamentals & Warren Buffett "Intelligent Investor" Suite ---
+
+  function _sortTimedPointsAsc(rawPoints) {
+    if (!Array.isArray(rawPoints) || rawPoints.length === 0) return [];
+    let needsSort = false;
+    for (let i = 1; i < rawPoints.length; i++) {
+      if (Number(rawPoints[i].time) < Number(rawPoints[i - 1].time)) {
+        needsSort = true;
+        break;
+      }
+    }
+    return needsSort ? rawPoints.slice().sort((a, b) => Number(a.time) - Number(b.time)) : rawPoints;
+  }
+
+  function _computeIntrinsicValueFromSnapshot(pt, curSummary, model, isFinancial) {
+    if (!pt && !curSummary) {
+      return { intrinsic: null, graham: null, dcf: null, histPeFair: null };
+    }
+    const eps = (pt && pt.epsTtm !== null && pt.epsTtm !== undefined) ? Number(pt.epsTtm) : Number(curSummary?.epsTtm);
+    const bvps = (pt && pt.bvps !== null && pt.bvps !== undefined) ? Number(pt.bvps) : Number(curSummary?.bvps);
+    const fcfPs = (pt && pt.fcfPerShareTtm !== null && pt.fcfPerShareTtm !== undefined) ? Number(pt.fcfPerShareTtm) : Number(curSummary?.fcfPerShareTtm);
+    const epsG = (pt && pt.epsGrowthPct !== null && pt.epsGrowthPct !== undefined)
+      ? Number(pt.epsGrowthPct)
+      : Number(curSummary?.epsGrowthPct ?? 7.0);
+    const histMeanPe = Number(curSummary?.histMeanPe ?? 18.0);
+
+    const graham = (Number.isFinite(eps) && eps > 0 && Number.isFinite(bvps) && bvps > 0)
+      ? Math.sqrt(22.5 * eps * bvps)
+      : null;
+
+    const gClamped = Number.isFinite(epsG) ? Math.max(0, Math.min(18, epsG)) : 7.0;
+    let baseCf = Number.isFinite(eps) ? eps : NaN;
+    if (Number.isFinite(fcfPs) && fcfPs > 0 && Number.isFinite(eps) && eps > 0) {
+      baseCf = 0.6 * eps + 0.4 * fcfPs;
+    } else if (Number.isFinite(fcfPs) && fcfPs > 0 && (!Number.isFinite(eps) || eps <= 0)) {
+      baseCf = fcfPs;
+    }
+    const dcf = (Number.isFinite(baseCf) && baseCf > 0)
+      ? baseCf * (8.5 + 2.0 * gClamped) * (4.4 / 4.8)
+      : null;
+
+    const histPeFair = (Number.isFinite(eps) && eps > 0 && Number.isFinite(histMeanPe) && histMeanPe > 0)
+      ? eps * histMeanPe
+      : null;
+
+    let intrinsic = null;
+    const m = String(model || 'adaptive').toLowerCase();
+    if (m === 'graham') {
+      intrinsic = graham;
+    } else if (m === 'dcf_growth') {
+      intrinsic = dcf;
+    } else if (m === 'hist_pe') {
+      intrinsic = histPeFair;
+    } else {
+      const parts = [];
+      if (graham !== null) parts.push([graham, isFinancial ? 0.55 : 0.15]);
+      if (dcf !== null) parts.push([dcf, isFinancial ? 0.20 : 0.50]);
+      if (histPeFair !== null) parts.push([histPeFair, isFinancial ? 0.25 : 0.35]);
+      if (parts.length > 0) {
+        let wSum = 0;
+        let vSum = 0;
+        for (const [val, w] of parts) {
+          vSum += val * w;
+          wSum += w;
+        }
+        intrinsic = wSum > 0 ? vSum / wSum : null;
+      }
+    }
+
+    return { intrinsic, graham, dcf, histPeFair };
+  }
+
+  /**
+   * 1. Warren Buffett & Benjamin Graham "Intelligent Investor" Main Chart Overlay (overlay=true).
+   */
+  function calculateBuffettValueOverlay(candles, params = {}, fundamentalsData = null) {
+    const n = Array.isArray(candles) ? candles.length : 0;
+    const model = String(params.model || 'adaptive').toLowerCase();
+    const marginOfSafetyPct = Math.max(5, Math.min(60, Number(params.marginOfSafetyPct !== undefined ? params.marginOfSafetyPct : 25)));
+    const overvaluedPct = Math.max(10, Math.min(150, Number(params.overvaluedPct !== undefined ? params.overvaluedPct : 35)));
+    const requireQualityGuard = params.requireQualityGuard !== false;
+    const requireTechConfirm = params.requireTechConfirm !== false;
+    const showZones = params.showZones !== false;
+    const showHud = params.showHud !== false;
+
+    const src = fundamentalsData || params.fundamentalsData || null;
+    const isEquity = src ? (src.isEquity !== false) : true;
+    const rawPts = _sortTimedPointsAsc(src?.points || []);
+    const curSummary = src?.current || null;
+
+    const emptyArr = () => new Array(n).fill(null);
+    const emptyBool = () => new Array(n).fill(false);
+
+    if (n < 5 || !src || !isEquity || (rawPts.length === 0 && !curSummary)) {
+      return {
+        success: true,
+        overlay: true,
+        kind: 'BUFFETT_VALUE',
+        hasData: false,
+        isEquity,
+        symbol: src?.symbol || '',
+        currency: src?.currency || 'USD',
+        source: src?.source || (src ? 'NO_DATA' : 'LOADING'),
+        stale: Boolean(src?.stale),
+        params: Object.assign({ model, marginOfSafetyPct, overvaluedPct, requireQualityGuard, requireTechConfirm, showZones, showHud }, params),
+        intrinsicValue: emptyArr(),
+        mosLine: emptyArr(),
+        overvaluedLine: emptyArr(),
+        grahamSeries: emptyArr(),
+        discountPct: emptyArr(),
+        regime: new Array(n).fill(0),
+        buySignals: emptyBool(),
+        sellSignals: emptyBool(),
+        closeSignals: emptyBool(),
+        trailStop: emptyArr(),
+        position: new Array(n).fill(0),
+        trades: [],
+        stats: null,
+        summary: curSummary,
+        meta: src?.meta || null
+      };
+    }
+
+    const sector = String(src?.meta?.sector || '').toLowerCase();
+    const industry = String(src?.meta?.industry || '').toLowerCase();
+    const isFinancial = sector.includes('financial') || industry.includes('bank') ||
+      (curSummary && curSummary.pb !== null && curSummary.pb < 3.5 && (!curSummary.fcfPerShareTtm || curSummary.fcfPerShareTtm <= 0));
+
+    const closes = getCloses(candles);
+    const rsi14 = rsi(closes, 14);
+    const ema21 = ema(closes, 21);
+
+    const intrinsicValue = new Array(n).fill(null);
+    const mosLine = new Array(n).fill(null);
+    const overvaluedLine = new Array(n).fill(null);
+    const grahamSeries = new Array(n).fill(null);
+    const discountPct = new Array(n).fill(null);
+    const regime = new Array(n).fill(0);
+    const moatAligned = new Array(n).fill(null);
+    const qualityOkSeries = new Array(n).fill(false);
+
+    const m = rawPts.length;
+    const firstTime = m > 0 ? Number(rawPts[0].time) : 0;
+    let ptr = 0;
+
+    for (let i = 0; i < n; i++) {
+      const ct = Number(candles[i].time);
+      let pt = null;
+      if (m > 0) {
+        if (Number.isFinite(ct) && ct >= firstTime) {
+          while (ptr + 1 < m && Number(rawPts[ptr + 1].time) <= ct) {
+            ptr++;
+          }
+          pt = rawPts[ptr];
+        } else {
+          continue; // Zero look-ahead prior to earliest filing
+        }
+      } else {
+        pt = curSummary;
+      }
+
+      const vals = _computeIntrinsicValueFromSnapshot(pt, curSummary, model, isFinancial);
+      if (vals.intrinsic !== null && Number.isFinite(vals.intrinsic) && vals.intrinsic > 0) {
+        const iv = vals.intrinsic;
+        const mos = iv * (1 - marginOfSafetyPct / 100);
+        const ov = iv * (1 + overvaluedPct / 100);
+        intrinsicValue[i] = iv;
+        mosLine[i] = mos;
+        overvaluedLine[i] = ov;
+        grahamSeries[i] = vals.graham;
+
+        const c = closes[i];
+        discountPct[i] = ((iv - c) / iv) * 100;
+        if (c <= mos) regime[i] = 2; // Strong Buy / Margin of Safety
+        else if (c < iv) regime[i] = 1; // Undervalued
+        else if (c >= ov) regime[i] = -1; // Overvalued
+        else regime[i] = 0; // Fair Value Zone
+
+        const ptEps = pt?.epsTtm ?? curSummary?.epsTtm;
+        const ptFcf = pt?.fcfPerShareTtm ?? curSummary?.fcfPerShareTtm;
+        const ptMoat = pt?.moatScore ?? curSummary?.moatScore ?? 50;
+        moatAligned[i] = ptMoat;
+        const hasEarningsOrCash = (ptEps !== null && ptEps > 0) || (ptFcf !== null && ptFcf > 0);
+        qualityOkSeries[i] = hasEarningsOrCash && ptMoat >= 40;
+      }
+    }
+
+    const rawBuy = new Array(n).fill(false);
+    const rawSell = new Array(n).fill(false);
+
+    for (let i = 1; i < n; i++) {
+      const iv = intrinsicValue[i];
+      const mos = mosLine[i];
+      const ov = overvaluedLine[i];
+      if (iv === null || mos === null || ov === null) continue;
+
+      const c = closes[i];
+      const pc = closes[i - 1];
+      const qualPass = !requireQualityGuard || qualityOkSeries[i];
+      const inMos = c <= mos;
+      const inDiscount = c <= iv * (1 - (marginOfSafetyPct * 0.5) / 100);
+
+      if (requireTechConfirm) {
+        const rCur = rsi14[i];
+        const rPrev = rsi14[i - 1];
+        const eCur = ema21[i];
+        const ePrev = ema21[i - 1];
+        const rsiHookUp = rCur !== null && rPrev !== null && rCur > rPrev && rPrev <= 42 && rCur >= 28;
+        const emaReclaim = eCur !== null && ePrev !== null && c > eCur && pc <= ePrev;
+        const enteredMos = mosLine[i - 1] !== null && c <= mos && pc > mosLine[i - 1] && rCur !== null && rCur <= 45;
+        if (qualPass && ((inMos && (rsiHookUp || emaReclaim)) || (inDiscount && emaReclaim) || enteredMos)) {
+          rawBuy[i] = true;
+        }
+        const rsiHookDown = rCur !== null && rPrev !== null && rCur < rPrev && rPrev >= 68;
+        const emaLose = eCur !== null && ePrev !== null && c < eCur && pc >= ePrev;
+        if (c >= ov && (rsiHookDown || emaLose)) {
+          rawSell[i] = true;
+        }
+      } else {
+        const prevMos = mosLine[i - 1];
+        const prevOv = overvaluedLine[i - 1];
+        if (qualPass && inMos && (prevMos === null || pc > prevMos)) {
+          rawBuy[i] = true;
+        }
+        if (c >= ov && (prevOv === null || pc < prevOv)) {
+          rawSell[i] = true;
+        }
+      }
+    }
+
+    const sim = _simulateBtcOverlayStrategy(candles, rawBuy, rawSell, {
+      allowShort: false,
+      trailPct: 0,
+      feePct: 0.05,
+      slippagePct: 0.02
+    });
+
+    const lastIdx = n - 1;
+    const lastPrice = closes[lastIdx];
+    const lastIv = intrinsicValue[lastIdx] ?? curSummary?.compositeFairValue ?? null;
+    const lastMos = lastIv !== null ? lastIv * (1 - marginOfSafetyPct / 100) : null;
+    const lastOv = lastIv !== null ? lastIv * (1 + overvaluedPct / 100) : null;
+    const lastDiscount = (lastIv && lastIv > 0) ? ((lastIv - lastPrice) / lastIv) * 100 : null;
+    const lastQualOk = qualityOkSeries[lastIdx] || ((curSummary?.moatScore ?? 50) >= 40 && ((curSummary?.epsTtm ?? 0) > 0 || (curSummary?.fcfPerShareTtm ?? 0) > 0));
+
+    let verdict = 'FAIR VALUE';
+    if (lastIv !== null) {
+      if (!lastQualOk && lastPrice <= lastMos) verdict = 'VALUE TRAP RISK';
+      else if (lastPrice <= lastMos) verdict = 'STRONG BUY (MOS)';
+      else if (lastPrice < lastIv * 0.95) verdict = 'UNDERVALUED';
+      else if (lastPrice >= lastOv) verdict = 'OVERVALUED';
+      else if (lastPrice > lastIv * 1.1) verdict = 'SLIGHTLY EXPENSIVE';
+    }
+
+    return {
+      success: true,
+      overlay: true,
+      kind: 'BUFFETT_VALUE',
+      hasData: true,
+      isEquity: true,
+      symbol: src.symbol || '',
+      currency: src.currency || 'USD',
+      source: src.source || 'YAHOO_FUNDAMENTALS',
+      stale: Boolean(src.stale),
+      params: Object.assign({ model, marginOfSafetyPct, overvaluedPct, requireQualityGuard, requireTechConfirm, showZones, showHud }, params),
+      intrinsicValue,
+      mosLine,
+      overvaluedLine,
+      grahamSeries,
+      discountPct,
+      regime,
+      rawBuy,
+      rawSell,
+      ...sim,
+      summary: Object.assign({}, curSummary || {}, {
+        activeFairValue: lastIv,
+        activeMosTarget: lastMos,
+        activeOvervaluedTarget: lastOv,
+        discountPct: lastDiscount,
+        qualityOk: lastQualOk,
+        verdict
+      }),
+      meta: src.meta || null
+    };
+  }
+
+  /**
+   * 2. Historical Stock Valuation Multiples Subpane (P/E, P/B, P/FCF, Graham Product ±1σ/2σ).
+   */
+  function calculateStockValuationMultiples(candles, params = {}, fundamentalsData = null) {
+    const n = Array.isArray(candles) ? candles.length : 0;
+    const primaryMetric = String(params.primaryMetric || 'PE').toUpperCase();
+    const showSecondaryPb = params.showSecondaryPb !== false;
+    const showBands = params.showBands !== false;
+    const bandLookback = Math.max(20, Math.min(500, Math.round(Number(params.bandLookback) || 120)));
+
+    const src = fundamentalsData || params.fundamentalsData || null;
+    const isEquity = src ? (src.isEquity !== false) : true;
+    const rawPts = _sortTimedPointsAsc(src?.points || []);
+    const curSummary = src?.current || null;
+
+    const emptyArr = () => new Array(n).fill(null);
+    const emptyBool = () => new Array(n).fill(false);
+
+    if (n === 0 || !src || !isEquity || (rawPts.length === 0 && !curSummary)) {
+      return {
+        success: true,
+        overlay: false,
+        hasData: false,
+        isEquity,
+        source: src?.source || (src ? 'NO_DATA' : 'LOADING'),
+        stale: Boolean(src?.stale),
+        plots: [{ name: primaryMetric, color: '#38bdf8', width: 2.0, series: emptyArr() }],
+        hlines: [{ value: 15, color: 'rgba(16, 185, 129, 0.65)', dashed: true, label: 'Graham P/E 15' }],
+        fills: [],
+        shapes: [],
+        bands: [],
+        peSeries: emptyArr(),
+        pbSeries: emptyArr(),
+        pfcfSeries: emptyArr(),
+        grahamProdSeries: emptyArr(),
+        buySignals: emptyBool(),
+        sellSignals: emptyBool(),
+        summary: curSummary
+      };
+    }
+
+    const closes = getCloses(candles);
+    const peSeries = new Array(n).fill(null);
+    const pbSeries = new Array(n).fill(null);
+    const pfcfSeries = new Array(n).fill(null);
+    const grahamProdSeries = new Array(n).fill(null);
+    const primarySeries = new Array(n).fill(null);
+
+    const m = rawPts.length;
+    const firstTime = m > 0 ? Number(rawPts[0].time) : 0;
+    let ptr = 0;
+
+    for (let i = 0; i < n; i++) {
+      const ct = Number(candles[i].time);
+      let pt = null;
+      if (m > 0) {
+        if (!Number.isFinite(ct) || ct < firstTime) continue;
+        while (ptr + 1 < m && Number(rawPts[ptr + 1].time) <= ct) {
+          ptr++;
+        }
+        pt = rawPts[ptr];
+      } else {
+        pt = curSummary;
+      }
+
+      const c = closes[i];
+      const eps = pt?.epsTtm ?? curSummary?.epsTtm;
+      const bvps = pt?.bvps ?? curSummary?.bvps;
+      const fcfPs = pt?.fcfPerShareTtm ?? curSummary?.fcfPerShareTtm;
+
+      if (eps !== null && eps !== undefined && eps > 0) {
+        peSeries[i] = Math.min(250, c / eps);
+      }
+      if (bvps !== null && bvps !== undefined && bvps > 0) {
+        pbSeries[i] = Math.min(150, c / bvps);
+      }
+      if (fcfPs !== null && fcfPs !== undefined && fcfPs > 0) {
+        pfcfSeries[i] = Math.min(250, c / fcfPs);
+      }
+      if (peSeries[i] !== null && pbSeries[i] !== null) {
+        grahamProdSeries[i] = Math.min(500, peSeries[i] * pbSeries[i]);
+      }
+
+      if (primaryMetric === 'PB') primarySeries[i] = pbSeries[i];
+      else if (primaryMetric === 'PFCF') primarySeries[i] = pfcfSeries[i];
+      else if (primaryMetric === 'GRAHAM_PRODUCT') primarySeries[i] = grahamProdSeries[i];
+      else primarySeries[i] = peSeries[i];
+    }
+
+    // Compute rolling historical mean & ±1σ/2σ bands on primarySeries
+    const meanSeries = new Array(n).fill(null);
+    const upper1Sigma = new Array(n).fill(null);
+    const lower1Sigma = new Array(n).fill(null);
+    const upper2Sigma = new Array(n).fill(null);
+    const lower2Sigma = new Array(n).fill(null);
+
+    if (showBands) {
+      for (let i = 0; i < n; i++) {
+        if (primarySeries[i] === null) continue;
+        const start = Math.max(0, i - bandLookback + 1);
+        let sum = 0;
+        let cnt = 0;
+        for (let k = start; k <= i; k++) {
+          const v = primarySeries[k];
+          if (v !== null && Number.isFinite(v)) {
+            sum += v;
+            cnt++;
+          }
+        }
+        if (cnt >= 10) {
+          const mean = sum / cnt;
+          let sq = 0;
+          for (let k = start; k <= i; k++) {
+            const v = primarySeries[k];
+            if (v !== null && Number.isFinite(v)) {
+              sq += (v - mean) * (v - mean);
+            }
+          }
+          const sd = Math.sqrt(sq / cnt);
+          meanSeries[i] = mean;
+          upper1Sigma[i] = mean + sd;
+          lower1Sigma[i] = Math.max(0, mean - sd);
+          upper2Sigma[i] = mean + 2 * sd;
+          lower2Sigma[i] = Math.max(0, mean - 2 * sd);
+        }
+      }
+    }
+
+    const buySignals = new Array(n).fill(false);
+    const sellSignals = new Array(n).fill(false);
+    for (let i = 2; i < n; i++) {
+      const cur = primarySeries[i];
+      const prev = primarySeries[i - 1];
+      const lo1 = lower1Sigma[i];
+      const hi1 = upper1Sigma[i];
+      if (cur === null || prev === null) continue;
+
+      const cheapThresh = primaryMetric === 'PB' ? 1.5 : (primaryMetric === 'GRAHAM_PRODUCT' ? 22.5 : 15);
+      const expThresh = primaryMetric === 'PB' ? 8.0 : (primaryMetric === 'GRAHAM_PRODUCT' ? 90 : 35);
+
+      if ((lo1 !== null && prev <= lo1 && cur > prev) || (prev <= cheapThresh && cur > prev && i > 5 && primarySeries[i - 2] > primarySeries[i - 1])) {
+        buySignals[i] = true;
+      }
+      if ((hi1 !== null && cur >= hi1 && cur < prev && prev >= primarySeries[i - 2]) || (cur >= expThresh && cur < prev && prev >= (upper2Sigma[i] || expThresh))) {
+        sellSignals[i] = true;
+      }
+    }
+
+    const metricLabel = primaryMetric === 'PB' ? 'P/B Ratio' : (primaryMetric === 'PFCF' ? 'P/FCF Ratio' : (primaryMetric === 'GRAHAM_PRODUCT' ? 'Graham (P/E × P/B)' : 'P/E Ratio (TTM)'));
+    const plots = [{ name: metricLabel, color: '#38bdf8', width: 2.1, series: primarySeries }];
+    if (showSecondaryPb && primaryMetric !== 'PB') {
+      plots.push({ name: 'P/B (Book)', color: '#a855f7', width: 1.5, series: pbSeries });
+    }
+    if (showBands) {
+      plots.push({ name: 'Hist Mean', color: 'rgba(250, 204, 21, 0.85)', width: 1.2, series: meanSeries });
+    }
+
+    const hlines = [];
+    if (primaryMetric === 'PE' || primaryMetric === 'PFCF') {
+      hlines.push({ value: 15, color: 'rgba(16, 185, 129, 0.65)', dashed: true, label: 'Graham Value (15x)' });
+      hlines.push({ value: 30, color: 'rgba(239, 68, 68, 0.55)', dashed: true, label: 'Rich (30x)' });
+    } else if (primaryMetric === 'PB') {
+      hlines.push({ value: 1.5, color: 'rgba(16, 185, 129, 0.65)', dashed: true, label: 'Graham Book (1.5x)' });
+    } else if (primaryMetric === 'GRAHAM_PRODUCT') {
+      hlines.push({ value: 22.5, color: 'rgba(16, 185, 129, 0.75)', dashed: true, label: 'Graham Max (22.5)' });
+    }
+
+    const bands = showBands ? [
+      { upper: upper1Sigma, lower: lower1Sigma, color: 'rgba(56, 189, 248, 0.10)' },
+      { upper: upper2Sigma, lower: lower2Sigma, color: 'rgba(239, 68, 68, 0.05)' }
+    ] : [];
+
+    return {
+      success: true,
+      overlay: false,
+      hasData: true,
+      isEquity: true,
+      primaryMetric,
+      source: src.source || 'YAHOO_FUNDAMENTALS',
+      stale: Boolean(src.stale),
+      plots,
+      hlines,
+      fills: [],
+      bands,
+      shapes: [
+        { conditions: buySignals, location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'CHEAP VAL' },
+        { conditions: sellSignals, location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'RICH VAL' }
+      ],
+      peSeries,
+      pbSeries,
+      pfcfSeries,
+      grahamProdSeries,
+      meanSeries,
+      upper1Sigma,
+      lower1Sigma,
+      buySignals,
+      sellSignals,
+      summary: curSummary
+    };
+  }
+
+  /**
+   * 3. Buffett Financial Moat, ROE, FCF Yield & Piotroski F-Score Oscillator (overlay=false).
+   */
+  function calculateBuffettMoatScore(candles, params = {}, fundamentalsData = null) {
+    const n = Array.isArray(candles) ? candles.length : 0;
+    const showRoe = params.showRoe !== false;
+    const showFcfYield = params.showFcfYield !== false;
+    const strongMoatLevel = Math.max(50, Math.min(95, Number(params.strongMoatLevel) || 70));
+    const weakMoatLevel = Math.max(15, Math.min(55, Number(params.weakMoatLevel) || 40));
+
+    const src = fundamentalsData || params.fundamentalsData || null;
+    const isEquity = src ? (src.isEquity !== false) : true;
+    const rawPts = _sortTimedPointsAsc(src?.points || []);
+    const curSummary = src?.current || null;
+
+    const emptyArr = () => new Array(n).fill(null);
+    const emptyBool = () => new Array(n).fill(false);
+
+    if (n === 0 || !src || !isEquity || (rawPts.length === 0 && !curSummary)) {
+      return {
+        success: true,
+        overlay: false,
+        hasData: false,
+        isEquity,
+        source: src?.source || (src ? 'NO_DATA' : 'LOADING'),
+        stale: Boolean(src?.stale),
+        plots: [{ name: 'Buffett Moat (0-100)', color: '#10b981', width: 2.2, series: emptyArr() }],
+        hlines: [
+          { value: strongMoatLevel, color: 'rgba(16, 185, 129, 0.7)', dashed: true, label: `Wide Moat (${strongMoatLevel})` },
+          { value: weakMoatLevel, color: 'rgba(239, 68, 68, 0.7)', dashed: true, label: `Weak / Risk (${weakMoatLevel})` }
+        ],
+        fills: [],
+        shapes: [],
+        bands: [],
+        moatScoreSeries: emptyArr(),
+        piotroskiSeries: emptyArr(),
+        roeSeries: emptyArr(),
+        fcfYieldSeries: emptyArr(),
+        debtToEqSeries: emptyArr(),
+        buySignals: emptyBool(),
+        sellSignals: emptyBool(),
+        summary: curSummary
+      };
+    }
+
+    const closes = getCloses(candles);
+    const moatScoreSeries = new Array(n).fill(null);
+    const piotroskiSeries = new Array(n).fill(null);
+    const roeSeries = new Array(n).fill(null);
+    const fcfYieldSeries = new Array(n).fill(null);
+    const debtToEqSeries = new Array(n).fill(null);
+
+    const m = rawPts.length;
+    const firstTime = m > 0 ? Number(rawPts[0].time) : 0;
+    let ptr = 0;
+
+    for (let i = 0; i < n; i++) {
+      const ct = Number(candles[i].time);
+      let pt = null;
+      if (m > 0) {
+        if (!Number.isFinite(ct) || ct < firstTime) continue;
+        while (ptr + 1 < m && Number(rawPts[ptr + 1].time) <= ct) {
+          ptr++;
+        }
+        pt = rawPts[ptr];
+      } else {
+        pt = curSummary;
+      }
+
+      const moat = pt?.moatScore ?? curSummary?.moatScore;
+      const fSc = pt?.piotroskiFScore ?? curSummary?.piotroskiFScore;
+      const roe = pt?.roePct ?? curSummary?.roePct;
+      const fcfPs = pt?.fcfPerShareTtm ?? curSummary?.fcfPerShareTtm;
+      const de = pt?.debtToEquity ?? curSummary?.debtToEquity;
+
+      moatScoreSeries[i] = (moat !== null && moat !== undefined) ? Number(moat) : null;
+      piotroskiSeries[i] = (fSc !== null && fSc !== undefined) ? Number(fSc) : null;
+      roeSeries[i] = (roe !== null && roe !== undefined) ? Math.max(-50, Math.min(120, Number(roe))) : null;
+      debtToEqSeries[i] = (de !== null && de !== undefined) ? Number(de) : null;
+      if (fcfPs !== null && fcfPs !== undefined && closes[i] > 0) {
+        fcfYieldSeries[i] = Math.max(-30, Math.min(40, (Number(fcfPs) / closes[i]) * 100));
+      }
+    }
+
+    const buySignals = new Array(n).fill(false);
+    const sellSignals = new Array(n).fill(false);
+    for (let i = 1; i < n; i++) {
+      const mCur = moatScoreSeries[i];
+      const mPrev = moatScoreSeries[i - 1];
+      if (mCur === null || mPrev === null) continue;
+      if (mCur >= strongMoatLevel && mPrev < strongMoatLevel) {
+        buySignals[i] = true;
+      }
+      if (mCur < weakMoatLevel && mPrev >= weakMoatLevel) {
+        sellSignals[i] = true;
+      }
+    }
+
+    const plots = [{ name: 'Buffett Moat (0-100)', color: '#10b981', width: 2.2, series: moatScoreSeries }];
+    if (showRoe) {
+      plots.push({ name: 'ROE (%)', color: '#38bdf8', width: 1.5, series: roeSeries });
+    }
+    if (showFcfYield) {
+      plots.push({ name: 'FCF Yield (%)', color: '#f59e0b', width: 1.5, series: fcfYieldSeries });
+    }
+
+    return {
+      success: true,
+      overlay: false,
+      hasData: true,
+      isEquity: true,
+      source: src.source || 'YAHOO_FUNDAMENTALS',
+      stale: Boolean(src.stale),
+      plots,
+      hlines: [
+        { value: strongMoatLevel, color: 'rgba(16, 185, 129, 0.7)', dashed: true, label: `Wide Moat (${strongMoatLevel})` },
+        { value: weakMoatLevel, color: 'rgba(239, 68, 68, 0.7)', dashed: true, label: `Weak / Risk (${weakMoatLevel})` },
+        { value: 15, color: 'rgba(56, 189, 248, 0.45)', dashed: true, label: 'Min ROE 15%' }
+      ],
+      fills: [],
+      bands: [],
+      shapes: [
+        { conditions: buySignals, location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'WIDE MOAT' },
+        { conditions: sellSignals, location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'MOAT WEAK' }
+      ],
+      moatScoreSeries,
+      piotroskiSeries,
+      roeSeries,
+      fcfYieldSeries,
+      debtToEqSeries,
+      buySignals,
+      sellSignals,
+      summary: curSummary
+    };
+  }
+
+  /**
+   * 4. Macro Buffett Indicator (US Total Market Cap / Nominal GDP %, overlay=false).
+   */
+  function calculateMacroBuffettIndicator(candles, params = {}, macroBuffettData = null) {
+    const n = Array.isArray(candles) ? candles.length : 0;
+    const mode = String(params.mode || 'raw').toLowerCase(); // 'raw' | 'detrended'
+    const smaLength = Math.max(2, Math.min(200, Math.round(Number(params.smaLength) || 20)));
+    const undervaluedLevel = Number(params.undervaluedLevel !== undefined ? params.undervaluedLevel : (mode === 'detrended' ? -15 : 85));
+    const overvaluedLevel = Number(params.overvaluedLevel !== undefined ? params.overvaluedLevel : (mode === 'detrended' ? 15 : 145));
+
+    const src = macroBuffettData || params.macroBuffettData || null;
+    const rawPts = _sortTimedPointsAsc(src?.points || []);
+
+    const emptyArr = () => new Array(n).fill(null);
+    const emptyBool = () => new Array(n).fill(false);
+
+    if (n === 0 || rawPts.length === 0) {
+      return {
+        success: true,
+        overlay: false,
+        hasData: false,
+        mode,
+        source: src?.source || 'LOADING',
+        stale: Boolean(src?.stale),
+        plots: [{ name: mode === 'detrended' ? 'Buffett Detrended (%)' : 'US MktCap/GDP (%)', color: '#f59e0b', width: 2.2, series: emptyArr() }],
+        hlines: [
+          { value: undervaluedLevel, color: 'rgba(16, 185, 129, 0.7)', dashed: true, label: `Undervalued (${undervaluedLevel}%)` },
+          { value: overvaluedLevel, color: 'rgba(239, 68, 68, 0.7)', dashed: true, label: `Overvalued (${overvaluedLevel}%)` }
+        ],
+        fills: [],
+        shapes: [],
+        bands: [],
+        ratioSeries: emptyArr(),
+        trendSeries: emptyArr(),
+        detrendedSeries: emptyArr(),
+        smaSeries: emptyArr(),
+        buySignals: emptyBool(),
+        sellSignals: emptyBool(),
+        summary: src?.summary || null
+      };
+    }
+
+    const ratioSeries = new Array(n).fill(null);
+    const trendSeries = new Array(n).fill(null);
+    const detrendedSeries = new Array(n).fill(null);
+    const primarySeries = new Array(n).fill(null);
+
+    const m = rawPts.length;
+    const firstTime = Number(rawPts[0].time);
+    let ptr = 0;
+
+    for (let i = 0; i < n; i++) {
+      const ct = Number(candles[i].time);
+      if (!Number.isFinite(ct) || ct < firstTime) continue;
+      while (ptr + 1 < m && Number(rawPts[ptr + 1].time) <= ct) {
+        ptr++;
+      }
+      const pt = rawPts[ptr];
+      const r = Number(pt.buffettRatioPct);
+      const tr = Number(pt.trendPct);
+      const dt = Number(pt.detrendedPct);
+      if (Number.isFinite(r)) ratioSeries[i] = r;
+      if (Number.isFinite(tr)) trendSeries[i] = tr;
+      if (Number.isFinite(dt)) detrendedSeries[i] = dt;
+      primarySeries[i] = mode === 'detrended' ? detrendedSeries[i] : ratioSeries[i];
+    }
+
+    const smaSeries = sma(primarySeries, smaLength);
+    const buySignals = new Array(n).fill(false);
+    const sellSignals = new Array(n).fill(false);
+
+    for (let i = 1; i < n; i++) {
+      const c = primarySeries[i];
+      const p = primarySeries[i - 1];
+      if (c === null || p === null) continue;
+      if (c <= undervaluedLevel && p > undervaluedLevel) buySignals[i] = true;
+      if (c >= overvaluedLevel && p < overvaluedLevel) sellSignals[i] = true;
+    }
+
+    const plots = [
+      {
+        name: mode === 'detrended' ? 'Buffett Detrended (%)' : 'US MktCap / GDP (%)',
+        color: '#f59e0b',
+        width: 2.2,
+        series: primarySeries
+      },
+      {
+        name: mode === 'detrended' ? `SMA (${smaLength})` : 'Secular Trend (%)',
+        color: '#38bdf8',
+        width: 1.5,
+        series: mode === 'detrended' ? smaSeries : trendSeries
+      }
+    ];
+
+    const hlines = mode === 'detrended'
+      ? [
+        { value: 0, color: 'rgba(148, 163, 184, 0.7)', dashed: true, label: '0% Fair Trend' },
+        { value: undervaluedLevel, color: 'rgba(16, 185, 129, 0.7)', dashed: true, label: `Cheap (${undervaluedLevel}%)` },
+        { value: overvaluedLevel, color: 'rgba(239, 68, 68, 0.7)', dashed: true, label: `Bubble (+${overvaluedLevel}%)` }
+      ]
+      : [
+        { value: undervaluedLevel, color: 'rgba(16, 185, 129, 0.7)', dashed: true, label: `Undervalued (${undervaluedLevel}%)` },
+        { value: 115, color: 'rgba(148, 163, 184, 0.65)', dashed: true, label: 'Fair Value (115%)' },
+        { value: overvaluedLevel, color: 'rgba(239, 68, 68, 0.7)', dashed: true, label: `Overvalued (${overvaluedLevel}%)` }
+      ];
+
+    return {
+      success: true,
+      overlay: false,
+      hasData: true,
+      mode,
+      source: src.source || 'WILSHIRE5000_WORLDBANK',
+      stale: Boolean(src.stale),
+      plots,
+      hlines,
+      fills: [],
+      bands: [],
+      shapes: [
+        { conditions: buySignals, location: 'belowbar', color: '#10b981', shape: 'triangleup', text: 'MACRO BUY' },
+        { conditions: sellSignals, location: 'abovebar', color: '#ef4444', shape: 'triangledown', text: 'MACRO TOP' }
+      ],
+      ratioSeries,
+      trendSeries,
+      detrendedSeries,
+      smaSeries,
+      buySignals,
+      sellSignals,
+      summary: src.summary || null
+    };
+  }
+
   return {
     sma,
     ema,
@@ -7601,6 +8355,11 @@ const IndicatorsEngine = (function () {
     calculateLiquidityHeatmap,
     // Bitcoin On-Chain Metrics
     calculateBtcLthInflation,
+    // Stock Fundamental & Warren Buffett "Intelligent Investor" Suite
+    calculateBuffettValueOverlay,
+    calculateStockValuationMultiples,
+    calculateBuffettMoatScore,
+    calculateMacroBuffettIndicator,
     // Multi-Timeframe (MTF) Indicators
     calculateMtfEma,
     calculateMtfRsi,

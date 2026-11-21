@@ -593,6 +593,33 @@
             if (Number.isFinite(lastK) && Number.isFinite(lastD) && Number.isFinite(lastJ)) {
               indicatorsSummary.push(`KDJ(${period},${signal}): K=${lastK.toFixed(1)}, D=${lastD.toFixed(1)}, J=${lastJ.toFixed(1)} (${lastJ > lastD ? '🟢 Bullish J>D' : '🔴 Bearish J<=D'})`);
             }
+          } else if (type === 'BUFFETT_VALUE' && typeof IndicatorsEngine !== 'undefined' && IndicatorsEngine.calculateBuffettValueOverlay) {
+            const bv = IndicatorsEngine.calculateBuffettValueOverlay(candles, ip, activePane._stockFundamentals || null);
+            if (bv && bv.hasData && bv.summary) {
+              const s = bv.summary;
+              const ivStr = Number.isFinite(s.activeFairValue) ? this.formatPx(s.activeFairValue) : '--';
+              const mosStr = Number.isFinite(s.activeMosTarget) ? this.formatPx(s.activeMosTarget) : '--';
+              const discStr = Number.isFinite(s.discountPct) ? `${s.discountPct >= 0 ? '+' : ''}${s.discountPct.toFixed(1)}%` : '--';
+              indicatorsSummary.push(`Warren Buffett Value (${ip.model || 'adaptive'}): Intrinsic=${ivStr} ${bv.currency || 'USD'}, MOS Target=${mosStr}, Discount=${discStr}, Verdict=${s.verdict || '--'}`);
+            }
+          } else if (type === 'STOCK_VALUATION' && typeof IndicatorsEngine !== 'undefined' && IndicatorsEngine.calculateStockValuationMultiples) {
+            const sv = IndicatorsEngine.calculateStockValuationMultiples(candles, ip, activePane._stockFundamentals || null);
+            if (sv && sv.hasData && sv.summary) {
+              const s = sv.summary;
+              indicatorsSummary.push(`Stock Multiples: P/E=${s.pe !== null && s.pe !== undefined ? Number(s.pe).toFixed(1) : '--'}x, P/B=${s.pb !== null && s.pb !== undefined ? Number(s.pb).toFixed(2) : '--'}x, P/FCF=${s.pfcf !== null && s.pfcf !== undefined ? Number(s.pfcf).toFixed(1) : '--'}x, Graham=${s.grahamNumber !== null && s.grahamNumber !== undefined ? this.formatPx(s.grahamNumber) : '--'}`);
+            }
+          } else if (type === 'BUFFETT_MOAT' && typeof IndicatorsEngine !== 'undefined' && IndicatorsEngine.calculateBuffettMoatScore) {
+            const bm = IndicatorsEngine.calculateBuffettMoatScore(candles, ip, activePane._stockFundamentals || null);
+            if (bm && bm.hasData && bm.summary) {
+              const s = bm.summary;
+              indicatorsSummary.push(`Buffett Moat & Quality: Moat=${s.moatScore ?? '--'}/100, F-Score=${s.piotroskiFScore ?? '--'}/9, ROE=${s.roePct !== null && s.roePct !== undefined ? Number(s.roePct).toFixed(1) + '%' : '--'}, D/E=${s.debtToEquity !== null && s.debtToEquity !== undefined ? Number(s.debtToEquity).toFixed(2) : '--'}`);
+            }
+          } else if (type === 'MACRO_BUFFETT' && typeof IndicatorsEngine !== 'undefined' && IndicatorsEngine.calculateMacroBuffettIndicator) {
+            const mb = IndicatorsEngine.calculateMacroBuffettIndicator(candles, ip, activePane._macroBuffettData || null);
+            if (mb && mb.hasData && mb.summary) {
+              const s = mb.summary;
+              indicatorsSummary.push(`Macro Buffett Indicator (US MktCap/GDP): ${s.buffettRatioPct ?? '--'}% (Detrended=${s.detrendedPct ?? '--'}%, ${s.regime || '--'})`);
+            }
           }
         } catch (indErr) {
           console.warn(`Indicator evaluation warning (${type}):`, indErr);
@@ -675,12 +702,30 @@
       const pxPrefix = isPred ? '' : '$';
       const pxSuffix = isPred ? '%' : '';
 
+      // Equity Fundamentals & Warren Buffett Value Scorecard (when loaded for active stock)
+      let fundamentalsSection = '';
+      const fund = activePane._stockFundamentals;
+      if (!isPred && fund && fund.ok && fund.isEquity !== false && String(fund.symbol || '').toUpperCase() === symbol.toUpperCase() && fund.current) {
+        const fc = fund.current;
+        const meta = fund.meta || {};
+        const curCode = fund.currency || 'USD';
+        const fmtN = (v, dec = 2, sfx = '') => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? `${Number(v).toFixed(dec)}${sfx}` : '--';
+        fundamentalsSection = `\n- 🏛️ Warren Buffett Fundamental Scorecard (${meta.name || symbol}, ${meta.sector || 'Equity'}, ${curCode}):
+  • Composite Fair Value=${fc.compositeFairValue ? this.formatPx(fc.compositeFairValue) + ' ' + curCode : '--'} | Graham Number=${fc.grahamNumber ? this.formatPx(fc.grahamNumber) + ' ' + curCode : '--'} | DCF=${fc.dcfValue ? this.formatPx(fc.dcfValue) + ' ' + curCode : '--'}
+  • Valuation: P/E=${fmtN(fc.pe, 1, 'x')} | P/B=${fmtN(fc.pb, 2, 'x')} | P/FCF=${fmtN(fc.pfcf, 1, 'x')} | Graham(PE×PB)=${fmtN(fc.grahamProduct, 1)} | PEG=${fmtN(fc.peg, 2)}
+  • Quality & Moat: Moat=${fc.moatScore ?? '--'}/100 | Piotroski F-Score=${fc.piotroskiFScore ?? '--'}/9 | ROE=${fmtN(fc.roePct, 1, '%')} | FCF Yield=${fmtN(fc.fcfYieldPct, 1, '%')} | D/E=${fmtN(fc.debtToEquity, 2)} | Rev Growth=${fmtN(fc.revGrowthPct, 1, '%')}`;
+      }
+      const macroB = activePane._macroBuffettData;
+      if (macroB && macroB.ok && macroB.summary) {
+        fundamentalsSection += `\n- 🌐 US Macro Buffett Indicator (Wilshire 5000 / GDP): ${macroB.summary.buffettRatioPct ?? '--'}% (Detrended=${macroB.summary.detrendedPct ?? '--'}%, Regime=${macroB.summary.regime || '--'})`;
+      }
+
       // Build formatted text block
       const contextText = `=== OMNICHART STUDIO LIVE CONTEXT ===
 - აქტიური სიმბოლო: ${symbol} (მხოლოდ ამ სიმბოლოს ფასები და დონეები გააანალიზე!)
 - მიმდინარე ზუსტი საბაზრო ფასი: ${pxPrefix}${this.formatPx(curPrice)}${pxSuffix} (ბოლო სანთლის ცვლილება: ${chgSincePrev >= 0 ? '+' : ''}${chgSincePrev.toFixed(2)}%)
 - ბოლო 50 სანთლის დიაპაზონი: Min=${pxPrefix}${this.formatPx(low50)}${pxSuffix} | Max=${pxPrefix}${this.formatPx(high50)}${pxSuffix}
-- ტაიმფრეიმი: ${interval} | სტილი: ${chartType}${activePane.replayMode ? ' [BAR REPLAY]' : ''}${predSection}
+- ტაიმფრეიმი: ${interval} | სტილი: ${chartType}${activePane.replayMode ? ' [BAR REPLAY]' : ''}${predSection}${fundamentalsSection}
 - ჩართული ინდიკატორები:
 ${indicatorsSummary.length > 0 ? indicatorsSummary.map(s => '  • ' + s).join('\n') : '  • ჩართული ინდიკატორები არ არის'}
 - Orderbook Depth: ${obSummary}
@@ -841,6 +886,13 @@ ${recentCandles}
         const activePane = this.app?.state?.panes?.[this.app?.state?.activeSlotIndex];
         const activeSym = activePane?.options?.symbol || 'BTCUSDT';
         await this.ensurePredictionConfluence(activeSym);
+        const isLikelyEquity = !/^(POLY|PM|KALSHI|KL):/i.test(activeSym) && !/(USDT|USDC|BUSD|FDUSD|PERP)$/i.test(activeSym);
+        if (isLikelyEquity && activePane && typeof window.fetchStockFundamentalsData === 'function' && (!activePane._stockFundamentals || activePane._stockFundamentals.symbol !== activeSym.toUpperCase())) {
+          await Promise.race([
+            window.fetchStockFundamentalsData(activePane).catch(() => null),
+            new Promise(r => setTimeout(r, 2500))
+          ]);
+        }
 
         const { text: contextText, screenshot, symbol, curPrice } = this.buildChartContext();
         const isPredSym = !!(this.app?.isPredictionSymbol?.(symbol) || /^(POLY|PM|KALSHI|KL):/i.test(symbol));

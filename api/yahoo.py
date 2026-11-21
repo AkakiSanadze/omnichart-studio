@@ -6,7 +6,10 @@ Handles:
 Zero external dependencies (Python stdlib urllib only).
 """
 
+import http.cookiejar
 import json
+import math
+import os
 import re
 import time
 import urllib.parse
@@ -676,8 +679,1143 @@ def get_quotes_batch(symbols: list) -> list:
     return out
 
 
+# --- Stock Fundamentals, Cross-Currency Normalization & Macro Buffett Indicator ---
+
+_FUND_CACHE_LOCK = threading.Lock()
+_FUND_CACHE = {}
+_FUND_CACHE_TTL = 6 * 3600.0  # 6 hours
+
+_CRUMB_LOCK = threading.Lock()
+_CRUMB_STATE = {"opener": None, "crumb": None, "ts": 0.0}
+_CRUMB_TTL = 1800.0
+
+_FX_CACHE_LOCK = threading.Lock()
+_FX_CACHE = {}
+_FX_CACHE_TTL = 3600.0
+
+_STATIC_USD_RATES = {
+    "USD": 1.0,
+    "GBP": 1.28,
+    "EUR": 1.08,
+    "GEL": 0.37,
+    "CNY": 0.138,
+    "RMB": 0.138,
+    "HKD": 0.128,
+    "JPY": 0.0065,
+    "CHF": 1.13,
+    "CAD": 0.72,
+    "AUD": 0.65,
+    "TWD": 0.031,
+    "KRW": 0.00072,
+    "INR": 0.0118,
+    "DKK": 0.145,
+}
+
+
+def _currency_to_major_and_unit(curr: str):
+    """Return (major_iso_currency, unit_per_major) where GBp -> ('GBP', 100.0)."""
+    c = (curr or "USD").strip()
+    if c == "GBp":
+        return ("GBP", 100.0)
+    if c == "ZAc":
+        return ("ZAR", 100.0)
+    if c == "ILA":
+        return ("ILS", 100.0)
+    return (c.upper(), 1.0)
+
+
+def _get_usd_per_major(major_curr: str) -> float:
+    mc = (major_curr or "USD").upper().strip()
+    if mc == "USD":
+        return 1.0
+    if mc == "RMB":
+        mc = "CNY"
+
+    with _FX_CACHE_LOCK:
+        cached = _FX_CACHE.get(mc)
+        if cached and (time.time() - cached["ts"]) < _FX_CACHE_TTL:
+            return cached["rate"]
+
+    rate = None
+    if mc == "GEL":
+        try:
+            nbg_map = _fetch_nbg_date_map(None)
+            usd_entry = nbg_map.get("USD")
+            if usd_entry and usd_entry.get("rate", 0) > 0:
+                qty = max(1, int(usd_entry.get("quantity") or 1))
+                rate = qty / float(usd_entry["rate"])
+        except Exception:
+            rate = None
+
+    if rate is None:
+        try:
+            pair = f"{mc}USD=X"
+            q = get_single_quote(pair)
+            if q and q.get("price") and float(q["price"]) > 0:
+                rate = float(q["price"])
+            else:
+                inv_q = get_single_quote(f"USD{mc}=X")
+                if inv_q and inv_q.get("price") and float(inv_q["price"]) > 0:
+                    rate = 1.0 / float(inv_q["price"])
+        except Exception:
+            rate = None
+
+    if rate is None or rate <= 0:
+        rate = _STATIC_USD_RATES.get(mc, 1.0)
+
+    with _FX_CACHE_LOCK:
+        _FX_CACHE[mc] = {"ts": time.time(), "rate": float(rate)}
+    return float(rate)
+
+
+def _get_fx_conversion_rate(from_curr: str, to_curr: str) -> float:
+    """Return multiplier converting 1 unit of `from_curr` into `to_curr` (supports GBp <-> GEL/USD)."""
+    if not from_curr or not to_curr or from_curr == to_curr:
+        return 1.0
+    from_major, from_unit = _currency_to_major_and_unit(from_curr)
+    to_major, to_unit = _currency_to_major_and_unit(to_curr)
+    if from_major == to_major:
+        return to_unit / from_unit
+    # Try direct NBG cross when converting between GEL and another currency
+    if from_major == "GEL" or to_major == "GEL":
+        try:
+            nbg_map = _fetch_nbg_date_map(None)
+            other = to_major if from_major == "GEL" else from_major
+            entry = nbg_map.get(other)
+            if entry and entry.get("rate", 0) > 0:
+                qty = max(1, int(entry.get("quantity") or 1))
+                gel_per_other = float(entry["rate"]) / qty
+                if from_major == "GEL":
+                    return (1.0 / gel_per_other) * (to_unit / from_unit)
+                return gel_per_other * (to_unit / from_unit)
+        except Exception:
+            pass
+    usd_from = _get_usd_per_major(from_major)
+    usd_to = _get_usd_per_major(to_major)
+    if usd_to <= 0:
+        return 1.0
+    return (usd_from / usd_to) * (to_unit / from_unit)
+
+
+def _get_yahoo_crumb_opener(force_refresh: bool = False):
+    with _CRUMB_LOCK:
+        if (
+            not force_refresh
+            and _CRUMB_STATE["opener"] is not None
+            and _CRUMB_STATE["crumb"]
+            and (time.time() - _CRUMB_STATE["ts"]) < _CRUMB_TTL
+        ):
+            return _CRUMB_STATE["opener"], _CRUMB_STATE["crumb"]
+
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(cj),
+        urllib.request.HTTPSHandler(context=_get_ssl_context()),
+    )
+    opener.addheaders = [
+        ("User-Agent", HEADERS["User-Agent"]),
+        ("Accept", "application/json,text/plain,*/*"),
+    ]
+    try:
+        opener.open("https://fc.yahoo.com", timeout=4.0)
+    except Exception:
+        pass
+    crumb = opener.open("https://query1.finance.yahoo.com/v1/test/getcrumb", timeout=5.0).read().decode("utf-8").strip()
+    if not crumb or "<html" in crumb.lower():
+        raise ValueError("Failed to obtain Yahoo Finance crumb")
+
+    with _CRUMB_LOCK:
+        _CRUMB_STATE["opener"] = opener
+        _CRUMB_STATE["crumb"] = crumb
+        _CRUMB_STATE["ts"] = time.time()
+    return opener, crumb
+
+
+def _fetch_yahoo_quote_summary(symbol: str) -> dict:
+    sym = symbol.upper().strip()
+    encoded_sym = urllib.parse.quote(sym)
+    modules = "price,summaryDetail,defaultKeyStatistics,financialData,summaryProfile"
+    for attempt in range(2):
+        opener, crumb = _get_yahoo_crumb_opener(force_refresh=(attempt > 0))
+        url = f"https://query1.finance.yahoo.com/v10/finance/quoteSummary/{encoded_sym}?modules={modules}&crumb={urllib.parse.quote(crumb)}"
+        try:
+            raw = opener.open(url, timeout=6.0).read().decode("utf-8")
+            data = json.loads(raw)
+            res = (data.get("quoteSummary") or {}).get("result") or []
+            if res:
+                return res[0]
+            return {}
+        except Exception:
+            if attempt == 1:
+                return {}
+    return {}
+
+
+def _fetch_yahoo_timeseries(symbol: str, types: list, years_back: int = 8) -> dict:
+    sym = symbol.upper().strip()
+    encoded_sym = urllib.parse.quote(sym)
+    p2 = int(time.time()) + 86400
+    p1 = max(1262304000, p2 - years_back * 365 * 86400)
+    t_str = ",".join(types)
+    url = (
+        f"https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{encoded_sym}"
+        f"?type={urllib.parse.quote(t_str)}&period1={p1}&period2={p2}"
+    )
+    req = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(req, timeout=8.0, context=_get_ssl_context()) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    out = {}
+    for item in ((payload.get("timeseries") or {}).get("result") or []):
+        t_list = (item.get("meta") or {}).get("type") or []
+        if not t_list:
+            continue
+        t_name = t_list[0]
+        rows = item.get(t_name)
+        if isinstance(rows, list) and rows:
+            out[t_name] = rows
+    return out
+
+
+def _ts_row_val(row):
+    if not isinstance(row, dict):
+        return None
+    rv = row.get("reportedValue")
+    if isinstance(rv, dict):
+        v = rv.get("raw")
+    else:
+        v = rv
+    if v is None:
+        return None
+    try:
+        f = float(v)
+        return f if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _qs_raw(section: dict, key: str):
+    if not isinstance(section, dict):
+        return None
+    val = section.get(key)
+    if isinstance(val, dict):
+        val = val.get("raw")
+    if val is None:
+        return None
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _date_to_ts(date_str: str) -> int:
+    try:
+        dt = datetime.strptime(str(date_str)[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+    except Exception:
+        return 0
+
+
+def compute_fundamental_scores(
+    roe_pct=None,
+    roa_pct=None,
+    op_margin_pct=None,
+    debt_to_equity=None,
+    current_ratio=None,
+    eps_ttm=None,
+    fcf_per_share_ttm=None,
+    eps_growth_pct=None,
+    rev_growth_pct=None,
+    peg_ratio=None,
+    prev_roa_pct=None,
+    prev_debt_to_equity=None,
+    prev_current_ratio=None,
+    prev_shares=None,
+    cur_shares=None,
+    prev_op_margin_pct=None,
+):
+    """Compute Piotroski F-Score (0-9) and Buffett Moat Score (0-100)."""
+    # --- 1. Piotroski F-Score (0..9) ---
+    f_score = 0
+    if (eps_ttm is not None and eps_ttm > 0) or (roa_pct is not None and roa_pct > 0):
+        f_score += 1  # F1: Positive Net Income / ROA
+    if fcf_per_share_ttm is not None:
+        if fcf_per_share_ttm > 0:
+            f_score += 1  # F2: Positive Operating / Free Cash Flow
+    elif eps_ttm is not None and eps_ttm > 0:
+        f_score += 1  # Banks/Financials omit FCF; credit positive Net Income
+    if roa_pct is not None and prev_roa_pct is not None:
+        if roa_pct > prev_roa_pct:
+            f_score += 1  # F3: Improving ROA
+    elif eps_growth_pct is not None and eps_growth_pct > 0:
+        f_score += 1
+    if fcf_per_share_ttm is not None and eps_ttm is not None:
+        if fcf_per_share_ttm >= eps_ttm * 0.85 and fcf_per_share_ttm > 0:
+            f_score += 1  # F4: Accruals quality (Cash flow >= Earnings)
+    elif eps_ttm is not None and eps_ttm > 0 and roe_pct is not None and roe_pct >= 12.0:
+        f_score += 1
+    if debt_to_equity is not None:
+        if prev_debt_to_equity is not None:
+            if debt_to_equity <= prev_debt_to_equity + 0.02:
+                f_score += 1  # F5: Decreasing / stable leverage
+        elif debt_to_equity < 1.0:
+            f_score += 1
+    if current_ratio is not None:
+        if prev_current_ratio is not None:
+            if current_ratio >= prev_current_ratio - 0.02:
+                f_score += 1  # F6: Improving / stable liquidity
+        elif current_ratio >= 1.1:
+            f_score += 1
+    elif roe_pct is not None and roe_pct >= 15.0:
+        f_score += 1  # Financial institutions omit currentRatio; credit high ROE stability
+    if cur_shares is not None and prev_shares is not None and prev_shares > 0:
+        if cur_shares <= prev_shares * 1.015:
+            f_score += 1  # F7: No significant share dilution
+    else:
+        f_score += 1
+    if op_margin_pct is not None:
+        if prev_op_margin_pct is not None:
+            if op_margin_pct >= prev_op_margin_pct - 0.2:
+                f_score += 1  # F8: Improving / stable margin
+        elif op_margin_pct >= 12.0:
+            f_score += 1
+    if rev_growth_pct is not None and rev_growth_pct > 0:
+        f_score += 1  # F9: Positive asset/revenue turnover expansion
+    elif roe_pct is not None and roe_pct >= 15.0:
+        f_score += 1
+
+    # --- 2. Buffett Moat & Quality Score (0..100) ---
+    # Pillar A: Profitability & Moat (40 pts)
+    moat_pts = 0.0
+    if roe_pct is not None:
+        if roe_pct >= 25.0:
+            moat_pts += 16.0
+        elif roe_pct >= 15.0:
+            moat_pts += 12.0
+        elif roe_pct >= 10.0:
+            moat_pts += 7.0
+        elif roe_pct > 0:
+            moat_pts += 3.0
+    if op_margin_pct is not None:
+        if op_margin_pct >= 25.0:
+            moat_pts += 14.0
+        elif op_margin_pct >= 15.0:
+            moat_pts += 10.0
+        elif op_margin_pct >= 8.0:
+            moat_pts += 6.0
+        elif op_margin_pct > 0:
+            moat_pts += 2.0
+    if fcf_per_share_ttm is not None and fcf_per_share_ttm > 0:
+        moat_pts += 10.0 if (eps_ttm is None or fcf_per_share_ttm >= eps_ttm * 0.75) else 6.0
+    elif eps_ttm is not None and eps_ttm > 0:
+        moat_pts += 7.0 if fcf_per_share_ttm is None else 4.0
+
+    # Pillar B: Balance Sheet Fortress (30 pts)
+    fortress_pts = 0.0
+    if debt_to_equity is not None:
+        if debt_to_equity <= 0.35:
+            fortress_pts += 18.0
+        elif debt_to_equity <= 0.80:
+            fortress_pts += 14.0
+        elif debt_to_equity <= 1.50:
+            fortress_pts += 8.0
+        elif debt_to_equity <= 2.50:
+            fortress_pts += 4.0
+    else:
+        fortress_pts += 10.0  # Neutral when bank/financial omits D/E
+    if current_ratio is not None:
+        if current_ratio >= 1.5:
+            fortress_pts += 12.0
+        elif current_ratio >= 1.0:
+            fortress_pts += 8.0
+        elif current_ratio >= 0.7:
+            fortress_pts += 4.0
+    else:
+        fortress_pts += 6.0
+
+    # Pillar C: Growth & GARP Discipline (30 pts)
+    garp_pts = 0.0
+    if eps_growth_pct is not None:
+        if eps_growth_pct >= 15.0:
+            garp_pts += 12.0
+        elif eps_growth_pct >= 5.0:
+            garp_pts += 8.0
+        elif eps_growth_pct > 0:
+            garp_pts += 4.0
+    if rev_growth_pct is not None:
+        if rev_growth_pct >= 10.0:
+            garp_pts += 9.0
+        elif rev_growth_pct > 0:
+            garp_pts += 5.0
+    if peg_ratio is not None and peg_ratio > 0:
+        if peg_ratio <= 1.0:
+            garp_pts += 9.0
+        elif peg_ratio <= 1.6:
+            garp_pts += 6.0
+        elif peg_ratio <= 2.5:
+            garp_pts += 3.0
+    elif f_score >= 6:
+        garp_pts += 6.0
+
+    moat_score = max(0, min(100, int(round(moat_pts + fortress_pts + garp_pts))))
+    return f_score, moat_score
+
+
+def _is_likely_non_equity_symbol(sym: str) -> bool:
+    s = (sym or "").upper().strip()
+    if not s:
+        return True
+    if ":" in s or s.endswith("=X") or s.endswith("=F") or s.startswith("^"):
+        return True
+    if any(s.endswith(suf) for suf in ("USDT", "USDC", "BUSD", "FDUSD")):
+        return True
+    if _parse_gel_symbol(s) is not None:
+        return True
+    return False
+
+
+def _load_fundamentals_snapshot():
+    snap_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "data", "stock_fundamentals_snapshot.json")
+    if not os.path.exists(snap_path):
+        return {}
+    try:
+        with open(snap_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dict:
+    sym = (symbol or "").upper().strip()
+    now_ts = int(time.time())
+    if not sym or not SYMBOL_REGEX.match(sym):
+        raise ValueError("Invalid symbol format")
+
+    if _is_likely_non_equity_symbol(sym):
+        return {
+            "ok": True,
+            "symbol": sym,
+            "isEquity": False,
+            "source": "NON_EQUITY",
+            "stale": False,
+            "updatedAt": now_ts,
+            "currency": "USD",
+            "financialCurrency": "USD",
+            "fxRateApplied": 1.0,
+            "meta": {"shortName": sym, "quoteType": "CRYPTO_OR_FX"},
+            "current": None,
+            "points": [],
+            "trailingMultiples": [],
+        }
+
+    with _FUND_CACHE_LOCK:
+        cached = _FUND_CACHE.get(sym)
+        if not force_refresh and cached and (time.time() - cached["ts"]) < _FUND_CACHE_TTL:
+            return cached["data"]
+
+    try:
+        ts_types = [
+            "quarterlyDilutedEPS", "quarterlyBasicEPS", "quarterlyNetIncome",
+            "quarterlyTotalRevenue", "quarterlyOperatingIncome", "quarterlyEBITDA",
+            "quarterlyFreeCashFlow", "quarterlyOperatingCashFlow",
+            "quarterlyStockholdersEquity", "quarterlyTangibleBookValue",
+            "quarterlyOrdinarySharesNumber", "quarterlyTotalDebt",
+            "quarterlyCashAndCashEquivalents", "quarterlyCurrentAssets",
+            "quarterlyCurrentLiabilities", "quarterlyTotalAssets",
+            "annualDilutedEPS", "annualNetIncome", "annualTotalRevenue",
+            "annualOperatingIncome", "annualFreeCashFlow", "annualStockholdersEquity",
+            "annualOrdinarySharesNumber", "annualTotalDebt", "annualTotalAssets",
+            "trailingPeRatio", "trailingPbRatio", "trailingPsRatio", "trailingEvToEbitda",
+        ]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_qs = pool.submit(_fetch_yahoo_quote_summary, sym)
+            fut_ts = pool.submit(_fetch_yahoo_timeseries, sym, ts_types, 8)
+            qs_data = fut_qs.result()
+            ts_data = fut_ts.result()
+
+        price_sec = qs_data.get("price") or {}
+        summary_sec = qs_data.get("summaryDetail") or {}
+        stats_sec = qs_data.get("defaultKeyStatistics") or {}
+        fin_sec = qs_data.get("financialData") or {}
+        prof_sec = qs_data.get("summaryProfile") or {}
+
+        quote_type = str(price_sec.get("quoteType") or "").upper()
+        if quote_type in ("CRYPTOCURRENCY", "CURRENCY", "FUTURE", "INDEX", "ETF", "MUTUALFUND"):
+            etf_pe = _qs_raw(summary_sec, "trailingPE")
+            etf_div = _qs_raw(summary_sec, "dividendYield") or _qs_raw(summary_sec, "trailingAnnualDividendYield")
+            return {
+                "ok": True,
+                "symbol": sym,
+                "isEquity": False,
+                "source": "NON_EQUITY" if quote_type != "ETF" else "ETF_NO_BALANCE_SHEET",
+                "stale": False,
+                "updatedAt": now_ts,
+                "currency": price_sec.get("currency") or "USD",
+                "financialCurrency": "USD",
+                "fxRateApplied": 1.0,
+                "meta": {
+                    "shortName": price_sec.get("shortName") or sym,
+                    "quoteType": quote_type,
+                    "pe": round(etf_pe, 2) if etf_pe is not None else None,
+                    "dividendYieldPct": round(etf_div * 100.0, 2) if (etf_div is not None and etf_div < 1.0) else etf_div,
+                },
+                "current": None,
+                "points": [],
+                "trailingMultiples": [],
+            }
+
+        chart_currency = price_sec.get("currency") or summary_sec.get("currency") or "USD"
+        fin_currency = fin_sec.get("financialCurrency") or chart_currency
+        chart_major, chart_unit = _currency_to_major_and_unit(chart_currency)
+
+        cur_price = _qs_raw(price_sec, "regularMarketPrice") or _qs_raw(fin_sec, "currentPrice")
+        if cur_price is None:
+            q_fallback = get_single_quote(sym)
+            cur_price = q_fallback.get("price")
+
+        shares_out = _qs_raw(stats_sec, "sharesOutstanding")
+        mcap_major = _qs_raw(price_sec, "marketCap") or _qs_raw(summary_sec, "marketCap")
+        implied_chart_shares = None
+        if mcap_major and cur_price and cur_price > 0:
+            # marketCap is always in major currency (GBP for .L), while cur_price is in chart_currency (GBp)
+            implied_chart_shares = (mcap_major * chart_unit) / cur_price
+            if not shares_out or abs(implied_chart_shares - shares_out) / max(1.0, implied_chart_shares) > 0.20:
+                shares_out = implied_chart_shares
+
+        # Detect statement currency from timeseries rows if present
+        stmt_currency = fin_currency
+        for key_cand in ("quarterlyStockholdersEquity", "quarterlyNetIncome", "annualNetIncome"):
+            rows = ts_data.get(key_cand) or []
+            if rows and rows[-1].get("currencyCode"):
+                stmt_currency = rows[-1]["currencyCode"]
+                break
+
+        stmt_to_chart_fx = _get_fx_conversion_rate(stmt_currency, chart_currency)
+        major_to_chart_fx = chart_unit  # e.g. 100.0 for GBp, 1.0 for USD
+
+        # Parse annual and quarterly timeseries into date-keyed maps
+        def _extract_map(series_key: str) -> dict:
+            m = {}
+            for row in (ts_data.get(series_key) or []):
+                d = row.get("asOfDate")
+                v = _ts_row_val(row)
+                if d and v is not None:
+                    m[str(d)[:10]] = v
+            return m
+
+        q_ni = _extract_map("quarterlyNetIncome")
+        q_rev = _extract_map("quarterlyTotalRevenue")
+        q_op = _extract_map("quarterlyOperatingIncome")
+        q_fcf = _extract_map("quarterlyFreeCashFlow")
+        q_ocf = _extract_map("quarterlyOperatingCashFlow")
+        q_eq = _extract_map("quarterlyStockholdersEquity")
+        q_debt = _extract_map("quarterlyTotalDebt")
+        q_cash = _extract_map("quarterlyCashAndCashEquivalents")
+        q_ca = _extract_map("quarterlyCurrentAssets")
+        q_cl = _extract_map("quarterlyCurrentLiabilities")
+        q_ta = _extract_map("quarterlyTotalAssets")
+        q_shares = _extract_map("quarterlyOrdinarySharesNumber")
+        q_eps_raw = _extract_map("quarterlyDilutedEPS") or _extract_map("quarterlyBasicEPS")
+
+        a_ni = _extract_map("annualNetIncome")
+        a_rev = _extract_map("annualTotalRevenue")
+        a_op = _extract_map("annualOperatingIncome")
+        a_fcf = _extract_map("annualFreeCashFlow")
+        a_eq = _extract_map("annualStockholdersEquity")
+        a_debt = _extract_map("annualTotalDebt")
+        a_ta = _extract_map("annualTotalAssets")
+        a_shares = _extract_map("annualOrdinarySharesNumber")
+        a_eps_raw = _extract_map("annualDilutedEPS")
+
+        # Determine effective share count scale (handles ADRs like BABA 8x AND dual-class like BRK-B 1/1500x)
+        latest_q_shares = None
+        if q_shares:
+            latest_q_shares = q_shares[sorted(q_shares.keys())[-1]]
+        elif a_shares:
+            latest_q_shares = a_shares[sorted(a_shares.keys())[-1]]
+
+        adr_ratio = 1.0
+        ref_shares = implied_chart_shares or shares_out
+        if ref_shares and latest_q_shares and ref_shares > 0 and latest_q_shares > 0:
+            ratio_cand = latest_q_shares / ref_shares
+            if ratio_cand > 1.35:
+                adr_ratio = float(round(ratio_cand)) if abs(ratio_cand - round(ratio_cand)) <= 0.25 else ratio_cand
+            elif ratio_cand < 0.74:
+                inv_cand = ref_shares / latest_q_shares
+                if abs(inv_cand - round(inv_cand)) <= max(0.25, inv_cand * 0.05):
+                    adr_ratio = 1.0 / float(round(inv_cand))
+                else:
+                    adr_ratio = ratio_cand
+
+        def _eff_shares(raw_shares):
+            if raw_shares and raw_shares > 0:
+                return raw_shares / adr_ratio
+            return ref_shares
+
+        # Build chronological quarterly points with rolling TTM sums
+        q_dates = sorted(set(q_ni.keys()) | set(q_eq.keys()) | set(q_rev.keys()) | set(q_eps_raw.keys()))
+        a_dates = sorted(set(a_ni.keys()) | set(a_eq.keys()) | set(a_rev.keys()))
+
+        earliest_q = q_dates[0] if q_dates else "9999-99-99"
+        points = []
+
+        # 1) Historical Annual Anchor Points strictly prior to quarterly series
+        for idx, d in enumerate(a_dates):
+            if d >= earliest_q and q_dates:
+                continue
+            sh = _eff_shares(a_shares.get(d))
+            if not sh or sh <= 0:
+                continue
+            ni = a_ni.get(d)
+            rev = a_rev.get(d)
+            op = a_op.get(d)
+            fcf = a_fcf.get(d)
+            eq = a_eq.get(d)
+            debt = a_debt.get(d)
+            ta = a_ta.get(d)
+
+            eps_ttm = (ni * stmt_to_chart_fx / sh) if ni is not None else (
+                a_eps_raw[d] * stmt_to_chart_fx if d in a_eps_raw else None
+            )
+            bvps = (eq * stmt_to_chart_fx / sh) if eq is not None else None
+            fcf_ps = (fcf * stmt_to_chart_fx / sh) if fcf is not None else None
+            rev_ps = (rev * stmt_to_chart_fx / sh) if rev is not None else None
+
+            roe_pct = (ni / eq * 100.0) if (ni is not None and eq and eq > 0) else None
+            roa_pct = (ni / ta * 100.0) if (ni is not None and ta and ta > 0) else None
+            op_margin = (op / rev * 100.0) if (op is not None and rev and rev > 0) else None
+            de_ratio = (debt / eq) if (debt is not None and eq and eq > 0) else None
+
+            prev_pt = points[-1] if points else None
+            eps_growth = None
+            rev_growth = None
+            if prev_pt and prev_pt.get("epsTtm") and prev_pt["epsTtm"] > 0 and eps_ttm is not None:
+                eps_growth = ((eps_ttm - prev_pt["epsTtm"]) / abs(prev_pt["epsTtm"])) * 100.0
+            if prev_pt and prev_pt.get("revPerShareTtm") and prev_pt["revPerShareTtm"] > 0 and rev_ps is not None:
+                rev_growth = ((rev_ps - prev_pt["revPerShareTtm"]) / prev_pt["revPerShareTtm"]) * 100.0
+
+            f_sc, moat_sc = compute_fundamental_scores(
+                roe_pct=roe_pct, roa_pct=roa_pct, op_margin_pct=op_margin,
+                debt_to_equity=de_ratio, eps_ttm=eps_ttm, fcf_per_share_ttm=fcf_ps,
+                eps_growth_pct=eps_growth, rev_growth_pct=rev_growth,
+                prev_roa_pct=prev_pt.get("roaPct") if prev_pt else None,
+                prev_debt_to_equity=prev_pt.get("debtToEquity") if prev_pt else None,
+                prev_op_margin_pct=prev_pt.get("operatingMarginPct") if prev_pt else None,
+                prev_shares=prev_pt.get("_shares") if prev_pt else None,
+                cur_shares=sh,
+            )
+
+            points.append({
+                "time": _date_to_ts(d),
+                "date": d,
+                "epsTtm": round(eps_ttm, 4) if eps_ttm is not None else None,
+                "bvps": round(bvps, 4) if bvps is not None else None,
+                "fcfPerShareTtm": round(fcf_ps, 4) if fcf_ps is not None else None,
+                "revPerShareTtm": round(rev_ps, 4) if rev_ps is not None else None,
+                "roePct": round(roe_pct, 2) if roe_pct is not None else None,
+                "roaPct": round(roa_pct, 2) if roa_pct is not None else None,
+                "operatingMarginPct": round(op_margin, 2) if op_margin is not None else None,
+                "debtToEquity": round(de_ratio, 3) if de_ratio is not None else None,
+                "currentRatio": None,
+                "epsGrowthPct": round(eps_growth, 2) if eps_growth is not None else None,
+                "revGrowthPct": round(rev_growth, 2) if rev_growth is not None else None,
+                "piotroskiFScore": f_sc,
+                "moatScore": moat_sc,
+                "_shares": sh,
+            })
+
+        # 2) Rolling Quarterly TTM Points
+        def _rolling_ttm(val_map: dict, idx_pos: int, fallback_annual_map: dict = None):
+            window = [val_map.get(q_dates[k]) for k in range(max(0, idx_pos - 3), idx_pos + 1)]
+            valid = [x for x in window if x is not None]
+            if not valid:
+                return None
+            if len(valid) == 4:
+                return sum(valid)
+            # Scale partial quarterly window if fewer than 4 quarters available, or blend with latest annual
+            if fallback_annual_map:
+                d_cur = q_dates[idx_pos]
+                prior_annuals = [ad for ad in a_dates if ad <= d_cur and ad in fallback_annual_map]
+                if prior_annuals:
+                    return fallback_annual_map[prior_annuals[-1]]
+            return sum(valid) * (4.0 / len(valid))
+
+        for i, d in enumerate(q_dates):
+            sh = _eff_shares(q_shares.get(d))
+            if not sh or sh <= 0:
+                continue
+            ni_ttm = _rolling_ttm(q_ni, i, a_ni)
+            rev_ttm = _rolling_ttm(q_rev, i, a_rev)
+            op_ttm = _rolling_ttm(q_op, i, a_op)
+            fcf_ttm = _rolling_ttm(q_fcf, i, a_fcf)
+            if fcf_ttm is None:
+                fcf_ttm = _rolling_ttm(q_ocf, i)
+
+            eq = q_eq.get(d)
+            debt = q_debt.get(d)
+            cash = q_cash.get(d)
+            ca = q_ca.get(d)
+            cl = q_cl.get(d)
+            ta = q_ta.get(d)
+
+            eps_ttm = (ni_ttm * stmt_to_chart_fx / sh) if ni_ttm is not None else None
+            if eps_ttm is None and d in q_eps_raw:
+                eps_w = [q_eps_raw.get(q_dates[k]) for k in range(max(0, i - 3), i + 1) if q_eps_raw.get(q_dates[k]) is not None]
+                if eps_w:
+                    eps_ttm = sum(eps_w) * (4.0 / len(eps_w)) * stmt_to_chart_fx
+
+            bvps = (eq * stmt_to_chart_fx / sh) if eq is not None else None
+            fcf_ps = (fcf_ttm * stmt_to_chart_fx / sh) if fcf_ttm is not None else None
+            rev_ps = (rev_ttm * stmt_to_chart_fx / sh) if rev_ttm is not None else None
+            net_cash_ps = ((cash - (debt or 0.0)) * stmt_to_chart_fx / sh) if cash is not None else None
+
+            roe_pct = (ni_ttm / eq * 100.0) if (ni_ttm is not None and eq and eq > 0) else None
+            roa_pct = (ni_ttm / ta * 100.0) if (ni_ttm is not None and ta and ta > 0) else None
+            op_margin = (op_ttm / rev_ttm * 100.0) if (op_ttm is not None and rev_ttm and rev_ttm > 0) else None
+            de_ratio = (debt / eq) if (debt is not None and eq and eq > 0) else None
+            cur_ratio = (ca / cl) if (ca is not None and cl and cl > 0) else None
+
+            # Compare YoY (4 quarters prior) if available, else previous point
+            yoy_ref = points[i - 4] if i >= 4 and len(points) >= 4 else (points[-1] if points else None)
+            prev_pt = points[-1] if points else None
+            eps_growth = None
+            rev_growth = None
+            if yoy_ref and yoy_ref.get("epsTtm") and yoy_ref["epsTtm"] > 0 and eps_ttm is not None:
+                eps_growth = ((eps_ttm - yoy_ref["epsTtm"]) / abs(yoy_ref["epsTtm"])) * 100.0
+            if yoy_ref and yoy_ref.get("revPerShareTtm") and yoy_ref["revPerShareTtm"] > 0 and rev_ps is not None:
+                rev_growth = ((rev_ps - yoy_ref["revPerShareTtm"]) / yoy_ref["revPerShareTtm"]) * 100.0
+
+            f_sc, moat_sc = compute_fundamental_scores(
+                roe_pct=roe_pct, roa_pct=roa_pct, op_margin_pct=op_margin,
+                debt_to_equity=de_ratio, current_ratio=cur_ratio,
+                eps_ttm=eps_ttm, fcf_per_share_ttm=fcf_ps,
+                eps_growth_pct=eps_growth, rev_growth_pct=rev_growth,
+                prev_roa_pct=prev_pt.get("roaPct") if prev_pt else None,
+                prev_debt_to_equity=prev_pt.get("debtToEquity") if prev_pt else None,
+                prev_current_ratio=prev_pt.get("currentRatio") if prev_pt else None,
+                prev_op_margin_pct=prev_pt.get("operatingMarginPct") if prev_pt else None,
+                prev_shares=prev_pt.get("_shares") if prev_pt else None,
+                cur_shares=sh,
+            )
+
+            points.append({
+                "time": _date_to_ts(d),
+                "date": d,
+                "epsTtm": round(eps_ttm, 4) if eps_ttm is not None else None,
+                "bvps": round(bvps, 4) if bvps is not None else None,
+                "fcfPerShareTtm": round(fcf_ps, 4) if fcf_ps is not None else None,
+                "revPerShareTtm": round(rev_ps, 4) if rev_ps is not None else None,
+                "netCashPerShare": round(net_cash_ps, 4) if net_cash_ps is not None else None,
+                "roePct": round(roe_pct, 2) if roe_pct is not None else None,
+                "roaPct": round(roa_pct, 2) if roa_pct is not None else None,
+                "operatingMarginPct": round(op_margin, 2) if op_margin is not None else None,
+                "debtToEquity": round(de_ratio, 3) if de_ratio is not None else None,
+                "currentRatio": round(cur_ratio, 2) if cur_ratio is not None else None,
+                "epsGrowthPct": round(eps_growth, 2) if eps_growth is not None else None,
+                "revGrowthPct": round(rev_growth, 2) if rev_growth is not None else None,
+                "piotroskiFScore": f_sc,
+                "moatScore": moat_sc,
+                "_shares": sh,
+            })
+
+        for pt in points:
+            pt.pop("_shares", None)
+        points.sort(key=lambda x: x["time"])
+
+        # Parse trailing multiples snapshots (PE, PB, PS, EV/EBITDA)
+        pe_map = _extract_map("trailingPeRatio")
+        pb_map = _extract_map("trailingPbRatio")
+        ps_map = _extract_map("trailingPsRatio")
+        ev_map = _extract_map("trailingEvToEbitda")
+        m_dates = sorted(set(pe_map.keys()) | set(pb_map.keys()) | set(ps_map.keys()) | set(ev_map.keys()))
+        trailing_multiples = [
+            {
+                "time": _date_to_ts(d),
+                "date": d,
+                "pe": round(pe_map[d], 3) if d in pe_map else None,
+                "pb": round(pb_map[d], 3) if d in pb_map else None,
+                "ps": round(ps_map[d], 3) if d in ps_map else None,
+                "evToEbitda": round(ev_map[d], 3) if d in ev_map else None,
+            }
+            for d in m_dates
+        ]
+
+        # Build authoritative `current` summary combining quoteSummary + normalized timeseries
+        last_pt = points[-1] if points else {}
+        last_tm = trailing_multiples[-1] if trailing_multiples else {}
+
+        qs_pe = _qs_raw(summary_sec, "trailingPE") or last_tm.get("pe")
+        qs_fwd_pe = _qs_raw(summary_sec, "forwardPE") or _qs_raw(stats_sec, "forwardPE")
+        qs_eps = _qs_raw(stats_sec, "trailingEps")
+        # Yahoo quoteSummary trailingEps is in major currency (e.g. GBP for .L, USD for US)
+        eps_ttm_cur = None
+        if qs_eps is not None:
+            eps_ttm_cur = qs_eps * major_to_chart_fx
+        elif cur_price and qs_pe and qs_pe > 0:
+            eps_ttm_cur = cur_price / qs_pe
+        elif last_pt.get("epsTtm") is not None:
+            eps_ttm_cur = last_pt["epsTtm"]
+
+        qs_fwd_eps = _qs_raw(stats_sec, "forwardEps")
+        fwd_eps_cur = (qs_fwd_eps * major_to_chart_fx) if qs_fwd_eps is not None else None
+
+        # BVPS: prefer normalized timeseries equity/shares (or quoteSummary bookValue converted from fin_currency -> chart_currency)
+        bvps_cur = last_pt.get("bvps")
+        qs_bv = _qs_raw(stats_sec, "bookValue")
+        if bvps_cur is None and qs_bv is not None:
+            bvps_cur = qs_bv * _get_fx_conversion_rate(fin_currency, chart_currency)
+
+        fcf_ps_cur = last_pt.get("fcfPerShareTtm")
+        qs_fcf = _qs_raw(fin_sec, "freeCashflow")
+        if fcf_ps_cur is None and qs_fcf is not None and shares_out and shares_out > 0:
+            fcf_ps_cur = (qs_fcf * _get_fx_conversion_rate(fin_currency, chart_currency)) / shares_out
+
+        pe_cur = (cur_price / eps_ttm_cur) if (cur_price and eps_ttm_cur and eps_ttm_cur > 0) else qs_pe
+        pb_cur = (cur_price / bvps_cur) if (cur_price and bvps_cur and bvps_cur > 0) else last_tm.get("pb")
+        pfcf_cur = (cur_price / fcf_ps_cur) if (cur_price and fcf_ps_cur and fcf_ps_cur > 0) else None
+        ps_cur = _qs_raw(summary_sec, "priceToSalesTrailing12Months") or last_tm.get("ps")
+        ev_ebitda_cur = _qs_raw(stats_sec, "enterpriseToEbitda") or last_tm.get("evToEbitda")
+
+        roe_cur = (_qs_raw(fin_sec, "returnOnEquity") * 100.0) if _qs_raw(fin_sec, "returnOnEquity") is not None else last_pt.get("roePct")
+        roa_cur = (_qs_raw(fin_sec, "returnOnAssets") * 100.0) if _qs_raw(fin_sec, "returnOnAssets") is not None else last_pt.get("roaPct")
+        op_m_cur = (_qs_raw(fin_sec, "operatingMargins") * 100.0) if _qs_raw(fin_sec, "operatingMargins") is not None else last_pt.get("operatingMarginPct")
+        de_raw = _qs_raw(fin_sec, "debtToEquity")
+        de_cur = (de_raw / 100.0) if de_raw is not None else last_pt.get("debtToEquity")
+        cur_ratio_cur = _qs_raw(fin_sec, "currentRatio") or last_pt.get("currentRatio")
+
+        eps_g_raw = _qs_raw(fin_sec, "earningsGrowth") or _qs_raw(stats_sec, "earningsQuarterlyGrowth")
+        eps_g_cur = (eps_g_raw * 100.0) if eps_g_raw is not None else last_pt.get("epsGrowthPct")
+        rev_g_raw = _qs_raw(fin_sec, "revenueGrowth")
+        rev_g_cur = (rev_g_raw * 100.0) if rev_g_raw is not None else last_pt.get("revGrowthPct")
+
+        peg_cur = _qs_raw(stats_sec, "pegRatio")
+        if peg_cur is None and pe_cur and pe_cur > 0 and eps_g_cur and eps_g_cur > 0:
+            peg_cur = pe_cur / eps_g_cur
+
+        div_y_raw = _qs_raw(summary_sec, "dividendYield") or _qs_raw(summary_sec, "trailingAnnualDividendYield")
+        div_y_cur = (div_y_raw * 100.0) if (div_y_raw is not None and div_y_raw < 1.0) else div_y_raw
+
+        f_cur, moat_cur = compute_fundamental_scores(
+            roe_pct=roe_cur, roa_pct=roa_cur, op_margin_pct=op_m_cur,
+            debt_to_equity=de_cur, current_ratio=cur_ratio_cur,
+            eps_ttm=eps_ttm_cur, fcf_per_share_ttm=fcf_ps_cur,
+            eps_growth_pct=eps_g_cur, rev_growth_pct=rev_g_cur,
+            peg_ratio=peg_cur,
+        )
+
+        # Intrinsic Value benchmarks
+        graham_num = math.sqrt(22.5 * eps_ttm_cur * bvps_cur) if (eps_ttm_cur and eps_ttm_cur > 0 and bvps_cur and bvps_cur > 0) else None
+        g_clamped = max(0.0, min(18.0, float(eps_g_cur or 7.0)))
+        base_cf = eps_ttm_cur
+        if fcf_ps_cur is not None and fcf_ps_cur > 0 and eps_ttm_cur is not None and eps_ttm_cur > 0:
+            base_cf = 0.6 * eps_ttm_cur + 0.4 * fcf_ps_cur
+        elif fcf_ps_cur is not None and fcf_ps_cur > 0 and (eps_ttm_cur is None or eps_ttm_cur <= 0):
+            base_cf = fcf_ps_cur
+        dcf_fair = (base_cf * (8.5 + 2.0 * g_clamped) * (4.4 / 4.8)) if (base_cf and base_cf > 0) else None
+
+        pe_hist_vals = [x["pe"] for x in trailing_multiples if x.get("pe") and 2.0 < x["pe"] < 120.0]
+        hist_mean_pe = (sum(pe_hist_vals) / len(pe_hist_vals)) if pe_hist_vals else (min(28.0, max(12.0, pe_cur)) if (pe_cur and pe_cur > 0) else 18.0)
+        hist_pe_fair = (eps_ttm_cur * hist_mean_pe) if (eps_ttm_cur and eps_ttm_cur > 0) else None
+
+        # Adaptive composite fair value (higher Graham weight for banks/asset-heavy, higher DCF+HistPE for asset-light tech)
+        sector = str(prof_sec.get("sector") or "")
+        is_financial = "financial" in sector.lower() or "bank" in str(prof_sec.get("industry") or "").lower() or (pb_cur is not None and pb_cur < 3.5 and (fcf_ps_cur is None or fcf_ps_cur <= 0))
+        comp_parts = []
+        if graham_num is not None:
+            comp_parts.append((graham_num, 0.55 if is_financial else 0.15))
+        if dcf_fair is not None:
+            comp_parts.append((dcf_fair, 0.20 if is_financial else 0.50))
+        if hist_pe_fair is not None:
+            comp_parts.append((hist_pe_fair, 0.25 if is_financial else 0.35))
+        if comp_parts:
+            w_sum = sum(w for _, w in comp_parts)
+            comp_fair = sum(v * w for v, w in comp_parts) / w_sum
+        else:
+            comp_fair = None
+
+        current_summary = {
+            "price": round(cur_price, 4) if cur_price is not None else None,
+            "epsTtm": round(eps_ttm_cur, 4) if eps_ttm_cur is not None else None,
+            "forwardEps": round(fwd_eps_cur, 4) if fwd_eps_cur is not None else None,
+            "bvps": round(bvps_cur, 4) if bvps_cur is not None else None,
+            "fcfPerShareTtm": round(fcf_ps_cur, 4) if fcf_ps_cur is not None else None,
+            "pe": round(pe_cur, 2) if pe_cur is not None else None,
+            "forwardPe": round(qs_fwd_pe, 2) if qs_fwd_pe is not None else None,
+            "pb": round(pb_cur, 2) if pb_cur is not None else None,
+            "pfcf": round(pfcf_cur, 2) if pfcf_cur is not None else None,
+            "ps": round(ps_cur, 2) if ps_cur is not None else None,
+            "evToEbitda": round(ev_ebitda_cur, 2) if ev_ebitda_cur is not None else None,
+            "pegRatio": round(peg_cur, 2) if peg_cur is not None else None,
+            "roePct": round(roe_cur, 2) if roe_cur is not None else None,
+            "roaPct": round(roa_cur, 2) if roa_cur is not None else None,
+            "operatingMarginPct": round(op_m_cur, 2) if op_m_cur is not None else None,
+            "debtToEquity": round(de_cur, 3) if de_cur is not None else None,
+            "netCashPerShare": last_pt.get("netCashPerShare"),
+            "currentRatio": round(cur_ratio_cur, 2) if cur_ratio_cur is not None else None,
+            "dividendYieldPct": round(div_y_cur, 2) if div_y_cur is not None else None,
+            "epsGrowthPct": round(eps_g_cur, 2) if eps_g_cur is not None else None,
+            "revGrowthPct": round(rev_g_cur, 2) if rev_g_cur is not None else None,
+            "piotroskiFScore": f_cur,
+            "moatScore": moat_cur,
+            "grahamNumber": round(graham_num, 2) if graham_num is not None else None,
+            "dcfFairValue": round(dcf_fair, 2) if dcf_fair is not None else None,
+            "histMeanPe": round(hist_mean_pe, 2) if hist_mean_pe is not None else None,
+            "histMeanPeFairValue": round(hist_pe_fair, 2) if hist_pe_fair is not None else None,
+            "compositeFairValue": round(comp_fair, 2) if comp_fair is not None else None,
+        }
+
+        payload = {
+            "ok": True,
+            "symbol": sym,
+            "isEquity": True,
+            "source": "YAHOO_FUNDAMENTALS",
+            "stale": False,
+            "updatedAt": now_ts,
+            "currency": chart_currency,
+            "financialCurrency": stmt_currency,
+            "fxRateApplied": round(stmt_to_chart_fx, 6),
+            "meta": {
+                "shortName": price_sec.get("shortName") or price_sec.get("longName") or sym,
+                "sector": sector,
+                "industry": prof_sec.get("industry") or "",
+                "quoteType": quote_type or "EQUITY",
+                "price": cur_price,
+                "marketCap": mcap_major,
+                "sharesOutstanding": shares_out,
+                "adrRatio": adr_ratio,
+            },
+            "current": current_summary,
+            "points": points,
+            "trailingMultiples": trailing_multiples,
+        }
+
+        with _FUND_CACHE_LOCK:
+            _FUND_CACHE[sym] = {"ts": time.time(), "data": payload}
+        return payload
+
+    except Exception as exc:
+        with _FUND_CACHE_LOCK:
+            cached = _FUND_CACHE.get(sym)
+            if cached:
+                stale_copy = dict(cached["data"])
+                stale_copy["stale"] = True
+                stale_copy["source"] = "YAHOO_FUNDAMENTALS_STALE_CACHE"
+                stale_copy["warning"] = str(exc)
+                return stale_copy
+
+        snap = _load_fundamentals_snapshot()
+        stocks_snap = snap.get("stocks") or {}
+        if sym in stocks_snap:
+            s_entry = dict(stocks_snap[sym])
+            s_entry["ok"] = True
+            s_entry["stale"] = True
+            s_entry["source"] = "FUNDAMENTALS_SNAPSHOT"
+            s_entry["warning"] = str(exc)
+            return s_entry
+
+        return {
+            "ok": False,
+            "symbol": sym,
+            "isEquity": True,
+            "source": "UNAVAILABLE",
+            "stale": False,
+            "updatedAt": now_ts,
+            "points": [],
+            "trailingMultiples": [],
+            "current": None,
+            "error": str(exc),
+        }
+
+
+_MACRO_BUFFETT_LOCK = threading.Lock()
+_MACRO_BUFFETT_CACHE = {"data": None, "ts": 0.0}
+_MACRO_BUFFETT_TTL = 12 * 3600.0
+
+# Official BEA US Nominal GDP annual/quarterly anchors (in USD Trillions) for smooth interpolation
+_US_GDP_ANCHORS = [
+    ("2015-07-01", 18.295), ("2016-07-01", 18.805), ("2017-07-01", 19.612),
+    ("2018-07-01", 20.657), ("2019-07-01", 21.540), ("2020-07-01", 21.354),
+    ("2021-07-01", 23.726), ("2022-07-01", 26.055), ("2023-07-01", 27.812),
+    ("2024-07-01", 29.298), ("2025-07-01", 30.770), ("2026-07-01", 32.150),
+]
+
+
+def _fetch_worldbank_us_gdp() -> list:
+    anchors = {_date_to_ts(d): v * 1e12 for d, v in _US_GDP_ANCHORS}
+    try:
+        url = "https://api.worldbank.org/v2/country/USA/indicator/NY.GDP.MKTP.CD?format=json&per_page=20"
+        req = urllib.request.Request(url, headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=5.0, context=_get_ssl_context()) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        if isinstance(payload, list) and len(payload) > 1 and isinstance(payload[1], list):
+            for row in payload[1]:
+                yr = row.get("date")
+                val = row.get("value")
+                if yr and val and float(val) > 0:
+                    ts = _date_to_ts(f"{yr}-07-01")
+                    if ts > 0:
+                        anchors[ts] = float(val)
+    except Exception:
+        pass
+    return sorted(anchors.items(), key=lambda x: x[0])
+
+
+def _interpolate_gdp_at(ts: int, gdp_anchors: list) -> float:
+    if not gdp_anchors:
+        return 30.77e12
+    if ts <= gdp_anchors[0][0]:
+        return gdp_anchors[0][1]
+    if ts >= gdp_anchors[-1][0]:
+        # Extrapolate modestly at ~4.5% nominal annual GDP growth beyond latest anchor
+        dt_years = (ts - gdp_anchors[-1][0]) / (365.25 * 86400.0)
+        return gdp_anchors[-1][1] * ((1.045) ** min(2.0, dt_years))
+    for i in range(1, len(gdp_anchors)):
+        t0, v0 = gdp_anchors[i - 1]
+        t1, v1 = gdp_anchors[i]
+        if t0 <= ts <= t1:
+            frac = (ts - t0) / max(1, t1 - t0)
+            return v0 + frac * (v1 - v0)
+    return gdp_anchors[-1][1]
+
+
+def get_macro_buffett_data(force_refresh: bool = False) -> dict:
+    now_ts = int(time.time())
+    with _MACRO_BUFFETT_LOCK:
+        if not force_refresh and _MACRO_BUFFETT_CACHE["data"] is not None and (time.time() - _MACRO_BUFFETT_CACHE["ts"]) < _MACRO_BUFFETT_TTL:
+            return _MACRO_BUFFETT_CACHE["data"]
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_w5000 = pool.submit(_fetch_yahoo_chart, "^W5000", "1d", "10y")
+            fut_gdp = pool.submit(_fetch_worldbank_us_gdp)
+            w5000_raw = fut_w5000.result()
+            gdp_anchors = fut_gdp.result()
+
+        candles, _, _ = _extract_yahoo_raw_candles(w5000_raw)
+        if not candles:
+            raise ValueError("No Wilshire 5000 (^W5000) candles returned")
+
+        # Wilshire 5000 Full Cap Index: ~1.04 Billion USD per index point
+        pts = []
+        times = []
+        ratios = []
+        for ts, _o, _h, _l, c, _v in candles:
+            if c is None or c <= 0:
+                continue
+            mkt_cap_usd = float(c) * 1.04e9
+            gdp_usd = _interpolate_gdp_at(int(ts), gdp_anchors)
+            ratio_pct = (mkt_cap_usd / gdp_usd) * 100.0
+            times.append(float(ts))
+            ratios.append(ratio_pct)
+            pts.append({
+                "time": int(ts),
+                "date": datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%d"),
+                "marketCapTrillions": round(mkt_cap_usd / 1e12, 3),
+                "gdpTrillions": round(gdp_usd / 1e12, 3),
+                "buffettRatioPct": round(ratio_pct, 2),
+            })
+
+        # Compute exponential secular trendline over the sample (OLS on log(ratio) vs time)
+        n = len(pts)
+        if n >= 30:
+            t_min = times[0]
+            xs = [(t - t_min) / (365.25 * 86400.0) for t in times]
+            ys = [math.log(max(10.0, r)) for r in ratios]
+            mx = sum(xs) / n
+            my = sum(ys) / n
+            denom = sum((x - mx) ** 2 for x in xs) or 1.0
+            slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / denom
+            intercept = my - slope * mx
+            for i, p in enumerate(pts):
+                trend_val = math.exp(intercept + slope * xs[i])
+                detrend_pct = ((p["buffettRatioPct"] - trend_val) / trend_val) * 100.0
+                p["trendPct"] = round(trend_val, 2)
+                p["detrendedPct"] = round(detrend_pct, 2)
+        else:
+            for p in pts:
+                p["trendPct"] = p["buffettRatioPct"]
+                p["detrendedPct"] = 0.0
+
+        latest = pts[-1]
+        r_now = latest["buffettRatioPct"]
+        det_now = latest["detrendedPct"]
+        if r_now < 85.0:
+            regime = "SIGNIFICANTLY_UNDERVALUED"
+        elif r_now <= 115.0:
+            regime = "FAIR_VALUE"
+        elif r_now <= 155.0:
+            regime = "MODESTLY_OVERVALUED"
+        else:
+            regime = "STRONGLY_OVERVALUED"
+
+        if det_now <= -15.0:
+            det_regime = "UNDERVALUED_VS_TREND"
+        elif det_now <= 10.0:
+            det_regime = "ON_TREND"
+        else:
+            det_regime = "ABOVE_TREND"
+
+        payload = {
+            "ok": True,
+            "symbol": "US_MACRO_BUFFETT",
+            "source": "WILSHIRE5000_WORLDBANK",
+            "stale": False,
+            "updatedAt": now_ts,
+            "count": len(pts),
+            "summary": {
+                "date": latest["date"],
+                "buffettRatioPct": latest["buffettRatioPct"],
+                "trendPct": latest["trendPct"],
+                "detrendedPct": latest["detrendedPct"],
+                "marketCapTrillions": latest["marketCapTrillions"],
+                "gdpTrillions": latest["gdpTrillions"],
+                "regime": regime,
+                "detrendedRegime": det_regime,
+            },
+            "points": pts,
+        }
+        with _MACRO_BUFFETT_LOCK:
+            _MACRO_BUFFETT_CACHE["data"] = payload
+            _MACRO_BUFFETT_CACHE["ts"] = time.time()
+        return payload
+
+    except Exception as exc:
+        with _MACRO_BUFFETT_LOCK:
+            if _MACRO_BUFFETT_CACHE["data"] is not None:
+                stale_data = dict(_MACRO_BUFFETT_CACHE["data"])
+                stale_data["stale"] = True
+                stale_data["source"] = "MACRO_BUFFETT_STALE_CACHE"
+                stale_data["warning"] = str(exc)
+                return stale_data
+
+        snap = _load_fundamentals_snapshot()
+        macro_snap = snap.get("macro_buffett")
+        if macro_snap and macro_snap.get("points"):
+            out = dict(macro_snap)
+            out["ok"] = True
+            out["stale"] = True
+            out["source"] = "MACRO_BUFFETT_SNAPSHOT"
+            out["warning"] = str(exc)
+            return out
+
+        return {
+            "ok": False,
+            "symbol": "US_MACRO_BUFFETT",
+            "source": "UNAVAILABLE",
+            "stale": False,
+            "updatedAt": now_ts,
+            "count": 0,
+            "summary": None,
+            "points": [],
+            "error": str(exc),
+        }
+
+
 def app(environ, start_response):
     query = environ.get("QUERY_STRING", "")
+    path_info = (environ.get("PATH_INFO") or "").rstrip("/")
     method = environ.get("REQUEST_METHOD", "GET").upper()
     cors_headers = build_cors_headers(environ, "GET, HEAD, OPTIONS")
 
@@ -689,6 +1827,42 @@ def app(environ, start_response):
 
     qs = parse_qs(query)
     try:
+        force_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+
+        if "macro_buffett" in qs or path_info.endswith("/api/macro/buffett"):
+            data = get_macro_buffett_data(force_refresh=force_refresh)
+            status = 200 if data.get("ok") else 502
+            return wsgi_json_response(
+                start_response,
+                status,
+                data if method == "GET" else b"",
+                cors_headers=cors_headers,
+                extra_headers=[("Cache-Control", "public, max-age=1800, s-maxage=3600, stale-while-revalidate=86400")],
+            )
+
+        fund_sym = qs.get("fundamentals", [None])[0]
+        if not fund_sym and path_info.endswith("/api/fundamentals"):
+            fund_sym = qs.get("symbol", [None])[0]
+        if fund_sym:
+            fund_sym = fund_sym.strip().upper()
+            if not SYMBOL_REGEX.match(fund_sym):
+                return wsgi_json_response(
+                    start_response,
+                    400,
+                    {"error": "Invalid symbol format"},
+                    cors_headers=cors_headers,
+                    extra_headers=[("Cache-Control", "no-store")],
+                )
+            data = get_stock_fundamentals_data(fund_sym, force_refresh=force_refresh)
+            status = 200 if data.get("ok") else 502
+            return wsgi_json_response(
+                start_response,
+                status,
+                data if method == "GET" else b"",
+                cors_headers=cors_headers,
+                extra_headers=[("Cache-Control", "public, max-age=900, s-maxage=3600, stale-while-revalidate=86400")],
+            )
+
         if "quote" in qs:
             raw_quote = qs.get("quote", [""])[0]
             symbols = [s.strip().upper() for s in raw_quote.split(",") if s.strip()]
