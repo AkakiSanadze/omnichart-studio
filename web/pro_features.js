@@ -64,6 +64,7 @@
       this.setupBackupRestore();
       this.setupSmartAlerts();
       this.setupMarketScreener();
+      this.setupPredictionMarkets();
       this.setupTradingJournal();
       this.setupCommandPalette();
       this.setupTimezoneAndTools();
@@ -712,6 +713,237 @@
       if (tfSelect) tfSelect.addEventListener('change', runScan);
     },
 
+    // --- 3b. Prediction Markets Screener (Polymarket & Kalshi) ---
+    setupPredictionMarkets() {
+      this._predictionMarkets = [];
+      this._predLoadedAt = 0;
+
+      const provEl = document.getElementById('pred-provider');
+      const catEl = document.getElementById('pred-category');
+      const sortEl = document.getElementById('pred-sort');
+      const searchEl = document.getElementById('pred-search-input');
+      const btnRefresh = document.getElementById('btn-pred-refresh');
+      const btnSplit = document.getElementById('btn-pred-split-active');
+      const tbody = document.getElementById('tbody-predictions');
+
+      if (!tbody) return;
+
+      let searchTimer = null;
+      provEl?.addEventListener('change', () => this.loadPredictionMarkets(false));
+      catEl?.addEventListener('change', () => this.loadPredictionMarkets(false));
+      sortEl?.addEventListener('change', () => this.loadPredictionMarkets(false));
+      searchEl?.addEventListener('input', () => {
+        if (searchTimer) clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => this.loadPredictionMarkets(false), 260);
+      });
+      btnRefresh?.addEventListener('click', () => this.loadPredictionMarkets(true));
+
+      btnSplit?.addEventListener('click', () => {
+        const list = this._predictionMarkets || [];
+        const activeSym = this.app?.state?.panes?.[this.app.state.activeSlotIndex]?.options?.symbol || 'BTCUSDT';
+        const isPredActive = this.app?.isPredictionSymbol?.(activeSym);
+        const topPred = list[0];
+        if (!topPred) {
+          this.app?.showToast?.('ჯერ ჩატვირთეთ პრედიქშენ მარკეტები', 'warn');
+          return;
+        }
+        const panes = this.app?.state?.panes;
+        if (panes && panes[1] && typeof this.app?.setLayout === 'function') {
+          if (isPredActive && panes[0]) {
+            panes[1].options.symbol = activeSym;
+            panes[0].options.symbol = 'BTCUSDT';
+          } else {
+            panes[1].options.symbol = topPred.symbol;
+          }
+          panes[1].options.interval = '1h';
+          this.app.setLayout('2x1');
+          this.app.saveWorkspaceState?.();
+          this.app?.showToast?.(`🪟 Split 2x1: ${panes[0].options.symbol} vs ${panes[1].options.symbol}`, 'success', 3000);
+        }
+      });
+
+      tbody.addEventListener('click', async (e) => {
+        const btn = e.target.closest('button[data-pred-action]');
+        const row = e.target.closest('tr[data-pred-symbol]');
+        if (!row) return;
+        const sym = row.dataset.predSymbol;
+        const meta = (this._predictionMarkets || []).find(m => m.symbol === sym) || window.OmniPredictionMeta?.[sym];
+        if (!sym) return;
+
+        const action = btn ? btn.dataset.predAction : 'chart';
+        if (action === 'chart') {
+          this.app?.switchSymbolOnActivePane?.(sym, '1h');
+          this.app?.showToast?.(`🎲 ჩარტზე გახსნილია: ${meta?.question || sym}`, 'success', 2500);
+        } else if (action === 'watch') {
+          const already = (this.app?.state?.watchlist || []).some(w => w.symbol.toUpperCase() === sym.toUpperCase());
+          try {
+            if (already) {
+              await this.app.apiFetch(`/api/watchlist?symbol=${encodeURIComponent(sym)}`, { method: 'DELETE' });
+              this.app.showToast?.(`წაშლილია Watchlist-იდან: ${sym}`, 'info', 1800);
+            } else {
+              await this.app.apiFetch('/api/watchlist', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  symbol: sym,
+                  displayName: meta?.question || sym,
+                  category: 'PREDICTIONS',
+                  source: meta?.provider || 'POLYMARKET'
+                })
+              });
+              this.app.showToast?.(`⭐ დამატებულია Watchlist-ში: ${sym}`, 'success', 2200);
+            }
+            await this.app?.loadWatchlist?.();
+            this.renderPredictionMarketsTable(this._predictionMarkets || []);
+          } catch (err) {
+            this.app?.showToast?.('Watchlist განახლება ვერ მოხერხდა', 'error');
+          }
+        } else if (action === 'buy-yes') {
+          this.app?.openQuickOrderDialog?.(sym, 'BUY', meta?.yesPct ?? 50);
+          this.app?.showToast?.(`🟢 YES Order: ${sym} @ ${meta?.yesPct ?? 50}%`, 'info', 2200);
+        } else if (action === 'buy-no') {
+          this.app?.openQuickOrderDialog?.(sym, 'SELL', meta?.yesPct ?? 50);
+          this.app?.showToast?.(`🔴 NO / Short YES Order: ${sym} @ ${meta?.yesPct ?? 50}%`, 'info', 2200);
+        } else if (action === 'alert') {
+          const curPct = Number(meta?.yesPct || 50);
+          const target = curPct >= 85 ? Math.max(5, +(curPct - 5).toFixed(1)) : Math.min(99, +(curPct + 5).toFixed(1));
+          this.app?.openCreateAlertDialog?.(sym, target);
+        }
+      });
+    },
+
+    async loadPredictionMarkets(forceRefresh = false) {
+      const tbody = document.getElementById('tbody-predictions');
+      const statusEl = document.getElementById('pred-status-text');
+      const btnRefresh = document.getElementById('btn-pred-refresh');
+      if (!tbody) return;
+
+      const now = Date.now();
+      const prov = document.getElementById('pred-provider')?.value || 'all';
+      const cat = document.getElementById('pred-category')?.value || 'all';
+      const sort = document.getElementById('pred-sort')?.value || 'volume';
+      const q = (document.getElementById('pred-search-input')?.value || '').trim();
+      const querySig = `${prov}|${cat}|${sort}|${q}`;
+
+      if (!forceRefresh && this._predQuerySig === querySig && (now - (this._predLoadedAt || 0)) < 25000 && this._predictionMarkets?.length) {
+        this.renderPredictionMarketsTable(this._predictionMarkets);
+        return;
+      }
+
+      if (btnRefresh) {
+        btnRefresh.disabled = true;
+        btnRefresh.textContent = '⏳ Loading...';
+      }
+      if (statusEl) statusEl.textContent = 'იტვირთება Polymarket & Kalshi მონაცემები...';
+      if (!this._predictionMarkets?.length) {
+        tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">⏳ იტვირთება Polymarket &amp; Kalshi ბაზრები...</td></tr>';
+      }
+
+      try {
+        const url = `/api/predictions?action=list&provider=${encodeURIComponent(prov)}&category=${encodeURIComponent(cat)}&sort=${encodeURIComponent(sort)}&q=${encodeURIComponent(q)}&limit=80${forceRefresh ? '&refresh=1' : ''}`;
+        const resp = await this.app.apiFetch(url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        const markets = Array.isArray(data?.markets) ? data.markets : [];
+
+        this._predictionMarkets = markets;
+        this._predLoadedAt = Date.now();
+        this._predQuerySig = querySig;
+
+        window.OmniPredictionMeta = window.OmniPredictionMeta || {};
+        markets.forEach(m => {
+          if (m && m.symbol) window.OmniPredictionMeta[m.symbol.toUpperCase()] = m;
+        });
+
+        this.renderPredictionMarketsTable(markets);
+        if (statusEl) {
+          const total = data?.totalMatched ?? markets.length;
+          statusEl.textContent = `ნაპოვნია ${markets.length} / ${total} კონტრაქტი • შკალა: 0–100%`;
+        }
+      } catch (err) {
+        console.error('Prediction markets load error:', err);
+        tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 1.5rem;">⚠️ მონაცემების ჩატვირთვა ვერ მოხერხდა: ${this.esc(err.message)}</td></tr>`;
+        if (statusEl) statusEl.textContent = 'ჩატვირთვის შეცდომა';
+      } finally {
+        if (btnRefresh) {
+          btnRefresh.disabled = false;
+          btnRefresh.textContent = '🔄 Refresh';
+        }
+      }
+    },
+
+    renderPredictionMarketsTable(markets) {
+      const tbody = document.getElementById('tbody-predictions');
+      if (!tbody) return;
+      if (!markets || markets.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">არჩეული ფილტრებით კონტრაქტები არ მოიძებნა.</td></tr>';
+        return;
+      }
+
+      const esc = this.esc.bind(this);
+      const wlSet = new Set((this.app?.state?.watchlist || []).map(w => (w.symbol || '').toUpperCase()));
+      const fmtCompactUsd = (val) => {
+        const n = Number(val || 0);
+        if (!Number.isFinite(n) || n <= 0) return '$0';
+        if (n >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
+        if (n >= 1e3) return `$${(n / 1e3).toFixed(1)}K`;
+        return `$${n.toFixed(0)}`;
+      };
+      const fmtEnd = (iso) => {
+        if (!iso) return '--';
+        return String(iso).slice(0, 10);
+      };
+
+      tbody.innerHTML = markets.map(m => {
+        const yesPct = Number(m.yesPct || 0);
+        const noPct = Number(m.noPct || (100 - yesPct));
+        const chg = Number(m.change24hPct || 0);
+        const chgStr = `${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%`;
+        const chgCls = chg > 0 ? 'bull' : (chg < 0 ? 'bear' : '');
+        const isWatched = wlSet.has((m.symbol || '').toUpperCase());
+        const provCls = m.provider === 'KALSHI' ? 'pred-badge-kalshi' : 'pred-badge-poly';
+        const yesDol = (yesPct / 100).toFixed(3);
+
+        return `
+          <tr class="pred-row" data-pred-symbol="${esc(m.symbol)}">
+            <td class="pred-question-cell">
+              <div class="pred-q-title" title="${esc(m.question)}">${esc(m.question)}</div>
+              <div class="pred-q-sub">${esc(m.symbol)}${m.eventTitle && m.eventTitle !== m.question ? ' · ' + esc(m.eventTitle) : ''}</div>
+            </td>
+            <td>
+              <div class="pred-meta-stack">
+                <span class="pred-badge ${provCls}">${esc(m.provider)}</span>
+                <span class="pred-cat-pill">${esc(m.category)}</span>
+              </div>
+            </td>
+            <td>
+              <div class="pred-prob-wrap">
+                <div class="pred-prob-labels">
+                  <span class="pred-yes-lbl">YES ${yesPct.toFixed(1)}% <small>($${yesDol})</small></span>
+                  <span class="pred-no-lbl">NO ${noPct.toFixed(1)}%</span>
+                </div>
+                <div class="pred-prob-bar">
+                  <div class="pred-prob-fill-yes" style="width: ${Math.max(2, Math.min(98, yesPct))}%"></div>
+                </div>
+              </div>
+            </td>
+            <td class="mono ${chgCls}">${esc(chgStr)}</td>
+            <td class="mono" style="font-size: 0.74rem;">${Number(m.bestBidPct || 0).toFixed(1)} / ${Number(m.bestAskPct || 0).toFixed(1)}</td>
+            <td class="mono">${fmtCompactUsd(m.volume24h)}</td>
+            <td class="mono">${fmtCompactUsd(m.liquidity)}</td>
+            <td class="mono" style="font-size: 0.74rem;">${esc(fmtEnd(m.endDate))}</td>
+            <td class="pred-actions-cell">
+              <button class="btn btn-xs btn-primary-soft" data-pred-action="chart" title="ჩარტზე გახსნა">📈</button>
+              <button class="btn btn-xs ${isWatched ? 'btn-accent' : 'btn-ghost'}" data-pred-action="watch" title="${isWatched ? 'Watchlist-შია' : 'Watchlist-ში დამატება'}">${isWatched ? '★' : '☆'}</button>
+              <button class="btn btn-xs pred-btn-yes" data-pred-action="buy-yes" title="Paper Trade YES">Y</button>
+              <button class="btn btn-xs pred-btn-no" data-pred-action="buy-no" title="Paper Trade NO">N</button>
+              <button class="btn btn-xs btn-ghost" data-pred-action="alert" title="ალერტის დაყენება">🔔</button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    },
+
     // --- 4. Trading Journal & Heatmap Analytics ---
     setupTradingJournal() {
       const tbody = document.getElementById('tbody-trading-journal');
@@ -1027,6 +1259,7 @@
         { title: '🤖 Open Venice AI Studio', category: 'Dock', icon: '🤖', action: () => this.openDockTab('ai-studio') },
         { title: '✨ Run Venice AI Analysis (Alt+A)', category: 'Action', icon: '✨', action: () => { this.openDockTab('ai-studio'); window.OmniVeniceAI?.runAnalysis?.(); } },
         { title: '📊 Open Market Screener', category: 'Dock', icon: '📊', action: () => this.openDockTab('market-screener') },
+        { title: '🎲 Open Prediction Markets (Polymarket & Kalshi)', category: 'Dock', icon: '🎲', action: () => this.openDockTab('predictions') },
         { title: '📓 Open Trading Journal', category: 'Dock', icon: '📓', action: () => this.openDockTab('trading-journal') },
         { title: '💼 Open Portfolio Dashboard', category: 'Dock', icon: '💼', action: () => this.openDockTab('portfolio') },
         { title: '📅 Open Economic Calendar', category: 'Dock', icon: '📅', action: () => this.openDockTab('calendar') },
@@ -1233,6 +1466,9 @@
         if (window.OmniStudioApp && typeof window.OmniStudioApp.loadAndRenderCalendar === 'function') {
           window.OmniStudioApp.loadAndRenderCalendar();
         }
+      }
+      if (dockName === 'predictions') {
+        this.loadPredictionMarkets?.();
       }
       if (dockName === 'ai-studio' && window.OmniVeniceAI?.onTabOpened) {
         window.OmniVeniceAI.onTabOpened();

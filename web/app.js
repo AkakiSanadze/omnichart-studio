@@ -1165,6 +1165,22 @@
     return s.endsWith('USDT') || s.endsWith('USDC') || s.endsWith('BUSD') || s.endsWith('BTC') || s.endsWith('FDUSD') || ['VVV', 'DIEM', 'VENICE', 'DIEMUSD'].includes(s);
   }
 
+  function isPredictionSymbol(sym) {
+    if (!sym || typeof sym !== 'string') return false;
+    return /^(POLY|PM|KALSHI|KL):[A-Za-z0-9._\-]+$/i.test(sym.trim());
+  }
+
+  function normalizePredictionSymbol(sym) {
+    const s = (sym || '').trim();
+    const idx = s.indexOf(':');
+    if (idx < 0) return s.toUpperCase();
+    const pfx = s.slice(0, idx).toUpperCase();
+    const rest = s.slice(idx + 1).trim();
+    if (pfx === 'PM' || pfx === 'POLY') return `POLY:${rest}`;
+    if (pfx === 'KL' || pfx === 'KALSHI') return `KALSHI:${rest.toUpperCase()}`;
+    return s.toUpperCase();
+  }
+
   const BINANCE_INTERVAL_MAP = {
     '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '45m': '15m',
     '1h': '1h', '2h': '2h', '3h': '1h', '4h': '4h', '6h': '6h', '12h': '12h',
@@ -1426,8 +1442,8 @@
     // Keep fetchOptions in local alias 'options' below for static handlers
     options = fetchOptions;
 
-    // Yahoo, Calendar, Sync & Push serverless proxies must always hit the real backend, even in static mode
-    if (path.startsWith('/api/yahoo') || path.startsWith('/api/calendar') || path.startsWith('/api/sync') || path.startsWith('/api/push-')) {
+    // Yahoo, Calendar, Predictions, Sync & Push serverless proxies must always hit the real backend, even in static mode
+    if (path.startsWith('/api/yahoo') || path.startsWith('/api/calendar') || path.startsWith('/api/predictions') || path.startsWith('/api/sync') || path.startsWith('/api/push-')) {
       return _nativeFetch(input, options);
     }
 
@@ -1511,12 +1527,15 @@
           const sym = (payload.symbol || '').toUpperCase().trim();
           const existingIdx = wl.findIndex(item => item.symbol === sym);
           const disp = payload.displayName || payload.display_name || sym;
+          const isPred = isPredictionSymbol(sym);
+          const defaultCat = isPred ? 'PREDICTIONS' : (isCryptoSymbol(sym) ? 'CRYPTO' : 'STOCKS');
+          const defaultSrc = isPred ? (sym.startsWith('KALSHI:') || sym.startsWith('KL:') ? 'KALSHI' : 'POLYMARKET') : (isCryptoSymbol(sym) ? 'BINANCE' : 'YAHOO');
           const item = {
             symbol: sym,
             display_name: disp,
             displayName: disp,
-            category: (payload.category || (isCryptoSymbol(sym) ? 'CRYPTO' : 'STOCKS')).toUpperCase(),
-            source: (payload.source || (isCryptoSymbol(sym) ? 'BINANCE' : 'YAHOO')).toUpperCase(),
+            category: (payload.category || defaultCat).toUpperCase(),
+            source: (payload.source || defaultSrc).toUpperCase(),
             sort_order: 99
           };
           if (existingIdx >= 0) {
@@ -1559,12 +1578,14 @@
       if (path === '/api/tickers' && method === 'GET') {
         const wl = safeGetJSON('ocs.watchlist', []);
         const nonBinanceCryptoSet = new Set(['VVVUSDT', 'VVV', 'VENICE', 'DIEMUSDT', 'DIEM', 'DIEMUSD']);
-        const cryptoItems = wl.filter(item => (isCryptoSymbol(item.symbol) || item.source === 'BINANCE') && !nonBinanceCryptoSet.has(item.symbol));
+        const predItems = wl.filter(item => isPredictionSymbol(item.symbol));
+        const cryptoItems = wl.filter(item => !isPredictionSymbol(item.symbol) && (isCryptoSymbol(item.symbol) || item.source === 'BINANCE') && !nonBinanceCryptoSet.has(item.symbol));
         const specialCryptoItems = wl.filter(item => nonBinanceCryptoSet.has(item.symbol));
-        const nonCryptoItems = wl.filter(item => !isCryptoSymbol(item.symbol) && item.source !== 'BINANCE' && !nonBinanceCryptoSet.has(item.symbol));
+        const nonCryptoItems = wl.filter(item => !isPredictionSymbol(item.symbol) && !isCryptoSymbol(item.symbol) && item.source !== 'BINANCE' && !nonBinanceCryptoSet.has(item.symbol));
         const binanceMap = {};
         const specialMap = {};
         const yahooMap = {};
+        const predMap = {};
 
         if (cryptoItems.length > 0) {
           try {
@@ -1698,8 +1719,34 @@
           }));
         }
 
+        if (predItems.length > 0) {
+          try {
+            const pSyms = predItems.map(i => i.symbol).join(',');
+            const pResp = await _nativeFetch(new URL(`/api/predictions?action=quote&symbols=${encodeURIComponent(pSyms)}`, window.location.origin).toString());
+            if (pResp.ok) {
+              const pQuotes = await pResp.json();
+              if (Array.isArray(pQuotes)) {
+                pQuotes.forEach(pq => {
+                  if (pq && pq.symbol) {
+                    predMap[pq.symbol] = pq;
+                    if (pq.predictionMeta) {
+                      window.OmniPredictionMeta = window.OmniPredictionMeta || {};
+                      window.OmniPredictionMeta[pq.symbol] = pq.predictionMeta;
+                    }
+                  }
+                });
+              }
+            }
+          } catch (e) {
+            console.warn('Prediction quotes fetch error in static mode:', e);
+          }
+        }
+
         const results = wl.map(item => {
           const sym = item.symbol;
+          if (predMap[sym]) {
+            return { ...item, ...predMap[sym] };
+          }
           if (binanceMap[sym]) {
             return { ...item, ...binanceMap[sym] };
           }
@@ -1757,6 +1804,17 @@
             source: 'CUSTOM_DB',
             candles: customCandles.slice(-limit)
           });
+        }
+
+        // Prediction Markets (Polymarket / Kalshi) via /api/predictions
+        if (isPredictionSymbol(sym)) {
+          const pUrl = new URL(
+            `/api/predictions?action=klines&symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(interval)}&limit=${encodeURIComponent(limit)}${endTime ? '&endTime=' + encodeURIComponent(endTime) : ''}`,
+            window.location.origin
+          ).toString();
+          const pResp = await _nativeFetch(pUrl);
+          if (!pResp.ok) throw new Error(`Predictions proxy error: ${pResp.status}`);
+          return makeJsonResponse(await pResp.json());
         }
 
         // Crypto with automatic fallback chain (Binance -> Yahoo Proxy)
@@ -2029,6 +2087,14 @@
           };
           return obData;
         };
+
+        if (isPredictionSymbol(sym)) {
+          const obUrl = new URL(`/api/predictions?action=orderbook&symbol=${encodeURIComponent(sym)}&limit=${encodeURIComponent(limit)}`, window.location.origin).toString();
+          const obResp = await _nativeFetch(obUrl);
+          if (obResp.ok) {
+            return makeJsonResponse(await obResp.json());
+          }
+        }
 
         if (isCryptoSymbol(sym)) {
           const futPromise = limit >= 100 ? fetchFuturesWalls() : Promise.resolve(null);
@@ -3245,6 +3311,11 @@
       loadWorkspaces,
       toggleMaximizeMainChart,
       openSymbolSearchModal: (opts) => openSymbolSearchModal(opts),
+      setLayout: (layout, opts) => setLayout(layout, opts),
+      openCreateAlertDialog: (sym, price) => openCreateAlertDialog(sym, price),
+      openQuickOrderDialog: (sym, side, price) => openQuickOrderDialog(sym, side, price),
+      isPredictionSymbol,
+      syncActivePaneHeader: (p) => syncActivePaneHeader(p || state.panes[state.activeSlotIndex]),
       clearCompareSeries: () => {
         const p = state.panes[state.activeSlotIndex];
         if (p && typeof p.clearCompareSeries === 'function') {
@@ -3570,14 +3641,25 @@
 
   function syncActivePaneHeader(activePane) {
     if (!activePane) return;
+    const sym = activePane.options.symbol || '';
+    const predMeta = window.OmniPredictionMeta?.[sym.toUpperCase()];
     const symEl = document.getElementById('hdr-active-symbol');
-    if (symEl) symEl.textContent = activePane.options.symbol;
+    if (symEl) {
+      symEl.textContent = sym;
+      symEl.title = predMeta?.question ? `${predMeta.question} (${predMeta.yesPct}% Yes)` : sym;
+    }
     const mobileSymEl = document.getElementById('lbl-mobile-symbol');
-    if (mobileSymEl) mobileSymEl.textContent = activePane.options.symbol;
-    const wlItem = state.watchlist.find(w => w.symbol === activePane.options.symbol);
-    const source = wlItem?.source || (isCryptoSymbol(activePane.options.symbol) ? 'BINANCE' : 'YAHOO');
+    if (mobileSymEl) mobileSymEl.textContent = sym;
+    const wlItem = state.watchlist.find(w => w.symbol === sym);
+    const defaultSrc = isPredictionSymbol(sym)
+      ? (sym.toUpperCase().startsWith('KALSHI:') ? 'KALSHI' : 'POLYMARKET')
+      : (isCryptoSymbol(sym) ? 'BINANCE' : 'YAHOO');
+    const source = wlItem?.source || predMeta?.provider || defaultSrc;
     const sourceBadge = document.getElementById('hdr-active-source');
-    if (sourceBadge) sourceBadge.textContent = source;
+    if (sourceBadge) {
+      sourceBadge.textContent = source;
+      sourceBadge.title = predMeta?.question || source;
+    }
 
     const ct = activePane.options.chartType || 'candles';
     const lblChartType = document.getElementById('lbl-chart-type');
@@ -5602,7 +5684,7 @@
   async function fetchCandles(symbol, interval) {
     let candles = [];
     let source = '';
-    if (symbol.includes(':') || (symbol.includes('/') && !symbol.startsWith('^'))) {
+    if (!isPredictionSymbol(symbol) && (symbol.includes(':') || (symbol.includes('/') && !symbol.startsWith('^')))) {
       const parts = symbol.includes(':') ? symbol.split(':') : symbol.split('/');
       const s1 = parts[0].trim();
       const s2 = parts[1].trim();
@@ -5633,6 +5715,10 @@
       const data = await resp.json();
       candles = data.candles || [];
       source = data.source;
+      if (data.meta && isPredictionSymbol(symbol)) {
+        window.OmniPredictionMeta = window.OmniPredictionMeta || {};
+        window.OmniPredictionMeta[symbol.toUpperCase()] = data.meta;
+      }
     }
     return { candles, source };
   }
@@ -5770,9 +5856,10 @@
 
       // Update source badge and Live status badge accurately
       if (pane === state.panes[state.activeSlotIndex]) {
+        syncActivePaneHeader(pane);
         const sourceBadge = document.getElementById('hdr-active-source');
         if (sourceBadge) {
-          sourceBadge.textContent = source || (isCryptoSymbol(symbol) ? 'BINANCE' : 'YAHOO');
+          sourceBadge.textContent = source || (isPredictionSymbol(symbol) ? (symbol.toUpperCase().startsWith('KALSHI:') ? 'KALSHI' : 'POLYMARKET') : (isCryptoSymbol(symbol) ? 'BINANCE' : 'YAHOO'));
         }
 
         const liveBadge = document.getElementById('static-mode-badge');
@@ -5783,6 +5870,10 @@
             liveBadge.className = 'static-mode-badge cloud-mode';
             liveBadge.innerHTML = `<span class="status-dot"></span> ${venueLabel}`;
             liveBadge.title = `${source} პირდაპირი ნაკადი აქტიურია`;
+          } else if (isPredictionSymbol(symbol) && (source === 'POLYMARKET' || source === 'KALSHI')) {
+            liveBadge.className = 'static-mode-badge cloud-mode';
+            liveBadge.innerHTML = `<span class="status-dot" style="background: #a855f7;"></span> Odds (0–100%)`;
+            liveBadge.title = `${source} პრედიქშენ მარკეტის ალბათობა (0–100% შკალა)`;
           } else if (source === 'YAHOO_FALLBACK') {
             liveBadge.className = 'static-mode-badge cloud-mode';
             liveBadge.innerHTML = '<span class="status-dot" style="background: #f59e0b;"></span> Fallback';
@@ -6829,6 +6920,9 @@
         if (btn.dataset.dock === 'calendar') {
           loadAndRenderCalendar();
         }
+        if (btn.dataset.dock === 'predictions') {
+          window.OmniProFeatures?.loadPredictionMarkets?.();
+        }
         if (btn.dataset.dock === 'ai-studio') {
           window.OmniVeniceAI?.onTabOpened?.();
         }
@@ -7196,19 +7290,22 @@
 
     // Add Symbol to Watchlist Button
     document.getElementById('btn-add-watchlist').addEventListener('click', async () => {
-      const sym = prompt('Enter symbol ticker to add (e.g. ADAUSDT or TSLA):');
+      const sym = prompt('Enter symbol ticker to add (e.g. ADAUSDT, TSLA, POLY:3215008):');
       if (sym && sym.trim()) {
-        const cleanSym = sym.trim().toUpperCase();
-        const isCrypto = typeof isCryptoSymbol === 'function' ? isCryptoSymbol(cleanSym) : cleanSym.endsWith('USDT');
+        const cleanSym = isPredictionSymbol(sym) ? normalizePredictionSymbol(sym) : sym.trim().toUpperCase();
+        const isPred = isPredictionSymbol(cleanSym);
+        const isCrypto = !isPred && (typeof isCryptoSymbol === 'function' ? isCryptoSymbol(cleanSym) : cleanSym.endsWith('USDT'));
+        const cat = isPred ? 'PREDICTIONS' : (isCrypto ? 'CRYPTO' : 'STOCKS');
+        const src = isPred ? (cleanSym.startsWith('KALSHI:') ? 'KALSHI' : 'POLYMARKET') : (isCrypto ? 'BINANCE' : 'YAHOO');
         try {
           const resp = await apiFetch('/api/watchlist', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               symbol: cleanSym,
-              displayName: cleanSym,
-              category: isCrypto ? 'CRYPTO' : 'STOCKS',
-              source: isCrypto ? 'BINANCE' : 'YAHOO'
+              displayName: window.OmniPredictionMeta?.[cleanSym]?.question || cleanSym,
+              category: cat,
+              source: src
             })
           });
           if (!resp.ok) {
@@ -8621,6 +8718,9 @@
     const num = Number(val);
     const abs = Math.abs(num);
     const symUp = (symbol && typeof symbol === 'string') ? symbol.toUpperCase() : '';
+    if (isPredictionSymbol(symUp)) {
+      return num.toFixed(1) + '%';
+    }
     if (symUp.endsWith('GEL=X') || symUp === 'GEL=X') {
       const fxDec = abs >= 100 ? 2 : 4;
       const fxFmt = num.toLocaleString(undefined, { minimumFractionDigits: fxDec, maximumFractionDigits: fxDec });
@@ -9372,19 +9472,61 @@
       });
     }
 
+    // Curated & live Prediction Markets catalog from OmniPredictionMeta
+    if (catFilter === 'ALL' || catFilter === 'PREDICTIONS') {
+      const predMetaMap = window.OmniPredictionMeta || {};
+      const predItems = Object.values(predMetaMap);
+      if (predItems.length === 0 && !state._predSearchFetchInFlight) {
+        state._predSearchFetchInFlight = true;
+        apiFetch('/api/predictions?action=list&limit=60')
+          .then(r => r.ok ? r.json() : null)
+          .then(d => {
+            if (d && Array.isArray(d.markets)) {
+              window.OmniPredictionMeta = window.OmniPredictionMeta || {};
+              d.markets.forEach(m => { if (m && m.symbol) window.OmniPredictionMeta[m.symbol.toUpperCase()] = m; });
+              if (document.getElementById('dialog-symbol-search')?.open) {
+                renderSearchResults(document.getElementById('input-search-symbol')?.value || '', catFilter);
+              }
+            }
+          })
+          .catch(() => {})
+          .finally(() => { state._predSearchFetchInFlight = false; });
+      }
+      predItems.forEach(pm => {
+        if (!pm || !pm.symbol) return;
+        const match = !q ||
+          pm.symbol.toLowerCase().includes(q) ||
+          (pm.question || '').toLowerCase().includes(q) ||
+          (pm.category || '').toLowerCase().includes(q) ||
+          (pm.provider || '').toLowerCase().includes(q);
+        if (match && !matches.some(m => (m.symbol || '').toUpperCase() === pm.symbol.toUpperCase())) {
+          matches.push({
+            symbol: pm.symbol,
+            displayName: pm.question || pm.symbol,
+            source: pm.provider || 'POLYMARKET',
+            category: 'PREDICTIONS',
+            price: pm.yesPct,
+            changePct: pm.change24hPct
+          });
+        }
+      });
+    }
+
     // 3. Fallback direct match if user typed a specific symbol not yet in results
     if (q) {
-      const upperQ = q.toUpperCase();
-      const guessedCrypto = isCryptoSymbol(upperQ);
+      const upperQ = isPredictionSymbol(q) ? normalizePredictionSymbol(q) : q.toUpperCase();
+      const isPred = isPredictionSymbol(upperQ);
+      const guessedCrypto = !isPred && isCryptoSymbol(upperQ);
       const isCommodity = COMMODITY_CATALOG.some(c => c.symbol === upperQ);
       const isStock = STOCK_CATALOG.some(c => c.symbol === upperQ);
       const isForex = FOREX_CATALOG.some(f => f.symbol === upperQ) || upperQ.endsWith('=X');
-      const guessedCat = isCommodity ? 'COMMODITIES' : (isForex ? 'FOREX' : (isStock ? 'STOCKS' : (guessedCrypto ? 'CRYPTO' : 'STOCKS')));
+      const guessedCat = isPred ? 'PREDICTIONS' : (isCommodity ? 'COMMODITIES' : (isForex ? 'FOREX' : (isStock ? 'STOCKS' : (guessedCrypto ? 'CRYPTO' : 'STOCKS'))));
+      const guessedSrc = isPred ? (upperQ.startsWith('KALSHI:') ? 'KALSHI' : 'POLYMARKET') : (guessedCrypto ? 'BINANCE' : 'YAHOO');
       if ((catFilter === 'ALL' || catFilter === guessedCat) && !matches.some(m => m.symbol.toUpperCase() === upperQ)) {
         matches.unshift({
           symbol: upperQ,
-          displayName: 'Direct Lookup',
-          source: guessedCrypto ? 'BINANCE' : 'YAHOO',
+          displayName: isPred ? 'Direct Prediction Lookup' : 'Direct Lookup',
+          source: guessedSrc,
           category: guessedCat,
           price: null
         });
@@ -11057,7 +11199,8 @@
     const scopeKey = `${symbol}:${state.obVenue}`;
     if (state.obTickSymbol === scopeKey && select.options.length > 2) return;
 
-    const prevSymbolOnly = state.obTickSymbol ? state.obTickSymbol.split(':')[0] : null;
+    const lastColon = state.obTickSymbol ? state.obTickSymbol.lastIndexOf(':') : -1;
+    const prevSymbolOnly = lastColon > 0 ? state.obTickSymbol.slice(0, lastColon) : null;
     if (prevSymbolOnly && prevSymbolOnly !== symbol) {
       state.obTickSize = 'auto';
     }

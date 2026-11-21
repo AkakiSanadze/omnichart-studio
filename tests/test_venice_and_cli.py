@@ -292,6 +292,65 @@ class TestVeniceAndHermesCLI(unittest.TestCase):
         self.assertEqual(len(get_drawings("ETHUSDT", db_path=self.tmp_db)), 0)
         self.assertEqual(len(get_alerts(db_path=self.tmp_db)), 1)
 
+    def test_12_cli_predictions_open_and_server_endpoint(self):
+        import threading
+        import urllib.request
+        from unittest.mock import patch
+        import backend.database as db_mod
+        import backend.server as srv_mod
+        from backend.database import get_workspaces
+
+        # 1. CLI predictions open updates workspace and targets prediction symbol
+        env = {**os.environ, "OMNICHART_DB_PATH": self.tmp_db, "OMNICHART_SERVER_URL": "http://127.0.0.1:1"}
+        cmd_open = [
+            sys.executable,
+            os.path.join(BASE_DIR, "backend", "cli.py"),
+            "predictions", "open", "POLY:3215008", "--tf", "1h"
+        ]
+        res_open = subprocess.run(cmd_open, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        self.assertEqual(res_open.returncode, 0, msg=res_open.stderr)
+        ws = get_workspaces(db_path=self.tmp_db)[0]
+        self.assertEqual(ws["panes"][0]["symbol"], "POLY:3215008")
+
+        # 2. HTTP /api/predictions endpoint on local server
+        orig_db = db_mod.DB_PATH
+        db_mod.DB_PATH = self.tmp_db
+        srv = srv_mod.ThreadedHTTPServer(("127.0.0.1", 0), srv_mod.StudioRequestHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            mock_list = {
+                "ok": True,
+                "count": 1,
+                "totalMatched": 1,
+                "markets": [{
+                    "symbol": "POLY:3215008",
+                    "provider": "POLYMARKET",
+                    "category": "MACRO",
+                    "question": "Will the Fed increase interest rates by 25 bps?",
+                    "yesPct": 88.5,
+                    "noPct": 11.5,
+                    "change24hPct": -4.0,
+                    "volume24h": 725922.0,
+                    "liquidity": 95000.0,
+                }],
+            }
+            with patch("backend.server.list_prediction_markets", return_value=mock_list):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/predictions?action=list&limit=5",
+                    headers={"Host": f"127.0.0.1:{port}"},
+                )
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    self.assertEqual(resp.status, 200)
+                    body = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(body["ok"])
+                    self.assertEqual(body["markets"][0]["symbol"], "POLY:3215008")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            db_mod.DB_PATH = orig_db
+
 
 if __name__ == "__main__":
     unittest.main()

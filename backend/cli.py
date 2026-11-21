@@ -40,6 +40,13 @@ from backend.market_data import (
     get_klines, get_orderbook_walls, get_watchlist_tickers,
     _get_ssl_context
 )
+from api.predictions import (
+    is_prediction_symbol,
+    normalize_prediction_symbol,
+    list_prediction_markets,
+    fetch_prediction_market_meta,
+    get_prediction_confluence,
+)
 
 SERVER_BASE_URL = (os.environ.get("OMNICHART_SERVER_URL") or "http://127.0.0.1:8788").rstrip("/")
 
@@ -49,6 +56,7 @@ BUILTIN_AI_PROMPTS = {
     "mtf_smc": "Analyze multi-timeframe Smart Money Concepts (Order Blocks, FVG, BOS/CHoCH, liquidity pools) and high-probability entries.",
     "pine_generator": "Generate a clean OmniChart Studio Script Studio JavaScript/Pine-style indicator script with clear inputs and plots.",
     "portfolio_coach": "Review current market risk, open exposure, position sizing, and stop-loss / take-profit risk management.",
+    "prediction_edge": "Analyze this prediction contract's implied probability (0-100 scale), orderbook bid/ask liquidity walls, momentum, and whether current odds offer mispriced YES/NO edge.",
 }
 
 
@@ -954,7 +962,27 @@ def cmd_ai(args: argparse.Namespace):
         last_c = candles[-1] if candles else None
         sentiment = calc_sentiment_extreme(candles) if candles else 50.0
 
-        ctx_str = f"Symbol: {sym}, TF: {tf}, Price: ${last_c['close'] if last_c else 'N/A'}, Bloodbath & Tattoo Sentiment: {sentiment}/100."
+        extra_pred_ctx = ""
+        if is_prediction_symbol(sym):
+            pmeta = res.get("meta") or fetch_prediction_market_meta(sym)
+            if pmeta:
+                extra_pred_ctx = (
+                    f" Prediction Contract: \"{pmeta.get('question')}\" ({pmeta.get('provider')}, Category: {pmeta.get('category')}, "
+                    f"Yes={pmeta.get('yesPct')}%, No={pmeta.get('noPct')}%, Vol24h=${pmeta.get('volume24h')}, Ends={pmeta.get('endDate')}). "
+                    f"All price levels are on 0-100 probability scale."
+                )
+        else:
+            try:
+                conf = get_prediction_confluence(sym)
+                items = (conf.get("assetSpecific") or [])[:3] + (conf.get("macro") or [])[:2]
+                if items:
+                    snippets = [f"[{m.get('provider')}] {m.get('question')} => Yes {m.get('yesPct')}%" for m in items]
+                    extra_pred_ctx = " Prediction Markets Confluence: " + " | ".join(snippets)
+            except Exception:
+                pass
+
+        px_label = f"{last_c['close']}%" if (last_c and is_prediction_symbol(sym)) else f"${last_c['close'] if last_c else 'N/A'}"
+        ctx_str = f"Symbol: {sym}, TF: {tf}, Price: {px_label}, Bloodbath & Tattoo Sentiment: {sentiment}/100.{extra_pred_ctx}"
 
         raw_prompt = (args.prompt or "").strip()
         if raw_prompt in BUILTIN_AI_PROMPTS:
@@ -1032,6 +1060,69 @@ def cmd_ai(args: argparse.Namespace):
                     send_browser_command("ADD_DRAWING", {"drawing": drw, "persisted": True})
                     drawn_count += 1
                 print(f"\n📐 Drew {drawn_count} AI levels onto {sym} chart!")
+
+
+def cmd_predictions(args: argparse.Namespace):
+    init_db()
+    action = args.predictions_action
+
+    if action == "list":
+        res = list_prediction_markets(
+            provider=args.provider,
+            category=args.category,
+            query=args.query or "",
+            sort=args.sort,
+            limit=args.limit,
+            force_refresh=args.refresh,
+        )
+        if args.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            mkts = res.get("markets") or []
+            print(f"\n🎲 Prediction Markets ({len(mkts)} / {res.get('totalMatched', len(mkts))} matched)")
+            for m in mkts:
+                chg = m.get("change24hPct") or 0.0
+                sign = "+" if chg >= 0 else ""
+                print(
+                    f"  {m['symbol']:<28} | {m['provider']:<10} | {m['category']:<8} | "
+                    f"Yes {m['yesPct']:>5.1f}% ({sign}{chg:.1f}%) | Vol24h ${m['volume24h']:>10,.0f} | {m['question'][:72]}"
+                )
+            print()
+
+    elif action == "confluence":
+        sym = (args.symbol or "BTCUSDT").upper().strip()
+        res = get_prediction_confluence(sym)
+        if args.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            print(f"\n🎲 Prediction Market Confluence for {sym}")
+            for grp, title in (("assetSpecific", "Asset-Specific Markets"), ("macro", "Macro & Policy Odds"), ("topMovers", "Top 24h Movers")):
+                items = res.get(grp) or []
+                print(f"\n  [{title}]")
+                if not items:
+                    print("    (none)")
+                for m in items:
+                    print(f"    • {m['symbol']:<26} Yes {m['yesPct']:>5.1f}% | Vol24h ${m['volume24h']:>9,.0f} | {m['question'][:75]}")
+            print()
+
+    elif action == "open":
+        sym = normalize_prediction_symbol(args.symbol)
+        if not is_prediction_symbol(sym):
+            print("Error: Symbol must start with POLY: / PM: or KALSHI: / KL:", file=sys.stderr)
+            sys.exit(2)
+        tf = args.tf or "1h"
+        pane = args.pane if args.pane is not None else 0
+        workspaces = get_workspaces()
+        if workspaces:
+            active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0])
+            for p in active_ws.get("panes", []):
+                if p.get("paneIndex") == pane:
+                    p["symbol"] = sym
+                    p["interval"] = tf
+            save_workspace(active_ws)
+        sent_sym = send_browser_command("SWITCH_SYMBOL", {"symbol": sym, "interval": tf, "pane": pane})
+        send_browser_command("OPEN_DOCK_TAB", {"tab": "predictions"})
+        print(f"Opened prediction contract {sym} ({tf}) -> {'Live browser updated ✅' if sent_sym else 'Saved to DB'}")
 
 
 def cmd_research(args: argparse.Namespace):
@@ -1156,7 +1247,7 @@ def main():
     p_c_clear.add_argument("--symbol", default="BTCUSDT", help="Symbol")
 
     p_c_tab = sub_chart.add_parser("tab", help="Open bottom dock tab in browser")
-    p_c_tab.add_argument("tab_name", choices=["script-studio", "paper-trading", "strategy-tester", "market-screener", "calendar", "trading-journal", "portfolio", "ai-studio"], help="Dock tab name")
+    p_c_tab.add_argument("tab_name", choices=["script-studio", "paper-trading", "strategy-tester", "market-screener", "predictions", "calendar", "trading-journal", "portfolio", "ai-studio"], help="Dock tab name")
 
     # 4. trade
     p_trade = subparsers.add_parser("trade", help="Paper trading terminal operations")
@@ -1243,7 +1334,29 @@ def main():
     p_mm.add_argument("--refresh", action="store_true")
     p_mm.add_argument("--json", action="store_true")
 
-    # 8. reset
+    # 8. predictions
+    p_pred = subparsers.add_parser("predictions", help="Polymarket & Kalshi prediction markets")
+    sub_pred = p_pred.add_subparsers(dest="predictions_action", help="Predictions action")
+
+    p_pr_list = sub_pred.add_parser("list", help="List active prediction markets")
+    p_pr_list.add_argument("--provider", choices=["all", "polymarket", "kalshi"], default="all")
+    p_pr_list.add_argument("--category", choices=["all", "crypto", "macro", "politics", "tech", "sports", "other"], default="all")
+    p_pr_list.add_argument("--query", default="", help="Search keyword")
+    p_pr_list.add_argument("--sort", choices=["volume", "liquidity", "odds", "change", "ending"], default="volume")
+    p_pr_list.add_argument("--limit", type=int, default=20)
+    p_pr_list.add_argument("--refresh", action="store_true")
+    p_pr_list.add_argument("--json", action="store_true")
+
+    p_pr_conf = sub_pred.add_parser("confluence", help="Macro & asset-linked prediction odds")
+    p_pr_conf.add_argument("--symbol", default="BTCUSDT", help="Reference asset symbol")
+    p_pr_conf.add_argument("--json", action="store_true")
+
+    p_pr_open = sub_pred.add_parser("open", help="Open prediction contract on live chart")
+    p_pr_open.add_argument("symbol", help="POLY:<id> or KALSHI:<ticker>")
+    p_pr_open.add_argument("--tf", default="1h")
+    p_pr_open.add_argument("--pane", type=int, default=0)
+
+    # 9. reset
     p_rst = subparsers.add_parser("reset", help="Selectively or fully reset studio SQLite data")
     p_rst.add_argument(
         "--categories",
@@ -1288,6 +1401,11 @@ def main():
             p_res.print_help()
             sys.exit(2)
         cmd_research(args)
+    elif args.command == "predictions":
+        if not args.predictions_action:
+            p_pred.print_help()
+            sys.exit(2)
+        cmd_predictions(args)
     elif args.command == "reset":
         cmd_reset(args)
 

@@ -165,6 +165,21 @@
 4. 🧠 **ფსიქოლოგიური & დისციპლინარული რჩევები** ამ საბაზრო პირობებში.
 
 მიეცი კონკრეტული რეკომენდაციები პოზიციების მართვაზე.`
+    },
+    {
+      id: 'prediction_edge',
+      title: '🎲 პრედიქშენ ბაზრის ანალიზი (Odds & Edge)',
+      badge: 'Polymarket/Kalshi',
+      desc: 'ალბათობის (0–100%), Orderbook კედლების, იმპულსის და Fair Value Edge-ის შეფასება',
+      prompt: `გააანალიზე მიმდინარე პრედიქშენ მარკეტის კონტრაქტი (ან მაკრო-ივენთების ალბათობა) Polymarket / Kalshi-ს მონაცემებით.
+
+მოიცავი:
+1. 🎲 **ნაგულისხმევი ალბათობა (Implied Odds %)** და რეალური მოლოდინის (Fair Value) შეფასება
+2. 🧱 **Orderbook ლიკვიდობა და Bid/Ask კედლები** — რომელ პროცენტულ ნიშნულზე დგას მსხვილი მოთამაშეების მხარდაჭერა/წინააღმდეგობა?
+3. 📈 **ალბათობის იმპულსი და კორელაცია** (როგორ აისახება ეს მაკრო/კრიპტო ფასებზე?)
+4. ⚡ **კონკრეტული Edge / სტრატეგია**: YES (BUY) თუ NO (SELL) პოზიცია 0–100 შკალაზე, Entry %, SL % და TP % დონეებით.
+
+დაურთე <omnichart-actions> JSON ბლოკი ზუსტი 0–100% დონეებით.`
     }
   ];
 
@@ -634,12 +649,38 @@
         ? ` | სხვა ღია პოზიციები (${otherTrades.length}): ${otherTrades.slice(0, 5).map(fmtTrade).join('; ')}`
         : '';
 
+      const isPred = !!(this.app?.isPredictionSymbol?.(symbol) || /^(POLY|PM|KALSHI|KL):/i.test(symbol));
+      const predMeta = isPred ? (window.OmniPredictionMeta?.[symbol.toUpperCase()] || null) : null;
+      const confCache = this._predConfluenceCache?.[symbol.toUpperCase()];
+      let predSection = '';
+      if (isPred) {
+        const qTitle = predMeta?.question || symbol;
+        const prov = predMeta?.provider || (symbol.toUpperCase().startsWith('KALSHI:') ? 'KALSHI' : 'POLYMARKET');
+        const ends = predMeta?.endDate ? String(predMeta.endDate).slice(0, 10) : '--';
+        predSection = `\n- 🎲 პრედიქშენ კონტრაქტი (${prov}): "${qTitle}" | Category=${predMeta?.category || 'PREDICTIONS'} | Yes=${curPrice.toFixed(1)}% ($${(curPrice / 100).toFixed(3)}) | No=${(100 - curPrice).toFixed(1)}% | Vol24h=$${Math.round(predMeta?.volume24h || 0)} | Liq=$${Math.round(predMeta?.liquidity || 0)} | Ends=${ends} (შკალა: 0–100%)`;
+      } else if (confCache && confCache.data) {
+        const d = confCache.data;
+        const lines = [];
+        (d.assetSpecific || []).slice(0, 3).forEach(m => {
+          lines.push(`  • [Asset] ${m.question} => YES ${Number(m.yesPct).toFixed(1)}% (${m.provider}, Vol24h $${Math.round(m.volume24h || 0)})`);
+        });
+        (d.macro || []).slice(0, 3).forEach(m => {
+          lines.push(`  • [Macro] ${m.question} => YES ${Number(m.yesPct).toFixed(1)}% (${m.provider})`);
+        });
+        if (lines.length > 0) {
+          predSection = `\n- 🎲 Polymarket & Kalshi Macro/Sentiment Confluence:\n${lines.join('\n')}`;
+        }
+      }
+
+      const pxPrefix = isPred ? '' : '$';
+      const pxSuffix = isPred ? '%' : '';
+
       // Build formatted text block
       const contextText = `=== OMNICHART STUDIO LIVE CONTEXT ===
 - აქტიური სიმბოლო: ${symbol} (მხოლოდ ამ სიმბოლოს ფასები და დონეები გააანალიზე!)
-- მიმდინარე ზუსტი საბაზრო ფასი: $${this.formatPx(curPrice)} (ბოლო სანთლის ცვლილება: ${chgSincePrev >= 0 ? '+' : ''}${chgSincePrev.toFixed(2)}%)
-- ბოლო 50 სანთლის დიაპაზონი: Min=$${this.formatPx(low50)} | Max=$${this.formatPx(high50)}
-- ტაიმფრეიმი: ${interval} | სტილი: ${chartType}${activePane.replayMode ? ' [BAR REPLAY]' : ''}
+- მიმდინარე ზუსტი საბაზრო ფასი: ${pxPrefix}${this.formatPx(curPrice)}${pxSuffix} (ბოლო სანთლის ცვლილება: ${chgSincePrev >= 0 ? '+' : ''}${chgSincePrev.toFixed(2)}%)
+- ბოლო 50 სანთლის დიაპაზონი: Min=${pxPrefix}${this.formatPx(low50)}${pxSuffix} | Max=${pxPrefix}${this.formatPx(high50)}${pxSuffix}
+- ტაიმფრეიმი: ${interval} | სტილი: ${chartType}${activePane.replayMode ? ' [BAR REPLAY]' : ''}${predSection}
 - ჩართული ინდიკატორები:
 ${indicatorsSummary.length > 0 ? indicatorsSummary.map(s => '  • ' + s).join('\n') : '  • ჩართული ინდიკატორები არ არის'}
 - Orderbook Depth: ${obSummary}
@@ -666,6 +707,38 @@ ${recentCandles}
       }
 
       return { text: contextText, screenshot, symbol, curPrice };
+    },
+
+    async ensurePredictionConfluence(symbol) {
+      const sym = (symbol || '').toUpperCase().trim();
+      if (!sym) return null;
+      this._predConfluenceCache = this._predConfluenceCache || {};
+      const cached = this._predConfluenceCache[sym];
+      if (cached && (Date.now() - cached.ts) < 60000) {
+        return cached.data;
+      }
+      try {
+        const isPred = !!(this.app?.isPredictionSymbol?.(sym) || /^(POLY|PM|KALSHI|KL):/i.test(sym));
+        const url = isPred
+          ? `/api/predictions?action=quote&symbol=${encodeURIComponent(sym)}`
+          : `/api/predictions?action=confluence&symbol=${encodeURIComponent(sym)}`;
+        const fetchFn = this.app?.apiFetch ? this.app.apiFetch.bind(this.app) : window.fetch;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 1800);
+        const resp = await fetchFn(url, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (resp && resp.ok) {
+          const data = await resp.json();
+          if (isPred && data?.predictionMeta) {
+            window.OmniPredictionMeta = window.OmniPredictionMeta || {};
+            window.OmniPredictionMeta[sym] = data.predictionMeta;
+          } else {
+            this._predConfluenceCache[sym] = { ts: Date.now(), data };
+          }
+          return data;
+        }
+      } catch (_) {}
+      return null;
     },
 
     // --- 4. Running AI Analysis with Streaming ---
@@ -765,24 +838,33 @@ ${recentCandles}
       const streamTextEl = document.getElementById('ai-stream-text');
 
       try {
-        const { text: contextText, screenshot, symbol, curPrice } = this.buildChartContext();
+        const activePane = this.app?.state?.panes?.[this.app?.state?.activeSlotIndex];
+        const activeSym = activePane?.options?.symbol || 'BTCUSDT';
+        await this.ensurePredictionConfluence(activeSym);
 
-        const priceNum = curPrice && !isNaN(curPrice) && curPrice > 0 ? curPrice : 100;
-        const supPrice = (priceNum * 0.98).toFixed(priceNum < 10 ? 4 : 2);
-        const resPrice = (priceNum * 1.03).toFixed(priceNum < 10 ? 4 : 2);
-        const entryPrice = (priceNum * 0.985).toFixed(priceNum < 10 ? 4 : 2);
-        const slPrice = (priceNum * 0.96).toFixed(priceNum < 10 ? 4 : 2);
-        const tpPrice = (priceNum * 1.03).toFixed(priceNum < 10 ? 4 : 2);
+        const { text: contextText, screenshot, symbol, curPrice } = this.buildChartContext();
+        const isPredSym = !!(this.app?.isPredictionSymbol?.(symbol) || /^(POLY|PM|KALSHI|KL):/i.test(symbol));
+
+        const priceNum = curPrice && !isNaN(curPrice) && curPrice > 0 ? curPrice : (isPredSym ? 50 : 100);
+        const clampPred = (v) => Math.max(0.5, Math.min(99.5, v));
+        const supPrice = (isPredSym ? clampPred(priceNum - 4) : priceNum * 0.98).toFixed(isPredSym ? 1 : (priceNum < 10 ? 4 : 2));
+        const resPrice = (isPredSym ? clampPred(priceNum + 5) : priceNum * 1.03).toFixed(isPredSym ? 1 : (priceNum < 10 ? 4 : 2));
+        const entryPrice = (isPredSym ? clampPred(priceNum - 2) : priceNum * 0.985).toFixed(isPredSym ? 1 : (priceNum < 10 ? 4 : 2));
+        const slPrice = (isPredSym ? clampPred(priceNum - 8) : priceNum * 0.96).toFixed(isPredSym ? 1 : (priceNum < 10 ? 4 : 2));
+        const tpPrice = (isPredSym ? clampPred(priceNum + 8) : priceNum * 1.03).toFixed(isPredSym ? 1 : (priceNum < 10 ? 4 : 2));
+        const predScaleHint = isPredSym
+          ? `\n🎲 პრედიქშენ მარკეტის წესი: ყველა ფასი წარმოდგენილია 0–100% ალბათობის შკალაზე (მაგ. ${priceNum.toFixed(1)} = ${priceNum.toFixed(1)}% = $${(priceNum / 100).toFixed(3)}). ყველა დონე (Support, Resistance, Entry, SL, TP) აუცილებლად უნდა იყოს 0.5-დან 99.5-მდე!`
+          : '';
 
         const systemMessage = `შენ ხარ OmniChart Studio-ს წამყვანი ფინანსური და კრიპტო ანალიტიკოსი AI.
-გეძლევა რეალური დროის ჩარტის ზუსტი ციფრები, ინდიკატორები (RSI, MACD, Moving Averages, SuperTrend, Bloodbath & Tattoo Sentiment), Orderbook კედლები და (თუ მხარდაჭერილია) გრაფიკის ვიზუალური სურათი.
-პასუხი დაწერე პროფესიონალურ, მკაფიო და გამართულ ქართულ ენაზე. გამოიყენე Markdown ფორმატირება (სათაურები, ბულეტები, bold, კოდის ბლოკები).
+გეძლევა რეალური დროის ჩარტის ზუსტი ციფრები, ინდიკატორები (RSI, MACD, Moving Averages, SuperTrend, Bloodbath & Tattoo Sentiment), Orderbook კედლები, Polymarket/Kalshi პრედიქშენ მარკეტების მაკრო/სენტიმენტ კონფლუენცია და (თუ მხარდაჭერილია) გრაფიკის ვიზუალური სურათი.
+პასუხი დაწერე პროფესიონალურ, მკაფიო და გამართულ ქართულ ენაზე. გამოიყენე Markdown ფორმატირება (სათაურები, ბულეტები, bold, კოდის ბლოკები).${predScaleHint}
 
 ⚠️ კრიტიკულად მნიშვნელოვანი წესი:
-ყველა დონე (Support, Resistance, Target) და სავაჭრო გეგმის ფასი (Entry, Stop Loss, Take Profit) აუცილებლად უნდა იყოს მიმდინარე აქტიური სიმბოლოს რეალურ ფასთან (${symbol} = $${priceNum}) შესაბამისი!
+ყველა დონე (Support, Resistance, Target) და სავაჭრო გეგმის ფასი (Entry, Stop Loss, Take Profit) აუცილებლად უნდა იყოს მიმდინარე აქტიური სიმბოლოს რეალურ ფასთან (${symbol} = ${isPredSym ? priceNum.toFixed(1) + '%' : '$' + priceNum}) შესაბამისი!
 არასოდეს გამოიყენო სხვა სიმბოლოს (მაგ. ბიტკოინის) ფასები, თუ აქტიურია ${symbol}!
 
-როდესაც აანალიზებ სეტაპს ან დონეებს, პასუხის ბოლოში აუცილებლად დაურთე ზუსტად ასეთი XML ბლოკი (ფასები მოარგე მიმდინარე ფასს $${priceNum}):
+როდესაც აანალიზებ სეტაპს ან დონეებს, პასუხის ბოლოში აუცილებლად დაურთე ზუსტად ასეთი XML ბლოკი (ფასები მოარგე მიმდინარე ფასს ${isPredSym ? priceNum.toFixed(1) + '%' : '$' + priceNum}):
 <omnichart-actions>
 {
   "levels": [

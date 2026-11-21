@@ -35,6 +35,14 @@ from api.yahoo import (
     _yf_bucket_key as _candle_bucket_key,
     estimate_base_step,
 )
+from api.predictions import (
+    is_prediction_symbol,
+    normalize_prediction_symbol,
+    fetch_prediction_klines,
+    fetch_prediction_orderbook,
+    fetch_prediction_quote,
+    analyze_prediction_orderbook,
+)
 
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -547,6 +555,10 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: in
                 "candles": candles_slice[-lim:]
             }
 
+    # 1b. Prediction Markets (Polymarket / Kalshi)
+    if is_prediction_symbol(sym):
+        return fetch_prediction_klines(sym, interval=tf, limit=lim, end_time=end_time_sec)
+
     cache_key = f"klines:{sym}:{tf}:{lim}:{end_time_sec or ''}"
     cached = _cache_get(cache_key, _CACHE_TTL["klines"])
     if cached:
@@ -729,6 +741,17 @@ def get_orderbook_walls(symbol: str = "BTCUSDT", limit: int = 1000) -> dict:
     cached = _cache_get(cache_key, _CACHE_TTL["orderbook"])
     if cached:
         return cached
+
+    if is_prediction_symbol(sym):
+        raw_ob = fetch_prediction_orderbook(sym, limit=lim)
+        if raw_ob:
+            ob_res = analyze_prediction_orderbook(
+                raw_ob["symbol"], raw_ob["bids"], raw_ob["asks"],
+                source=raw_ob["source"], limit=lim,
+            )
+            if raw_ob.get("meta"):
+                ob_res["meta"] = raw_ob["meta"]
+            return _cache_set(cache_key, ob_res)
 
     if is_crypto_symbol(sym):
         spot_ob = None
@@ -937,9 +960,12 @@ def get_watchlist_tickers(db_path: str = None) -> list:
         return cached
 
     wl = get_watchlist(db_path=db_path)
+    pred_syms = [item["symbol"] for item in wl if is_prediction_symbol(item["symbol"])]
+    pred_set = set(pred_syms)
     binance_crypto_syms = [
         item["symbol"] for item in wl
-        if item["source"] != "CUSTOM"
+        if item["symbol"] not in pred_set
+        and item["source"] != "CUSTOM"
         and (item["source"] == "BINANCE" or is_crypto_symbol(item["symbol"]))
         and item["symbol"] not in NON_BINANCE_CRYPTOS
     ]
@@ -1013,7 +1039,8 @@ def get_watchlist_tickers(db_path: str = None) -> list:
     missing_cryptos = [s for s in binance_crypto_syms if s not in binance_map and s not in dex_crypto_map]
     other_syms = [
         item["symbol"] for item in wl
-        if item["symbol"] not in binance_map
+        if item["symbol"] not in pred_set
+        and item["symbol"] not in binance_map
         and item["symbol"] not in dex_crypto_map
         and not str(item.get("source") or "").startswith("CUSTOM")
         and item["symbol"] not in missing_cryptos
@@ -1025,6 +1052,7 @@ def get_watchlist_tickers(db_path: str = None) -> list:
 
     bybit_futs = {ms: _HTTP_EXECUTOR.submit(_fetch_bybit_single_quote, ms) for ms in missing_cryptos}
     yahoo_futs = {osym: _HTTP_EXECUTOR.submit(_fetch_yahoo_single_quote, osym) for osym in std_other_syms}
+    pred_futs = {psym: _HTTP_EXECUTOR.submit(fetch_prediction_quote, psym) for psym in pred_syms}
     gel_fut = _HTTP_EXECUTOR.submit(yf_get_quotes_batch, gel_syms) if gel_syms else None
 
     for ms, fut in bybit_futs.items():
@@ -1058,19 +1086,31 @@ def get_watchlist_tickers(db_path: str = None) -> list:
         except Exception:
             pass
 
+    pred_map = {}
+    for psym, fut in pred_futs.items():
+        try:
+            pq = fut.result()
+            if pq and pq.get("price") is not None:
+                pred_map[psym] = pq
+        except Exception:
+            pass
+
     # Single batched SQLite query for any unmatched symbols that might be custom datasets
     unmatched_syms = [
         item["symbol"] for item in wl
         if item["symbol"] not in binance_map
         and item["symbol"] not in dex_crypto_map
         and item["symbol"] not in yahoo_map
+        and item["symbol"] not in pred_map
     ]
     custom_batch = get_custom_datasets_batch(unmatched_syms, db_path=db_path) if unmatched_syms else {}
 
     results = []
     for item in wl:
         sym = item["symbol"]
-        if sym in binance_map:
+        if sym in pred_map:
+            results.append({**item, **pred_map[sym], "symbol": sym})
+        elif sym in binance_map:
             results.append({**item, **binance_map[sym], "symbol": sym})
         elif sym in dex_crypto_map:
             results.append({**item, **dex_crypto_map[sym], "symbol": sym})

@@ -17,7 +17,7 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from urllib.parse import parse_qs, urlparse
 
-SYMBOL_REGEX = re.compile(r"^[A-Za-z0-9._=\-^]{1,20}$")
+SYMBOL_REGEX = re.compile(r"^(?:(?:POLY|PM|KALSHI|KL):[A-Za-z0-9._\-]{1,64}|[A-Za-z0-9._=\-^]{1,20})$", re.IGNORECASE)
 
 
 def is_valid_symbol(symbol: str) -> bool:
@@ -48,6 +48,15 @@ from backend.market_data import (
 )
 import importlib
 from api.calendar import _fetch_calendar
+from api.predictions import (
+    is_prediction_symbol,
+    list_prediction_markets,
+    fetch_prediction_klines,
+    fetch_prediction_orderbook,
+    fetch_prediction_quote,
+    analyze_prediction_orderbook,
+    get_prediction_confluence,
+)
 from api.sync import _handle_sync_data
 from api.yahoo import (
     get_quotes_batch as yf_get_quotes,
@@ -313,6 +322,55 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     smooth_days = 365
                 res = get_btc_lth_inflation(force_refresh=force_refresh, smooth_days=smooth_days)
                 return self._send_json(res)
+
+            elif path == "/api/predictions":
+                action = (qs.get("action", ["list"])[0] or "list").strip().lower()
+                if action == "list":
+                    res = list_prediction_markets(
+                        provider=qs.get("provider", ["all"])[0],
+                        category=qs.get("category", ["all"])[0],
+                        query=qs.get("q", [""])[0],
+                        sort=qs.get("sort", ["volume"])[0],
+                        limit=int(qs.get("limit", ["60"])[0]),
+                        force_refresh=qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes"),
+                    )
+                    return self._send_json(res)
+                elif action == "klines":
+                    symbol = qs.get("symbol", [""])[0].upper().strip()
+                    if not is_prediction_symbol(symbol) or not is_valid_symbol(symbol):
+                        return self._send_json({"error": "Invalid prediction symbol"}, status=HTTPStatus.BAD_REQUEST)
+                    interval = qs.get("interval", ["1h"])[0]
+                    limit = max(1, min(1000, int(qs.get("limit", ["500"])[0])))
+                    end_time = qs.get("endTime", [None])[0]
+                    res = fetch_prediction_klines(symbol=symbol, interval=interval, limit=limit, end_time=end_time)
+                    return self._send_json(res)
+                elif action == "orderbook":
+                    symbol = qs.get("symbol", [""])[0].upper().strip()
+                    if not is_prediction_symbol(symbol) or not is_valid_symbol(symbol):
+                        return self._send_json({"error": "Invalid prediction symbol"}, status=HTTPStatus.BAD_REQUEST)
+                    limit = max(1, min(500, int(qs.get("limit", ["100"])[0])))
+                    raw_ob = fetch_prediction_orderbook(symbol=symbol, limit=limit)
+                    analyzed = analyze_prediction_orderbook(
+                        raw_ob["symbol"], raw_ob["bids"], raw_ob["asks"],
+                        source=raw_ob["source"], limit=limit,
+                    )
+                    if raw_ob.get("meta"):
+                        analyzed["meta"] = raw_ob["meta"]
+                    return self._send_json(analyzed)
+                elif action == "quote":
+                    raw_syms = qs.get("symbols", [None])[0]
+                    if raw_syms:
+                        syms = [s.strip().upper() for s in raw_syms.split(",") if is_prediction_symbol(s) and is_valid_symbol(s)]
+                        quotes = [fetch_prediction_quote(s) for s in syms[:30]]
+                        return self._send_json(quotes)
+                    symbol = qs.get("symbol", [""])[0].upper().strip()
+                    if not is_prediction_symbol(symbol) or not is_valid_symbol(symbol):
+                        return self._send_json({"error": "Invalid prediction symbol"}, status=HTTPStatus.BAD_REQUEST)
+                    return self._send_json(fetch_prediction_quote(symbol))
+                elif action == "confluence":
+                    symbol = qs.get("symbol", [""])[0].upper().strip()
+                    return self._send_json(get_prediction_confluence(symbol))
+                return self._send_json({"error": f"Unknown predictions action: {action}"}, status=HTTPStatus.BAD_REQUEST)
 
             elif path == "/api/agent/poll":
                 now_ms = int(time.time() * 1000)

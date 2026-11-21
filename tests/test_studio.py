@@ -1041,6 +1041,113 @@ class TestOmniChartStudio(unittest.TestCase):
             self.assertTrue(res.get("endOfHistory"))
             self.assertNotEqual(res["source"], "SYNTHETIC_FALLBACK")
 
+    # 26. Prediction Markets (Polymarket & Kalshi) Normalization, Scaling, Orderbook & WSGI
+    def test_prediction_markets_parsing_scaling_and_orderbook(self):
+        import io
+        from unittest.mock import patch
+        from backend.server import is_valid_symbol
+        import backend.market_data as md
+        import api.predictions as pred
+
+        # 1. Symbol parsing & server regex validation
+        self.assertTrue(pred.is_prediction_symbol("POLY:3215008"))
+        self.assertTrue(pred.is_prediction_symbol("PM:3215008"))
+        self.assertTrue(pred.is_prediction_symbol("KALSHI:KXELONMARS-99"))
+        self.assertEqual(pred.normalize_prediction_symbol("pm:3215008"), "POLY:3215008")
+        self.assertEqual(pred.normalize_prediction_symbol("kl:kxelonmars-99"), "KALSHI:KXELONMARS-99")
+        self.assertTrue(is_valid_symbol("POLY:3215008"))
+        self.assertTrue(is_valid_symbol("KALSHI:KXELONMARS-99"))
+        self.assertFalse(is_valid_symbol("POLY:../../etc/passwd"))
+        self.assertFalse(is_valid_symbol("UNKNOWN:12345"))
+
+        # 2. Category classification avoids substring false positives
+        self.assertEqual(pred._classify_category("Will Borussia Dortmund win UEFA Champions League?"), "SPORTS")
+        self.assertEqual(pred._classify_category("Will the Fed cut interest rates by 25 bps?"), "MACRO")
+        self.assertEqual(pred._classify_category("Will Bitcoin reach $120,000 in 2026?"), "CRYPTO")
+
+        # 3. Polymarket & Kalshi normalization on 0-100 scale
+        pm_norm = pred._normalize_polymarket_market({
+            "id": "3215008",
+            "question": "Will the Fed increase interest rates by 25 bps?",
+            "outcomes": '["Yes", "No"]',
+            "outcomePrices": '["0.885", "0.115"]',
+            "clobTokenIds": '["111", "222"]',
+            "bestBid": 0.88,
+            "bestAsk": 0.89,
+            "oneDayPriceChange": -0.04,
+            "volume24hr": 725922.5,
+            "liquidity": 95000.0,
+        })
+        self.assertEqual(pm_norm["symbol"], "POLY:3215008")
+        self.assertAlmostEqual(pm_norm["yesPct"], 88.5)
+        self.assertAlmostEqual(pm_norm["noPct"], 11.5)
+        self.assertAlmostEqual(pm_norm["change24hPct"], -4.0)
+        self.assertEqual(pm_norm["category"], "MACRO")
+
+        kl_norm = pred._normalize_kalshi_market({
+            "ticker": "KXELONMARS-99",
+            "title": "Will Elon Musk visit Mars before 2099?",
+            "yes_bid_dollars": "0.1000",
+            "yes_ask_dollars": "0.1300",
+            "last_price_dollars": "0.1100",
+            "previous_price_dollars": "0.1000",
+            "volume_24h_fp": "192.95",
+            "open_interest_fp": "40099.40",
+        }, event_obj={"series_ticker": "KXELONMARS", "category": "Science and Technology"})
+        self.assertEqual(kl_norm["symbol"], "KALSHI:KXELONMARS-99")
+        self.assertAlmostEqual(kl_norm["yesPct"], 11.0)
+        self.assertAlmostEqual(kl_norm["change24hPct"], 1.0)
+        self.assertEqual(kl_norm["category"], "TECH")
+
+        # 4. OHLCV bucketing & continuity on 0-100 scale
+        pts = [(3600, 50.0), (3660, 54.0), (3720, 52.0), (7200, 58.0)]
+        bars = pred._bucket_points_to_candles(pts, 3600)
+        self.assertEqual(len(bars), 2)
+        self.assertEqual(bars[0]["open"], 50.0)
+        self.assertEqual(bars[0]["high"], 54.0)
+        self.assertEqual(bars[0]["close"], 52.0)
+        self.assertEqual(bars[1]["open"], 52.0)  # continuity with previous close
+        self.assertEqual(bars[1]["close"], 58.0)
+
+        # 5. Kalshi orderbook NO -> YES ask inversion & depth analysis
+        with patch("api.predictions._http_get_json", return_value={
+            "orderbook_fp": {
+                "yes_dollars": [["0.4000", "100.00"], ["0.4200", "250.00"]],
+                "no_dollars": [["0.5500", "200.00"], ["0.5000", "50.00"]],
+            }
+        }):
+            raw_ob = pred.fetch_prediction_orderbook("KALSHI:KXELONMARS-99", limit=50)
+            self.assertEqual(raw_ob["bids"][0][0], 42.0)
+            self.assertEqual(raw_ob["asks"][0][0], 45.0)  # 1 - 0.55 = 0.45 -> 45.0%
+            analyzed = pred.analyze_prediction_orderbook(raw_ob["symbol"], raw_ob["bids"], raw_ob["asks"], source="KALSHI")
+            self.assertEqual(analyzed["bestBid"], 42.0)
+            self.assertEqual(analyzed["bestAsk"], 45.0)
+            self.assertAlmostEqual(analyzed["spread"], 3.0)
+
+        # 6. market_data routing + WSGI handler
+        with pred._CACHE_LOCK:
+            pred._CACHE.clear()
+        with patch("api.predictions._http_get_json", return_value={"history": [{"t": 1700000000, "p": 0.61}, {"t": 1700000600, "p": 0.64}]}):
+            kres = md.get_klines("POLY:3215008", "1h", limit=50, db_path=self.tmp_db)
+            self.assertEqual(kres["source"], "POLYMARKET")
+            self.assertGreaterEqual(len(kres["candles"]), 1)
+            self.assertGreaterEqual(kres["candles"][-1]["close"], 60.0)
+
+        captured = {}
+        def _start_resp(status, headers):
+            captured["status"] = status
+            captured["headers"] = headers
+
+        body = pred.app({
+            "REQUEST_METHOD": "GET",
+            "QUERY_STRING": "action=quote&symbol=POLY:3215008",
+            "wsgi.input": io.BytesIO(b""),
+        }, _start_resp)
+        self.assertTrue(captured["status"].startswith("200"))
+        q_payload = json.loads(b"".join(body).decode("utf-8"))
+        self.assertEqual(q_payload["symbol"], "POLY:3215008")
+        self.assertAlmostEqual(q_payload["price"], 88.5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=62">
+  <link rel="stylesheet" href="styles.css?v=63">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -223,6 +223,7 @@
             </button>
             <button class="dock-tab-btn" data-dock="strategy-tester">🧪 Strategy Tester</button>
             <button class="dock-tab-btn" data-dock="market-screener">📊 Screener</button>
+            <button class="dock-tab-btn" data-dock="predictions">🎲 Predictions</button>
             <button class="dock-tab-btn" data-dock="calendar">📅 კალენდარი</button>
             <button class="dock-tab-btn" data-dock="trading-journal">📓 Journal</button>
             <button class="dock-tab-btn" data-dock="portfolio">💼 პორტფელი</button>
@@ -801,6 +802,73 @@
             </div>
           </div>
 
+          <!-- 4b. Prediction Markets Tab (Polymarket & Kalshi) -->
+          <div class="dock-panel" id="panel-predictions">
+            <div class="predictions-layout">
+              <div class="predictions-controls-bar">
+                <div class="predictions-filters-left">
+                  <div class="field-inline">
+                    <label for="pred-provider">Platform:</label>
+                    <select id="pred-provider" class="form-select">
+                      <option value="all" selected>All (Poly + Kalshi)</option>
+                      <option value="polymarket">Polymarket</option>
+                      <option value="kalshi">Kalshi</option>
+                    </select>
+                  </div>
+                  <div class="field-inline">
+                    <label for="pred-category">Category:</label>
+                    <select id="pred-category" class="form-select">
+                      <option value="all" selected>All Categories</option>
+                      <option value="CRYPTO">🪙 Crypto</option>
+                      <option value="MACRO">🏦 Macro / Fed</option>
+                      <option value="POLITICS">🏛️ Politics</option>
+                      <option value="TECH">🤖 Tech / AI</option>
+                      <option value="SPORTS">⚽ Sports</option>
+                      <option value="OTHER">🌐 Other</option>
+                    </select>
+                  </div>
+                  <div class="field-inline">
+                    <label for="pred-sort">Sort:</label>
+                    <select id="pred-sort" class="form-select">
+                      <option value="volume" selected>24h Volume</option>
+                      <option value="liquidity">Liquidity</option>
+                      <option value="odds">Yes Odds %</option>
+                      <option value="change">24h Mover</option>
+                      <option value="ending">Ending Soon</option>
+                    </select>
+                  </div>
+                  <input type="text" id="pred-search-input" class="form-input pred-search-input" placeholder="🔍 Search Fed, Bitcoin, AI, Election..." autocomplete="off">
+                  <button id="btn-pred-refresh" class="btn btn-primary btn-sm" type="button">🔄 Refresh</button>
+                  <button id="btn-pred-split-active" class="btn btn-toolbar btn-sm" type="button" title="გახსენი Split 2x1: მიმდინარე ჩარტი + პრედიქშენ მარკეტი">🪟 2x1 Compare</button>
+                </div>
+                <div class="pred-status-wrap">
+                  <span id="pred-status-text">Polymarket &amp; Kalshi • Scale: 0 – 100%</span>
+                </div>
+              </div>
+
+              <div class="table-scroll pred-table-scroll">
+                <table class="data-table" id="table-predictions">
+                  <thead>
+                    <tr>
+                      <th>Market / Question</th>
+                      <th>Platform</th>
+                      <th>Yes / No Probability</th>
+                      <th>24h Chg</th>
+                      <th>Bid / Ask</th>
+                      <th>24h Vol</th>
+                      <th>Liquidity</th>
+                      <th>Ends</th>
+                      <th style="text-align: right;">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tbody-predictions">
+                    <tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">იტვირთება Polymarket &amp; Kalshi ბაზრები...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
           <!-- Economic Calendar Tab -->
           <div class="dock-panel" id="panel-calendar">
             <div class="calendar-layout">
@@ -1100,6 +1168,7 @@
           <button class="btn-filter" data-cat="STOCKS">Stocks</button>
           <button class="btn-filter" data-cat="FOREX">Forex</button>
           <button class="btn-filter" data-cat="COMMODITIES">Commodities</button>
+          <button class="btn-filter" data-cat="PREDICTIONS">🎲 Predictions</button>
         </div>
         <div class="watchlist-search-wrap">
           <input type="text" id="watchlist-quick-search" class="form-input watchlist-search-input" placeholder="Filter watchlist (e.g. BTC, ATOM, NVDA)..." autocomplete="off">
@@ -2169,6 +2238,7 @@
           <button class="btn-tab" data-search-cat="STOCKS">Stocks</button>
           <button class="btn-tab" data-search-cat="FOREX">Forex</button>
           <button class="btn-tab" data-search-cat="COMMODITIES">Commodities</button>
+          <button class="btn-tab" data-search-cat="PREDICTIONS">🎲 Predictions</button>
           <button class="btn-tab" data-search-cat="CUSTOM">Custom Datasets</button>
         </div>
         <div class="symbol-search-results" id="search-results-list">
@@ -2803,11 +2873,11 @@
   </dialog>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicators_engine.js?v=62"></script>
-  <script src="strategy_tester.js?v=62"></script>
-  <script src="chart_engine.js?v=62"></script>
-  <script src="app.js?v=62"></script>
-  <script src="pro_features.js?v=62"></script>
-  <script src="venice_ai.js?v=62"></script>
+  <script src="indicators_engine.js?v=63"></script>
+  <script src="strategy_tester.js?v=63"></script>
+  <script src="chart_engine.js?v=63"></script>
+  <script src="app.js?v=63"></script>
+  <script src="pro_features.js?v=63"></script>
+  <script src="venice_ai.js?v=63"></script>
 </body>
 </html>

@@ -24,6 +24,10 @@
       "dest": "/api/calendar.py"
     },
     {
+      "src": "/api/predictions/?$",
+      "dest": "/api/predictions.py"
+    },
+    {
       "src": "/api/onchain/btc-lth-inflation/?$",
       "dest": "/api/onchain.py"
     },
