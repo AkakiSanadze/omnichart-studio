@@ -411,7 +411,17 @@
     { symbol: "GBPUSD=X", display_name: "GBP / USD", category: "FOREX", source: "YAHOO", sort_order: 21 },
     { symbol: "USDJPY=X", display_name: "USD / JPY", category: "FOREX", source: "YAHOO", sort_order: 22 },
     { symbol: "GC=F", display_name: "Gold Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 23 },
-    { symbol: "CL=F", display_name: "Crude Oil WTI", category: "COMMODITIES", source: "YAHOO", sort_order: 24 }
+    { symbol: "SI=F", display_name: "Silver Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 24 },
+    { symbol: "CL=F", display_name: "Crude Oil WTI", category: "COMMODITIES", source: "YAHOO", sort_order: 25 },
+    { symbol: "BZ=F", display_name: "Brent Crude Oil", category: "COMMODITIES", source: "YAHOO", sort_order: 26 },
+    { symbol: "NG=F", display_name: "Natural Gas Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 27 },
+    { symbol: "HG=F", display_name: "Copper Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 28 },
+    { symbol: "ZW=F", display_name: "Wheat Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 29 },
+    { symbol: "ZC=F", display_name: "Corn Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 30 },
+    { symbol: "ZS=F", display_name: "Soybean Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 31 },
+    { symbol: "PL=F", display_name: "Platinum Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 32 },
+    { symbol: "KC=F", display_name: "Coffee Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 33 },
+    { symbol: "SB=F", display_name: "Sugar Futures", category: "COMMODITIES", source: "YAHOO", sort_order: 34 }
   ];
 
   const DEFAULT_STATIC_SCRIPTS = [
@@ -8460,8 +8470,20 @@
       try {
         let cached = safeGetJSON('ocs.watchlist', []);
         if (cached && cached.length > 0) {
+          const cachedSyms = new Set(cached.map(w => (w.symbol || '').toUpperCase()));
+          let changed = false;
+          for (const d of DEFAULT_STATIC_WATCHLIST) {
+            if (!cachedSyms.has(d.symbol.toUpperCase())) {
+              cached.push({ ...d });
+              changed = true;
+            }
+          }
+          if (changed) safeSetItem('ocs.watchlist', JSON.stringify(cached));
           cached = sortWatchlistBtcFirst(cached);
           state.watchlist = cached;
+          renderWatchlist();
+        } else {
+          state.watchlist = sortWatchlistBtcFirst([...DEFAULT_STATIC_WATCHLIST]);
           renderWatchlist();
         }
       } catch (e) {}
@@ -8934,11 +8956,55 @@
       });
     }
 
+    // Curated catalog for Commodities with Georgian and English search aliases
+    const COMMODITY_CATALOG = [
+      { symbol: 'GC=F', displayName: 'Gold Futures', source: 'YAHOO', category: 'COMMODITIES', aliases: ['gold', 'ოქრო', 'ოქროს ფიუჩერსი', 'gc', 'gc=f'] },
+      { symbol: 'SI=F', displayName: 'Silver Futures', source: 'YAHOO', category: 'COMMODITIES', aliases: ['silver', 'ვერცხლი', 'ვერცხლის ფიუჩერსი', 'si', 'si=f'] },
+      { symbol: 'CL=F', displayName: 'Crude Oil WTI', source: 'YAHOO', category: 'COMMODITIES', aliases: ['crude', 'oil', 'wti', 'ნავთობი', 'cl', 'cl=f'] },
+      { symbol: 'BZ=F', displayName: 'Brent Crude Oil', source: 'YAHOO', category: 'COMMODITIES', aliases: ['brent', 'crude', 'oil', 'ნავთობი', 'ბრენტი', 'bz', 'bz=f'] },
+      { symbol: 'NG=F', displayName: 'Natural Gas Futures', source: 'YAHOO', category: 'COMMODITIES', aliases: ['natural gas', 'gas', 'გაზი', 'ბუნებრივი აირი', 'ng', 'ng=f'] },
+      { symbol: 'HG=F', displayName: 'Copper Futures', source: 'YAHOO', category: 'COMMODITIES', aliases: ['copper', 'სპილენძი', 'სპილენძის ფიუჩერსი', 'hg', 'hg=f'] },
+      { symbol: 'ZW=F', displayName: 'Wheat Futures', source: 'YAHOO', category: 'COMMODITIES', aliases: ['wheat', 'ხორბალი', 'ხორბლის ფიუჩერსი', 'zw', 'zw=f'] },
+      { symbol: 'ZC=F', displayName: 'Corn Futures', source: 'YAHOO', category: 'COMMODITIES', aliases: ['corn', 'სიმინდი', 'სიმინდის ფიუჩერსი', 'zc', 'zc=f'] },
+      { symbol: 'ZS=F', displayName: 'Soybean Futures', source: 'YAHOO', category: 'COMMODITIES', aliases: ['soybean', 'soy', 'სოიო', 'სოიოს ფიუჩერსი', 'zs', 'zs=f'] },
+      { symbol: 'PL=F', displayName: 'Platinum Futures', source: 'YAHOO', category: 'COMMODITIES', aliases: ['platinum', 'პლატინა', 'პლატინის ფიუჩერსი', 'pl', 'pl=f'] },
+      { symbol: 'KC=F', displayName: 'Coffee Futures', source: 'YAHOO', category: 'COMMODITIES', aliases: ['coffee', 'ყავა', 'ყავის ფიუჩერსი', 'kc', 'kc=f'] },
+      { symbol: 'SB=F', displayName: 'Sugar Futures', source: 'YAHOO', category: 'COMMODITIES', aliases: ['sugar', 'შაქარი', 'შაქრის ფიუჩერსი', 'sb', 'sb=f'] }
+    ];
+
+    if (catFilter === 'ALL' || catFilter === 'COMMODITIES') {
+      COMMODITY_CATALOG.forEach(com => {
+        const match = !q ||
+                      com.symbol.toLowerCase().includes(q) ||
+                      com.displayName.toLowerCase().includes(q) ||
+                      com.aliases.some(a => a.toLowerCase().includes(q));
+        if (match) {
+          const existingIdx = matches.findIndex(m => (m.symbol || '').toUpperCase() === com.symbol);
+          if (existingIdx >= 0) {
+            if (!matches[existingIdx].displayName && !matches[existingIdx].display_name) {
+              matches[existingIdx].displayName = com.displayName;
+            }
+          } else {
+            const wlItem = (state.watchlist || []).find(w => (w.symbol || '').toUpperCase() === com.symbol);
+            matches.push({
+              symbol: com.symbol,
+              displayName: com.displayName,
+              source: com.source,
+              category: com.category,
+              price: wlItem ? wlItem.price : null,
+              changePct: wlItem ? (wlItem.changePct ?? wlItem.change24h) : null
+            });
+          }
+        }
+      });
+    }
+
     // 3. Fallback direct match if user typed a specific symbol not yet in results
     if (q) {
       const upperQ = q.toUpperCase();
       const guessedCrypto = isCryptoSymbol(upperQ);
-      const guessedCat = guessedCrypto ? 'CRYPTO' : 'STOCKS';
+      const isCommodity = COMMODITY_CATALOG.some(c => c.symbol === upperQ);
+      const guessedCat = isCommodity ? 'COMMODITIES' : (guessedCrypto ? 'CRYPTO' : 'STOCKS');
       if ((catFilter === 'ALL' || catFilter === guessedCat) && !matches.some(m => m.symbol.toUpperCase() === upperQ)) {
         matches.unshift({
           symbol: upperQ,

@@ -63,14 +63,16 @@ class TestOmniChartStudio(unittest.TestCase):
         try:
             ver_row = conn.execute("SELECT value FROM app_meta WHERE key = 'watchlist_seed_version'").fetchone()
             self.assertIsNotNone(ver_row)
-            self.assertEqual(ver_row[0], "2")
+            self.assertEqual(ver_row[0], "3")
         finally:
             conn.close()
 
-        # Initial watchlist should contain default items like VVVUSDT and ATOMUSDT
+        # Initial watchlist should contain default items like VVVUSDT, ATOMUSDT, SI=F, ZW=F
         syms_before = [item["symbol"] for item in get_watchlist(self.tmp_db)]
         self.assertIn("VVVUSDT", syms_before)
         self.assertIn("ATOMUSDT", syms_before)
+        self.assertIn("SI=F", syms_before)
+        self.assertIn("ZW=F", syms_before)
 
         # Remove default symbols
         self.assertTrue(remove_watchlist_symbol("VVVUSDT", db_path=self.tmp_db))

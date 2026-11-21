@@ -177,7 +177,17 @@ DEFAULT_WATCHLIST = [
     ("GBPUSD=X", "GBP / USD", "FOREX", "YAHOO", 21),
     ("USDJPY=X", "USD / JPY", "FOREX", "YAHOO", 22),
     ("GC=F", "Gold Futures", "COMMODITIES", "YAHOO", 23),
-    ("CL=F", "Crude Oil WTI", "COMMODITIES", "YAHOO", 24)
+    ("SI=F", "Silver Futures", "COMMODITIES", "YAHOO", 24),
+    ("CL=F", "Crude Oil WTI", "COMMODITIES", "YAHOO", 25),
+    ("BZ=F", "Brent Crude Oil", "COMMODITIES", "YAHOO", 26),
+    ("NG=F", "Natural Gas Futures", "COMMODITIES", "YAHOO", 27),
+    ("HG=F", "Copper Futures", "COMMODITIES", "YAHOO", 28),
+    ("ZW=F", "Wheat Futures", "COMMODITIES", "YAHOO", 29),
+    ("ZC=F", "Corn Futures", "COMMODITIES", "YAHOO", 30),
+    ("ZS=F", "Soybean Futures", "COMMODITIES", "YAHOO", 31),
+    ("PL=F", "Platinum Futures", "COMMODITIES", "YAHOO", 32),
+    ("KC=F", "Coffee Futures", "COMMODITIES", "YAHOO", 33),
+    ("SB=F", "Sugar Futures", "COMMODITIES", "YAHOO", 34)
 ]
 
 DEFAULT_SCRIPTS = [
@@ -580,7 +590,7 @@ def init_db(db_path: str = None) -> None:
         if meta_tbl:
             ver_row = check_conn.execute("SELECT value FROM app_meta WHERE key = 'schema_version'").fetchone()
             ws_cnt = check_conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
-            if ver_row and ver_row[0] == "4" and ws_cnt > 0:
+            if ver_row and ver_row[0] == "5" and ws_cnt > 0:
                 return
     except sqlite3.OperationalError:
         pass
@@ -780,6 +790,26 @@ def init_db(db_path: str = None) -> None:
                 "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '2')"
             )
 
+        if seed_ver < 3:
+            # Seed expanded commodities into existing watchlist if not present
+            max_order_row = conn.execute("SELECT MAX(sort_order) FROM watchlist").fetchone()
+            curr_max_order = int(max_order_row[0]) if (max_order_row and max_order_row[0] is not None) else 30
+            for item in DEFAULT_WATCHLIST:
+                if item[2] == "COMMODITIES":
+                    exists = conn.execute("SELECT COUNT(*) FROM watchlist WHERE symbol = ?", (item[0],)).fetchone()[0]
+                    if not exists:
+                        curr_max_order += 1
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO watchlist (symbol, display_name, category, source, sort_order)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (item[0], item[1], item[2], item[3], curr_max_order)
+                        )
+            conn.execute(
+                "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('watchlist_seed_version', '3')"
+            )
+
         # Seed starter custom scripts versioned so user deletions persist across restarts
         sc_seed_row = conn.execute("SELECT value FROM app_meta WHERE key = 'scripts_seed_version'").fetchone()
         sc_seed_ver = int(sc_seed_row[0]) if (sc_seed_row and str(sc_seed_row[0]).isdigit()) else 0
@@ -806,7 +836,7 @@ def init_db(db_path: str = None) -> None:
             except Exception:
                 pass
 
-        conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '4')")
+        conn.execute("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('schema_version', '5')")
 
 
 # --- Workspaces CRUD ---

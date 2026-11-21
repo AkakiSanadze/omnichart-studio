@@ -388,7 +388,7 @@
         CRYPTO: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT', 'AVAXUSDT', 'LINKUSDT', 'NEARUSDT', 'SUIUSDT', 'ATOMUSDT'],
         STOCKS: ['SPY', 'QQQ', 'AAPL', 'NVDA', 'TSLA', 'MSFT', 'AMZN', 'GOOGL', 'META'],
         FOREX: ['EURUSD=X', 'GBPUSD=X', 'USDJPY=X', 'AUDUSD=X', 'USDCAD=X', 'USDCHF=X'],
-        COMMODITIES: ['GC=F', 'SI=F', 'CL=F', 'NG=F', 'HG=F', 'ZC=F']
+        COMMODITIES: ['GC=F', 'SI=F', 'CL=F', 'BZ=F', 'NG=F', 'HG=F', 'ZC=F', 'ZW=F', 'ZS=F', 'PL=F', 'KC=F', 'SB=F']
       };
 
       let lastScannedData = [];

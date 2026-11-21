@@ -28,6 +28,7 @@ import backend.database as _db
 from backend.database import get_custom_dataset, get_custom_dataset_symbols, get_custom_datasets_batch, get_watchlist
 from api._common import _get_ssl_context
 from api.yahoo import (
+    HEADERS as YAHOO_HEADERS,
     YAHOO_INTERVAL_MAP,
     _YF_MIN_AVG_STEP,
     _normalize_interval as _normalize_yahoo_interval,
@@ -51,8 +52,9 @@ _CUSTOM_SYMS_CACHE = {}
 _HTTP_EXECUTOR = ThreadPoolExecutor(max_workers=8)
 
 
-def _http_get_json(url: str, timeout: float = 6.0):
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+def _http_get_json(url: str, timeout: float = 6.0, headers: dict = None):
+    req_headers = headers or (YAHOO_HEADERS if "finance.yahoo.com" in url else {"User-Agent": USER_AGENT, "Accept": "application/json"})
+    req = urllib.request.Request(url, headers=req_headers)
     with urllib.request.urlopen(req, timeout=timeout, context=_get_ssl_context()) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
