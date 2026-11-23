@@ -30,6 +30,10 @@ from api._common import (
 SYMBOL_REGEX = re.compile(r"^[A-Z0-9._=\-^]{1,20}$")
 ALLOWED_RANGES = {"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"}
 
+
+def _is_valid_symbol(sym: str) -> bool:
+    return bool(sym and ".." not in sym and SYMBOL_REGEX.match(sym))
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
     "Accept": "*/*",
@@ -174,19 +178,24 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
     if not candles or len(candles) < 2:
         return candles
 
+    is_dict = isinstance(candles[0], dict)
     raw_int = _normalize_interval(interval)
     min_step = _YF_MIN_AVG_STEP.get(raw_int)
     if min_step is None:
         return candles
 
-    base_step = estimate_base_step(candles)
+    if is_dict:
+        base_step = estimate_base_step([[c["time"]] for c in candles])
+    else:
+        base_step = estimate_base_step(candles)
     if base_step >= min_step:
         return candles
 
     groups = {}
     order = []
     for c in candles:
-        key = _yf_bucket_key(c[0], raw_int)
+        t = c["time"] if is_dict else c[0]
+        key = _yf_bucket_key(t, raw_int)
         if key is None:
             return candles
         if key not in groups:
@@ -197,15 +206,26 @@ def aggregate_yahoo_candles(candles: list, interval: str) -> list:
     agg = []
     for key in order:
         chunk = groups[key]
-        bar_time = key if (raw_int.lower() in ("30m", "45m") and isinstance(key, int)) else chunk[0][0]
-        agg.append([
-            bar_time,
-            chunk[0][1],
-            max(x[2] for x in chunk),
-            min(x[3] for x in chunk),
-            chunk[-1][4],
-            round(sum(x[5] for x in chunk), 2),
-        ])
+        first_t = chunk[0]["time"] if is_dict else chunk[0][0]
+        bar_time = key if (raw_int.lower() in ("30m", "45m") and isinstance(key, int)) else first_t
+        if is_dict:
+            agg.append({
+                "time": bar_time,
+                "open": chunk[0]["open"],
+                "high": max(x["high"] for x in chunk),
+                "low": min(x["low"] for x in chunk),
+                "close": chunk[-1]["close"],
+                "volume": round(sum(x.get("volume", 0) for x in chunk), 2),
+            })
+        else:
+            agg.append([
+                bar_time,
+                chunk[0][1],
+                max(x[2] for x in chunk),
+                min(x[3] for x in chunk),
+                chunk[-1][4],
+                round(sum(x[5] for x in chunk), 2),
+            ])
     return agg
 
 
@@ -240,7 +260,7 @@ def _fetch_yahoo_chart(
     else:
         query_str = f"interval={yf_int}&range={yf_range}&includePrePost=false"
 
-    encoded_sym = urllib.parse.quote(sym)
+    encoded_sym = urllib.parse.quote(sym, safe="")
     urls = [
         f"https://query1.finance.yahoo.com/v8/finance/chart/{encoded_sym}?{query_str}",
         f"https://query2.finance.yahoo.com/v8/finance/chart/{encoded_sym}?{query_str}",
@@ -302,7 +322,7 @@ def _fetch_nbg_date_map(date_str: str = None) -> dict:
 
     url = "https://nbg.gov.ge/gw/api/ct/monetarypolicy/currencies/en/json/"
     if date_str:
-        url += f"?date={urllib.parse.quote(date_str)}"
+        url += f"?date={urllib.parse.quote(date_str, safe='')}"
 
     try:
         req = urllib.request.Request(url, headers=HEADERS)
@@ -504,7 +524,7 @@ def _get_gel_klines_data(
     if code != "USD" and code in nbg_latest and "USD" in nbg_latest:
         try:
             cross_data = _fetch_yahoo_chart(f"{code}=X", interval, range_param, period2=period2)
-            raw_cross, cross_meta, _ = _extract_yahoo_raw_candles(cross_data, period2=period2)
+            raw_cross, _, _ = _extract_yahoo_raw_candles(cross_data, period2=period2)
             if len(raw_cross) >= 25:
                 unique_dates = sorted({
                     datetime.fromtimestamp(c[0], tz=timezone.utc).date().isoformat()
@@ -764,6 +784,9 @@ def _get_usd_per_major(major_curr: str) -> float:
         rate = _STATIC_USD_RATES.get(mc, 1.0)
 
     with _FX_CACHE_LOCK:
+        if len(_FX_CACHE) > 256:
+            for k in list(_FX_CACHE.keys())[:64]:
+                _FX_CACHE.pop(k, None)
         _FX_CACHE[mc] = {"ts": time.time(), "rate": float(rate)}
     return float(rate)
 
@@ -833,11 +856,11 @@ def _get_yahoo_crumb_opener(force_refresh: bool = False):
 
 def _fetch_yahoo_quote_summary(symbol: str) -> dict:
     sym = symbol.upper().strip()
-    encoded_sym = urllib.parse.quote(sym)
+    encoded_sym = urllib.parse.quote(sym, safe="")
     modules = "price,summaryDetail,defaultKeyStatistics,financialData,summaryProfile"
     for attempt in range(2):
         opener, crumb = _get_yahoo_crumb_opener(force_refresh=(attempt > 0))
-        url = f"https://query1.finance.yahoo.com/v10/finance/quoteSummary/{encoded_sym}?modules={modules}&crumb={urllib.parse.quote(crumb)}"
+        url = f"https://query1.finance.yahoo.com/v10/finance/quoteSummary/{encoded_sym}?modules={modules}&crumb={urllib.parse.quote(crumb, safe='')}"
         try:
             raw = opener.open(url, timeout=6.0).read().decode("utf-8")
             data = json.loads(raw)
@@ -853,13 +876,13 @@ def _fetch_yahoo_quote_summary(symbol: str) -> dict:
 
 def _fetch_yahoo_timeseries(symbol: str, types: list, years_back: int = 8) -> dict:
     sym = symbol.upper().strip()
-    encoded_sym = urllib.parse.quote(sym)
+    encoded_sym = urllib.parse.quote(sym, safe="")
     p2 = int(time.time()) + 86400
     p1 = max(1262304000, p2 - years_back * 365 * 86400)
     t_str = ",".join(types)
     url = (
         f"https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{encoded_sym}"
-        f"?type={urllib.parse.quote(t_str)}&period1={p1}&period2={p2}"
+        f"?type={urllib.parse.quote(t_str, safe=',')}&period1={p1}&period2={p2}"
     )
     req = urllib.request.Request(url, headers=HEADERS)
     with urllib.request.urlopen(req, timeout=8.0, context=_get_ssl_context()) as resp:
@@ -1074,14 +1097,26 @@ def _is_likely_non_equity_symbol(sym: str) -> bool:
     return False
 
 
+_SNAPSHOT_LOCK = threading.Lock()
+_SNAPSHOT_CACHE = None
+
+
 def _load_fundamentals_snapshot():
+    global _SNAPSHOT_CACHE
+    with _SNAPSHOT_LOCK:
+        if _SNAPSHOT_CACHE is not None:
+            return _SNAPSHOT_CACHE
     snap_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "data", "stock_fundamentals_snapshot.json")
     if not os.path.exists(snap_path):
         return {}
     try:
         with open(snap_path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-        return data if isinstance(data, dict) else {}
+        if isinstance(data, dict):
+            with _SNAPSHOT_LOCK:
+                _SNAPSHOT_CACHE = data
+            return data
+        return {}
     except Exception:
         return {}
 
@@ -1089,7 +1124,7 @@ def _load_fundamentals_snapshot():
 def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dict:
     sym = (symbol or "").upper().strip()
     now_ts = int(time.time())
-    if not sym or not SYMBOL_REGEX.match(sym):
+    if not _is_valid_symbol(sym):
         raise ValueError("Invalid symbol format")
 
     if _is_likely_non_equity_symbol(sym):
@@ -1117,9 +1152,9 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
     try:
         ts_types = [
             "quarterlyDilutedEPS", "quarterlyBasicEPS", "quarterlyNetIncome",
-            "quarterlyTotalRevenue", "quarterlyOperatingIncome", "quarterlyEBITDA",
+            "quarterlyTotalRevenue", "quarterlyOperatingIncome",
             "quarterlyFreeCashFlow", "quarterlyOperatingCashFlow",
-            "quarterlyStockholdersEquity", "quarterlyTangibleBookValue",
+            "quarterlyStockholdersEquity",
             "quarterlyOrdinarySharesNumber", "quarterlyTotalDebt",
             "quarterlyCashAndCashEquivalents", "quarterlyCurrentAssets",
             "quarterlyCurrentLiabilities", "quarterlyTotalAssets",
@@ -1144,7 +1179,14 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
         quote_type = str(price_sec.get("quoteType") or "").upper()
         if quote_type in ("CRYPTOCURRENCY", "CURRENCY", "FUTURE", "INDEX", "ETF", "MUTUALFUND"):
             etf_pe = _qs_raw(summary_sec, "trailingPE")
-            etf_div = _qs_raw(summary_sec, "dividendYield") or _qs_raw(summary_sec, "trailingAnnualDividendYield")
+            etf_div_trail = _qs_raw(summary_sec, "trailingAnnualDividendYield")
+            etf_div = etf_div_trail if etf_div_trail is not None else _qs_raw(summary_sec, "dividendYield")
+            if etf_div_trail is not None:
+                etf_div_pct = round(etf_div_trail * 100.0, 2)
+            elif etf_div is not None:
+                etf_div_pct = round(etf_div * 100.0, 2) if etf_div < 0.25 else round(etf_div, 2)
+            else:
+                etf_div_pct = None
             return {
                 "ok": True,
                 "symbol": sym,
@@ -1159,7 +1201,7 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
                     "shortName": price_sec.get("shortName") or sym,
                     "quoteType": quote_type,
                     "pe": round(etf_pe, 2) if etf_pe is not None else None,
-                    "dividendYieldPct": round(etf_div * 100.0, 2) if (etf_div is not None and etf_div < 1.0) else etf_div,
+                    "dividendYieldPct": etf_div_pct,
                 },
                 "current": None,
                 "points": [],
@@ -1168,7 +1210,7 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
 
         chart_currency = price_sec.get("currency") or summary_sec.get("currency") or "USD"
         fin_currency = fin_sec.get("financialCurrency") or chart_currency
-        chart_major, chart_unit = _currency_to_major_and_unit(chart_currency)
+        _, chart_unit = _currency_to_major_and_unit(chart_currency)
 
         cur_price = _qs_raw(price_sec, "regularMarketPrice") or _qs_raw(fin_sec, "currentPrice")
         if cur_price is None:
@@ -1262,7 +1304,7 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
         points = []
 
         # 1) Historical Annual Anchor Points strictly prior to quarterly series
-        for idx, d in enumerate(a_dates):
+        for d in a_dates:
             if d >= earliest_q and q_dates:
                 continue
             sh = _eff_shares(a_shares.get(d))
@@ -1342,6 +1384,7 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
                     return fallback_annual_map[prior_annuals[-1]]
             return sum(valid) * (4.0 / len(valid))
 
+        q_points = []
         for i, d in enumerate(q_dates):
             sh = _eff_shares(q_shares.get(d))
             if not sh or sh <= 0:
@@ -1377,8 +1420,8 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
             de_ratio = (debt / eq) if (debt is not None and eq and eq > 0) else None
             cur_ratio = (ca / cl) if (ca is not None and cl and cl > 0) else None
 
-            # Compare YoY (4 quarters prior) if available, else previous point
-            yoy_ref = points[i - 4] if i >= 4 and len(points) >= 4 else (points[-1] if points else None)
+            # Compare YoY (4 quarters prior in the quarterly series) if available, else previous point
+            yoy_ref = q_points[-4] if len(q_points) >= 4 else (points[-1] if points else None)
             prev_pt = points[-1] if points else None
             eps_growth = None
             rev_growth = None
@@ -1400,7 +1443,7 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
                 cur_shares=sh,
             )
 
-            points.append({
+            q_pt = {
                 "time": _date_to_ts(d),
                 "date": d,
                 "epsTtm": round(eps_ttm, 4) if eps_ttm is not None else None,
@@ -1418,7 +1461,9 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
                 "piotroskiFScore": f_sc,
                 "moatScore": moat_sc,
                 "_shares": sh,
-            })
+            }
+            points.append(q_pt)
+            q_points.append(q_pt)
 
         for pt in points:
             pt.pop("_shares", None)
@@ -1483,9 +1528,12 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
         op_m_cur = (_qs_raw(fin_sec, "operatingMargins") * 100.0) if _qs_raw(fin_sec, "operatingMargins") is not None else last_pt.get("operatingMarginPct")
         de_raw = _qs_raw(fin_sec, "debtToEquity")
         de_cur = (de_raw / 100.0) if de_raw is not None else last_pt.get("debtToEquity")
-        cur_ratio_cur = _qs_raw(fin_sec, "currentRatio") or last_pt.get("currentRatio")
+        cur_ratio_raw = _qs_raw(fin_sec, "currentRatio")
+        cur_ratio_cur = cur_ratio_raw if cur_ratio_raw is not None else last_pt.get("currentRatio")
 
-        eps_g_raw = _qs_raw(fin_sec, "earningsGrowth") or _qs_raw(stats_sec, "earningsQuarterlyGrowth")
+        eps_g_raw = _qs_raw(fin_sec, "earningsGrowth")
+        if eps_g_raw is None:
+            eps_g_raw = _qs_raw(stats_sec, "earningsQuarterlyGrowth")
         eps_g_cur = (eps_g_raw * 100.0) if eps_g_raw is not None else last_pt.get("epsGrowthPct")
         rev_g_raw = _qs_raw(fin_sec, "revenueGrowth")
         rev_g_cur = (rev_g_raw * 100.0) if rev_g_raw is not None else last_pt.get("revGrowthPct")
@@ -1494,8 +1542,12 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
         if peg_cur is None and pe_cur and pe_cur > 0 and eps_g_cur and eps_g_cur > 0:
             peg_cur = pe_cur / eps_g_cur
 
-        div_y_raw = _qs_raw(summary_sec, "dividendYield") or _qs_raw(summary_sec, "trailingAnnualDividendYield")
-        div_y_cur = (div_y_raw * 100.0) if (div_y_raw is not None and div_y_raw < 1.0) else div_y_raw
+        div_y_trail = _qs_raw(summary_sec, "trailingAnnualDividendYield")
+        if div_y_trail is not None:
+            div_y_cur = div_y_trail * 100.0
+        else:
+            div_y_raw = _qs_raw(summary_sec, "dividendYield")
+            div_y_cur = (div_y_raw * 100.0) if (div_y_raw is not None and div_y_raw < 0.25) else div_y_raw
 
         f_cur, moat_cur = compute_fundamental_scores(
             roe_pct=roe_cur, roa_pct=roa_cur, op_margin_pct=op_m_cur,
@@ -1507,7 +1559,7 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
 
         # Intrinsic Value benchmarks
         graham_num = math.sqrt(22.5 * eps_ttm_cur * bvps_cur) if (eps_ttm_cur and eps_ttm_cur > 0 and bvps_cur and bvps_cur > 0) else None
-        g_clamped = max(0.0, min(18.0, float(eps_g_cur or 7.0)))
+        g_clamped = max(0.0, min(18.0, float(7.0 if eps_g_cur is None else eps_g_cur)))
         base_cf = eps_ttm_cur
         if fcf_ps_cur is not None and fcf_ps_cur > 0 and eps_ttm_cur is not None and eps_ttm_cur > 0:
             base_cf = 0.6 * eps_ttm_cur + 0.4 * fcf_ps_cur
@@ -1592,6 +1644,9 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
         }
 
         with _FUND_CACHE_LOCK:
+            if len(_FUND_CACHE) > 256:
+                for k in list(_FUND_CACHE.keys())[:64]:
+                    _FUND_CACHE.pop(k, None)
             _FUND_CACHE[sym] = {"ts": time.time(), "data": payload}
         return payload
 
@@ -1813,10 +1868,28 @@ def get_macro_buffett_data(force_refresh: bool = False) -> dict:
         }
 
 
+_REFRESH_COOLDOWN_LOCK = threading.Lock()
+_REFRESH_COOLDOWN_MAP = {}
+_REFRESH_COOLDOWN_SEC = 60.0
+
+
+def _allow_http_refresh(key: str) -> bool:
+    now = time.time()
+    with _REFRESH_COOLDOWN_LOCK:
+        last = _REFRESH_COOLDOWN_MAP.get(key, 0.0)
+        if now - last < _REFRESH_COOLDOWN_SEC:
+            return False
+        if len(_REFRESH_COOLDOWN_MAP) > 256:
+            _REFRESH_COOLDOWN_MAP.clear()
+        _REFRESH_COOLDOWN_MAP[key] = now
+        return True
+
+
 def app(environ, start_response):
     query = environ.get("QUERY_STRING", "")
     path_info = (environ.get("PATH_INFO") or "").rstrip("/")
     method = environ.get("REQUEST_METHOD", "GET").upper()
+    is_head = (method == "HEAD")
     cors_headers = build_cors_headers(environ, "GET, HEAD, OPTIONS")
 
     if method == "OPTIONS":
@@ -1827,72 +1900,93 @@ def app(environ, start_response):
 
     qs = parse_qs(query)
     try:
-        force_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+        want_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+        route_hint = (qs.get("_route", [""])[0] or "").strip().lower()
 
-        if "macro_buffett" in qs or path_info.endswith("/api/macro/buffett"):
-            data = get_macro_buffett_data(force_refresh=force_refresh)
+        if "macro_buffett" in qs or route_hint == "macro_buffett" or path_info.endswith("/api/macro/buffett"):
+            do_refresh = want_refresh and _allow_http_refresh("macro_buffett")
+            data = get_macro_buffett_data(force_refresh=do_refresh)
             status = 200 if data.get("ok") else 502
+            if status != 200:
+                cc = "no-store"
+            elif data.get("stale"):
+                cc = "public, max-age=120, s-maxage=300"
+            else:
+                cc = "public, max-age=1800, s-maxage=3600, stale-while-revalidate=86400"
             return wsgi_json_response(
                 start_response,
                 status,
-                data if method == "GET" else b"",
+                data,
                 cors_headers=cors_headers,
-                extra_headers=[("Cache-Control", "public, max-age=1800, s-maxage=3600, stale-while-revalidate=86400")],
+                extra_headers=[("Cache-Control", cc)],
+                head_only=is_head,
             )
 
         fund_sym = qs.get("fundamentals", [None])[0]
-        if not fund_sym and path_info.endswith("/api/fundamentals"):
+        if not fund_sym and (route_hint == "fundamentals" or path_info.endswith("/api/fundamentals")):
             fund_sym = qs.get("symbol", [None])[0]
         if fund_sym:
             fund_sym = fund_sym.strip().upper()
-            if not SYMBOL_REGEX.match(fund_sym):
+            if not _is_valid_symbol(fund_sym):
                 return wsgi_json_response(
                     start_response,
                     400,
                     {"error": "Invalid symbol format"},
                     cors_headers=cors_headers,
                     extra_headers=[("Cache-Control", "no-store")],
+                    head_only=is_head,
                 )
-            data = get_stock_fundamentals_data(fund_sym, force_refresh=force_refresh)
+            do_refresh = want_refresh and _allow_http_refresh(f"fund:{fund_sym}")
+            data = get_stock_fundamentals_data(fund_sym, force_refresh=do_refresh)
             status = 200 if data.get("ok") else 502
+            if status != 200:
+                cc = "no-store"
+            elif data.get("stale"):
+                cc = "public, max-age=120, s-maxage=300"
+            else:
+                cc = "public, max-age=900, s-maxage=3600, stale-while-revalidate=86400"
             return wsgi_json_response(
                 start_response,
                 status,
-                data if method == "GET" else b"",
+                data,
                 cors_headers=cors_headers,
-                extra_headers=[("Cache-Control", "public, max-age=900, s-maxage=3600, stale-while-revalidate=86400")],
+                extra_headers=[("Cache-Control", cc)],
+                head_only=is_head,
             )
 
         if "quote" in qs:
             raw_quote = qs.get("quote", [""])[0]
             symbols = [s.strip().upper() for s in raw_quote.split(",") if s.strip()]
-            if not symbols or len(symbols) > 150 or not all(SYMBOL_REGEX.match(s) for s in symbols):
+            if not symbols or len(symbols) > 150 or not all(_is_valid_symbol(s) for s in symbols):
                 return wsgi_json_response(
                     start_response,
                     400,
                     {"error": "Invalid symbols in quote parameter"},
                     cors_headers=cors_headers,
                     extra_headers=[("Cache-Control", "no-store")],
+                    head_only=is_head,
                 )
             results = get_quotes_batch(symbols)
             return wsgi_json_response(
                 start_response,
                 200,
-                results if method == "GET" else b"",
+                results,
                 cors_headers=cors_headers,
                 extra_headers=[("Cache-Control", "public, s-maxage=10, stale-while-revalidate=30")],
+                head_only=is_head,
             )
 
         symbol = qs.get("symbol", [None])[0]
         if symbol:
             symbol = symbol.strip().upper()
-            if not SYMBOL_REGEX.match(symbol):
+            if not _is_valid_symbol(symbol):
                 return wsgi_json_response(
                     start_response,
                     400,
                     {"error": "Invalid symbol format"},
                     cors_headers=cors_headers,
                     extra_headers=[("Cache-Control", "no-store")],
+                    head_only=is_head,
                 )
             interval = qs.get("interval", ["1d"])[0]
             range_param = qs.get("range", [None])[0]
@@ -1903,6 +1997,7 @@ def app(environ, start_response):
                     {"error": "Invalid range parameter"},
                     cors_headers=cors_headers,
                     extra_headers=[("Cache-Control", "no-store")],
+                    head_only=is_head,
                 )
             raw_p2 = qs.get("period2", [None])[0]
             period2 = None
@@ -1918,14 +2013,16 @@ def app(environ, start_response):
                         {"error": "Invalid period2 parameter"},
                         cors_headers=cors_headers,
                         extra_headers=[("Cache-Control", "no-store")],
+                        head_only=is_head,
                     )
             data = get_klines_data(symbol, interval=interval, range_param=range_param, period2=period2)
             return wsgi_json_response(
                 start_response,
                 200,
-                data if method == "GET" else b"",
+                data,
                 cors_headers=cors_headers,
                 extra_headers=[("Cache-Control", "public, s-maxage=10, stale-while-revalidate=30")],
+                head_only=is_head,
             )
 
         return wsgi_json_response(
@@ -1934,6 +2031,7 @@ def app(environ, start_response):
             {"error": "Missing symbol or quote query parameter"},
             cors_headers=cors_headers,
             extra_headers=[("Cache-Control", "no-store")],
+            head_only=is_head,
         )
 
     except Exception as e:
@@ -1943,4 +2041,5 @@ def app(environ, start_response):
             {"error": str(e)},
             cors_headers=cors_headers,
             extra_headers=[("Cache-Control", "no-store")],
+            head_only=is_head,
         )

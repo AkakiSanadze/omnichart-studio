@@ -5,6 +5,7 @@ POST only; requires pywebpush (listed in requirements.txt).
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import logging
 import os
 import urllib.request
 
@@ -21,14 +22,24 @@ from api._common import (
 
 try:
     import pywebpush
-    from pywebpush import WebPushException
 except ImportError:
     pywebpush = None
-    WebPushException = Exception
+
+logger = logging.getLogger(__name__)
 
 
-def _validate_github_token(token: str) -> bool:
+def _get_allowed_github_users() -> set:
+    allowed_raw = os.environ.get("PUSH_ALLOWED_GITHUB_USERS", "").strip()
+    if not allowed_raw:
+        return set()
+    return {u.strip().lower() for u in allowed_raw.split(",") if u.strip()}
+
+
+def _validate_github_token(token: str, allowed_users: set = None) -> bool:
     if not token or not isinstance(token, str) or not token.strip():
+        return False
+    users = allowed_users if allowed_users is not None else _get_allowed_github_users()
+    if not users:
         return False
     gh_headers = {
         "Authorization": f"token {token.strip()}",
@@ -37,18 +48,12 @@ def _validate_github_token(token: str) -> bool:
     }
     gh_req = urllib.request.Request("https://api.github.com/user", headers=gh_headers, method="GET")
     try:
-        with urllib.request.urlopen(gh_req, timeout=15, context=_get_ssl_context()) as gh_resp:
+        with urllib.request.urlopen(gh_req, timeout=5, context=_get_ssl_context()) as gh_resp:
             if gh_resp.status != 200:
                 return False
-            allowed_raw = os.environ.get("PUSH_ALLOWED_GITHUB_USERS", "").strip()
-            if not allowed_raw:
-                return True
-            allowed_users = {u.strip().lower() for u in allowed_raw.split(",") if u.strip()}
-            if not allowed_users:
-                return True
             user_data = json.loads(gh_resp.read().decode("utf-8"))
             login = str(user_data.get("login") or "").strip().lower()
-            return bool(login and login in allowed_users)
+            return bool(login and login in users)
     except Exception:
         return False
 
@@ -69,23 +74,27 @@ def _handle_push_send_data(req_data: dict):
     if not isinstance(req_data, dict):
         return {"ok": False, "error": "Body must be a JSON object"}, 400
 
+    allowed_users = _get_allowed_github_users()
+    if not allowed_users:
+        return {"ok": False, "error": "Push relay disabled: PUSH_ALLOWED_GITHUB_USERS is not configured"}, 403
+
     token = req_data.get("token")
     if not token or not isinstance(token, str) or not token.strip():
         return {"ok": False, "error": "არასწორი ტოკენი"}, 401
 
-    if not _validate_github_token(token):
+    if not _validate_github_token(token, allowed_users=allowed_users):
         return {"ok": False, "error": "არასწორი ტოკენი"}, 401
 
     vapid_private_key = os.environ.get("VAPID_PRIVATE_KEY", "").strip().replace("\\n", "\n")
     if not vapid_private_key:
         return {"ok": False, "error": "VAPID not configured"}, 500
 
-    vapid_contact = os.environ.get("VAPID_CONTACT", "mailto:admin@example.com").strip() or "mailto:admin@example.com"
+    vapid_contact = os.environ.get("VAPID_CONTACT", "mailto:omnichart-push@users.noreply.github.com").strip() or "mailto:omnichart-push@users.noreply.github.com"
 
     subscriptions = req_data.get("subscriptions")
     if not isinstance(subscriptions, list):
         subscriptions = []
-    subscriptions = subscriptions[:100]
+    subscriptions = subscriptions[:50]
 
     title = str(req_data.get("title") or "OmniChart Studio")[:160]
     body_text = str(req_data.get("body") or "")[:500]
@@ -119,30 +128,41 @@ def _handle_push_send_data(req_data: dict):
                 data=payload_str,
                 vapid_private_key=vapid_private_key,
                 vapid_claims={"sub": vapid_contact},
-                timeout=4,
+                timeout=2.5,
             )
-            return ("sent", ep)
+            return ("sent", ep, None)
         except Exception as ex:
             status_code = getattr(getattr(ex, "response", None), "status_code", None)
             if status_code in (404, 410):
-                return ("expired", ep)
-            return ("failed", ep)
+                return ("expired", ep, None)
+            err_str = str(ex)
+            logger.warning("Push delivery failed for endpoint %s: %s", ep[:64], err_str)
+            if status_code is None and any(k in err_str.lower() for k in ("vapid", "pem", "der", "ecdsa", "key")):
+                return ("config_error", ep, err_str)
+            return ("failed", ep, err_str)
 
     sent = 0
     failed = 0
+    config_errors = 0
     expired = []
 
     if valid_targets:
         workers = min(8, len(valid_targets))
         with ThreadPoolExecutor(max_workers=workers) as executor:
-            for outcome, ep in executor.map(_send_one, valid_targets):
+            for outcome, ep, _err in executor.map(_send_one, valid_targets):
                 if outcome == "sent":
                     sent += 1
                 elif outcome == "expired":
                     if ep not in expired:
                         expired.append(ep)
+                elif outcome == "config_error":
+                    config_errors += 1
+                    failed += 1
                 else:
                     failed += 1
+
+    if config_errors > 0 and sent == 0 and config_errors == len(valid_targets):
+        return {"ok": False, "error": "Invalid VAPID configuration"}, 500
 
     return {"ok": True, "sent": sent, "failed": failed, "expired": expired}, 200
 

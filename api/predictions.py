@@ -36,7 +36,7 @@ POLY_GAMMA_BASE = "https://gamma-api.polymarket.com"
 POLY_CLOB_BASE = "https://clob.polymarket.com"
 KALSHI_BASE = "https://api.elections.kalshi.com/trade-api/v2"
 
-PREDICTION_PREFIXES = ("POLY:", "PM:", "KALSHI:", "KL:")
+_RAW_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
 _EXECUTOR = ThreadPoolExecutor(max_workers=6)
 
 _CACHE_LOCK = threading.Lock()
@@ -139,7 +139,7 @@ def parse_prediction_symbol(symbol: str):
     prefix, rest = s.split(":", 1)
     prefix_up = prefix.upper().strip()
     raw_id = rest.strip()
-    if not raw_id:
+    if not raw_id or ".." in raw_id or not _RAW_ID_RE.fullmatch(raw_id):
         return None
     if prefix_up in ("POLY", "PM"):
         return ("POLY", raw_id)
@@ -513,7 +513,7 @@ def fetch_prediction_market_meta(symbol: str, force_refresh: bool = False) -> di
 
     if prov == "POLY":
         try:
-            url = f"{POLY_GAMMA_BASE}/markets/{urllib.parse.quote(raw_id)}"
+            url = f"{POLY_GAMMA_BASE}/markets/{urllib.parse.quote(raw_id, safe='')}"
             data = _http_get_json(url, timeout=6.0)
             if isinstance(data, dict) and data.get("id"):
                 ev = (data.get("events") or [None])[0] if isinstance(data.get("events"), list) else None
@@ -522,7 +522,7 @@ def fetch_prediction_market_meta(symbol: str, force_refresh: bool = False) -> di
             pass
     elif prov == "KALSHI":
         try:
-            url = f"{KALSHI_BASE}/markets/{urllib.parse.quote(raw_id)}"
+            url = f"{KALSHI_BASE}/markets/{urllib.parse.quote(raw_id, safe='')}"
             data = _http_get_json(url, timeout=6.0)
             mkt = data.get("market") if isinstance(data, dict) else None
             if isinstance(mkt, dict) and mkt.get("ticker"):
@@ -650,7 +650,7 @@ def fetch_prediction_klines(symbol: str, interval: str = "1h", limit: int = 500,
         hist_iv, fidelity = _poly_history_params(tf)
         token_id = meta["clobTokenId"]
         try:
-            url = f"{POLY_CLOB_BASE}/prices-history?market={urllib.parse.quote(token_id)}&interval={hist_iv}&fidelity={fidelity}"
+            url = f"{POLY_CLOB_BASE}/prices-history?market={urllib.parse.quote(token_id, safe='')}&interval={hist_iv}&fidelity={fidelity}"
             data = _http_get_json(url, timeout=7.0)
             history = data.get("history") if isinstance(data, dict) else []
             if isinstance(history, list):
@@ -684,7 +684,7 @@ def fetch_prediction_klines(symbol: str, interval: str = "1h", limit: int = 500,
         start_ts = max(0, end_ts - lookback)
         try:
             url = (
-                f"{KALSHI_BASE}/series/{urllib.parse.quote(series_ticker)}/markets/{urllib.parse.quote(raw_id)}"
+                f"{KALSHI_BASE}/series/{urllib.parse.quote(series_ticker, safe='')}/markets/{urllib.parse.quote(raw_id, safe='')}"
                 f"/candlesticks?start_ts={start_ts}&end_ts={end_ts}&period_interval={p_int}"
             )
             data = _http_get_json(url, timeout=7.0)
@@ -854,7 +854,7 @@ def fetch_prediction_orderbook(symbol: str, limit: int = 100) -> dict | None:
 
     if prov == "POLY" and meta and meta.get("clobTokenId"):
         try:
-            url = f"{POLY_CLOB_BASE}/book?token_id={urllib.parse.quote(meta['clobTokenId'])}"
+            url = f"{POLY_CLOB_BASE}/book?token_id={urllib.parse.quote(meta['clobTokenId'], safe='')}"
             data = _http_get_json(url, timeout=6.0)
             for b in (data.get("bids") or []):
                 p = _safe_float(b.get("price") if isinstance(b, dict) else b[0], -1.0)
@@ -870,7 +870,7 @@ def fetch_prediction_orderbook(symbol: str, limit: int = 100) -> dict | None:
             pass
     elif prov == "KALSHI":
         try:
-            url = f"{KALSHI_BASE}/markets/{urllib.parse.quote(raw_id)}/orderbook"
+            url = f"{KALSHI_BASE}/markets/{urllib.parse.quote(raw_id, safe='')}/orderbook"
             data = _http_get_json(url, timeout=6.0)
             ob_fp = data.get("orderbook_fp") or data.get("orderbook") or {}
             for row in (ob_fp.get("yes_dollars") or []):
@@ -1002,36 +1002,75 @@ def app(environ, start_response):
 
     qs = urllib.parse.parse_qs(environ.get("QUERY_STRING", ""))
     action = (qs.get("action", ["list"])[0] or "list").strip().lower()
+    is_head = (method == "HEAD")
+
+    def _parse_int_param(name: str, default_val: int) -> int:
+        raw = qs.get(name, [None])[0]
+        if raw is None or raw == "":
+            return default_val
+        return int(raw)
 
     try:
         if action == "list":
+            try:
+                lim = max(1, min(200, _parse_int_param("limit", 60)))
+            except (TypeError, ValueError):
+                return wsgi_json_response(
+                    start_response, 400, {"error": "Invalid limit parameter"},
+                    cors_headers=cors_headers, extra_headers=[("Cache-Control", "no-store")], head_only=is_head,
+                )
             data = list_prediction_markets(
                 provider=qs.get("provider", ["all"])[0],
                 category=qs.get("category", ["all"])[0],
                 query=qs.get("q", [""])[0],
                 sort=qs.get("sort", ["volume"])[0],
-                limit=int(qs.get("limit", ["60"])[0]),
+                limit=lim,
                 force_refresh=qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes"),
             )
-            return wsgi_json_response(start_response, 200, data if method == "GET" else b"", cors_headers=cors_headers)
+            return wsgi_json_response(
+                start_response, 200, data, cors_headers=cors_headers,
+                extra_headers=[("Cache-Control", "public, max-age=15, s-maxage=30")], head_only=is_head,
+            )
 
         if action == "klines":
             sym = qs.get("symbol", [""])[0]
             if not is_prediction_symbol(sym):
-                return wsgi_json_response(start_response, 400, {"error": "Invalid prediction symbol"}, cors_headers=cors_headers)
+                return wsgi_json_response(
+                    start_response, 400, {"error": "Invalid prediction symbol"},
+                    cors_headers=cors_headers, extra_headers=[("Cache-Control", "no-store")], head_only=is_head,
+                )
+            try:
+                lim = max(1, min(1500, _parse_int_param("limit", 500)))
+            except (TypeError, ValueError):
+                return wsgi_json_response(
+                    start_response, 400, {"error": "Invalid limit parameter"},
+                    cors_headers=cors_headers, extra_headers=[("Cache-Control", "no-store")], head_only=is_head,
+                )
             data = fetch_prediction_klines(
                 symbol=sym,
                 interval=qs.get("interval", ["1h"])[0],
-                limit=int(qs.get("limit", ["500"])[0]),
+                limit=lim,
                 end_time=qs.get("endTime", [None])[0],
             )
-            return wsgi_json_response(start_response, 200, data if method == "GET" else b"", cors_headers=cors_headers)
+            return wsgi_json_response(
+                start_response, 200, data, cors_headers=cors_headers,
+                extra_headers=[("Cache-Control", "public, max-age=10, s-maxage=20")], head_only=is_head,
+            )
 
         if action == "orderbook":
             sym = qs.get("symbol", [""])[0]
             if not is_prediction_symbol(sym):
-                return wsgi_json_response(start_response, 400, {"error": "Invalid prediction symbol"}, cors_headers=cors_headers)
-            lim = max(1, min(500, int(qs.get("limit", ["100"])[0])))
+                return wsgi_json_response(
+                    start_response, 400, {"error": "Invalid prediction symbol"},
+                    cors_headers=cors_headers, extra_headers=[("Cache-Control", "no-store")], head_only=is_head,
+                )
+            try:
+                lim = max(1, min(500, _parse_int_param("limit", 100)))
+            except (TypeError, ValueError):
+                return wsgi_json_response(
+                    start_response, 400, {"error": "Invalid limit parameter"},
+                    cors_headers=cors_headers, extra_headers=[("Cache-Control", "no-store")], head_only=is_head,
+                )
             raw_ob = fetch_prediction_orderbook(sym, limit=lim)
             analyzed = analyze_prediction_orderbook(
                 raw_ob["symbol"], raw_ob["bids"], raw_ob["asks"],
@@ -1039,7 +1078,10 @@ def app(environ, start_response):
             )
             if raw_ob.get("meta"):
                 analyzed["meta"] = raw_ob["meta"]
-            return wsgi_json_response(start_response, 200, analyzed if method == "GET" else b"", cors_headers=cors_headers)
+            return wsgi_json_response(
+                start_response, 200, analyzed, cors_headers=cors_headers,
+                extra_headers=[("Cache-Control", "no-store")], head_only=is_head,
+            )
 
         if action == "quote":
             raw_syms = qs.get("symbols", [None])[0]
@@ -1047,18 +1089,41 @@ def app(environ, start_response):
                 syms = [s.strip() for s in raw_syms.split(",") if is_prediction_symbol(s)]
                 futs = [_EXECUTOR.submit(fetch_prediction_quote, s) for s in syms[:30]]
                 quotes = [f.result() for f in futs]
-                return wsgi_json_response(start_response, 200, quotes if method == "GET" else b"", cors_headers=cors_headers)
+                return wsgi_json_response(
+                    start_response, 200, quotes, cors_headers=cors_headers,
+                    extra_headers=[("Cache-Control", "public, max-age=10, s-maxage=15")], head_only=is_head,
+                )
             sym = qs.get("symbol", [""])[0]
             if not is_prediction_symbol(sym):
-                return wsgi_json_response(start_response, 400, {"error": "Invalid prediction symbol"}, cors_headers=cors_headers)
+                return wsgi_json_response(
+                    start_response, 400, {"error": "Invalid prediction symbol"},
+                    cors_headers=cors_headers, extra_headers=[("Cache-Control", "no-store")], head_only=is_head,
+                )
             data = fetch_prediction_quote(sym)
-            return wsgi_json_response(start_response, 200, data if method == "GET" else b"", cors_headers=cors_headers)
+            return wsgi_json_response(
+                start_response, 200, data, cors_headers=cors_headers,
+                extra_headers=[("Cache-Control", "public, max-age=10, s-maxage=15")], head_only=is_head,
+            )
 
         if action == "confluence":
             sym = qs.get("symbol", [""])[0]
+            if not is_prediction_symbol(sym):
+                return wsgi_json_response(
+                    start_response, 400, {"error": "Invalid prediction symbol"},
+                    cors_headers=cors_headers, extra_headers=[("Cache-Control", "no-store")], head_only=is_head,
+                )
             data = get_prediction_confluence(sym)
-            return wsgi_json_response(start_response, 200, data if method == "GET" else b"", cors_headers=cors_headers)
+            return wsgi_json_response(
+                start_response, 200, data, cors_headers=cors_headers,
+                extra_headers=[("Cache-Control", "public, max-age=15, s-maxage=30")], head_only=is_head,
+            )
 
-        return wsgi_json_response(start_response, 400, {"error": f"Unknown action: {action}"}, cors_headers=cors_headers)
+        return wsgi_json_response(
+            start_response, 400, {"error": f"Unknown action: {action}"},
+            cors_headers=cors_headers, extra_headers=[("Cache-Control", "no-store")], head_only=is_head,
+        )
     except Exception as exc:
-        return wsgi_json_response(start_response, 500, {"error": str(exc)}, cors_headers=cors_headers)
+        return wsgi_json_response(
+            start_response, 500, {"error": str(exc)},
+            cors_headers=cors_headers, extra_headers=[("Cache-Control", "no-store")], head_only=is_head,
+        )

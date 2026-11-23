@@ -261,7 +261,12 @@
       safeStorageRemove(window.localStorage, STORAGE_KEY_LOCAL);
       safeStorageRemove(window.sessionStorage, STORAGE_KEY_SESSION);
       const input = document.getElementById('venice-api-key-input');
-      if (input) input.value = '';
+      if (input) {
+        input.value = '';
+        input.type = 'password';
+      }
+      const toggleBtn = document.getElementById('btn-toggle-venice-key');
+      if (toggleBtn) toggleBtn.textContent = '👁';
       this.updateKeyStatusUI();
       if (this.app?.showToast) {
         this.app.showToast('Venice API Key წაიშალა მოწყობილობიდან', 'info');
@@ -302,10 +307,18 @@
         }
 
         const nativeFetch = window._nativeFetch || window.fetch;
-        const resp = await nativeFetch(`${VENICE_API_BASE}/models?type=text`, {
-          method: 'GET',
-          headers
-        });
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 10000);
+        let resp;
+        try {
+          resp = await nativeFetch(`${VENICE_API_BASE}/models?type=text`, {
+            method: 'GET',
+            headers,
+            signal: ctrl.signal
+          });
+        } finally {
+          clearTimeout(timer);
+        }
 
         if (resp.ok) {
           const json = await resp.json();
@@ -434,11 +447,21 @@
       if (abs >= 1000) return n.toFixed(2);
       if (abs >= 1) return n.toFixed(3);
       if (abs >= 0.01) return n.toFixed(4);
-      return n.toFixed(6);
+      if (abs >= 0.0001) return n.toFixed(5);
+      if (abs >= 1e-5) return n.toFixed(8);
+      return n.toFixed(10);
+    },
+
+    _parseActionNumber(raw) {
+      if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN;
+      if (raw === null || raw === undefined) return NaN;
+      const cleaned = String(raw).replace(/[$,%\s]/g, '');
+      const v = parseFloat(cleaned);
+      return Number.isFinite(v) ? v : NaN;
     },
 
     // --- 3. Full Context Builder ---
-    buildChartContext() {
+    buildChartContext(effectiveModelId = null) {
       const activePane = this.app?.state?.panes?.[this.app?.state?.activeSlotIndex];
       const rawCandles = activePane && typeof activePane.getActiveCandles === 'function'
         ? activePane.getActiveCandles()
@@ -620,6 +643,84 @@
               const s = mb.summary;
               indicatorsSummary.push(`Macro Buffett Indicator (US MktCap/GDP): ${s.buffettRatioPct ?? '--'}% (Detrended=${s.detrendedPct ?? '--'}%, ${s.regime || '--'})`);
             }
+          } else if (typeof IndicatorsEngine !== 'undefined') {
+            const lastVal = (arr) => (Array.isArray(arr) && arr.length > 0 ? arr[arr.length - 1] : null);
+            if (type === 'APEX_CYCLE' && IndicatorsEngine.calculateApexCycle) {
+              const ax = IndicatorsEngine.calculateApexCycle(candles, ip);
+              if (ax?.stats) {
+                indicatorsSummary.push(`Apex Cycle: Dir=${ax.position?.[candles.length - 1] === 1 ? '🟢 LONG' : ax.position?.[candles.length - 1] === -1 ? '🔴 SHORT' : 'FLAT'}, WR=${ax.stats.winRate}%, Return=${ax.stats.cumulativePct?.toFixed(1)}%`);
+              }
+            } else if (type === 'EMA21_DIV' && IndicatorsEngine.calculateEmaStretchDivergence) {
+              const esd = IndicatorsEngine.calculateEmaStretchDivergence(candles, ip);
+              if (esd?.summary) {
+                indicatorsSummary.push(`EMA ${ip.emaLength || 21} Stretch & Div: Stretch=${esd.summary.curStretchPct?.toFixed(2)}%, Tension=${esd.summary.curTension}%, Status=${esd.summary.statusCode}`);
+              }
+            } else if (type === 'LIQUIDITY_MAP' && IndicatorsEngine.calculateLiquidityHeatmap) {
+              const liq = IndicatorsEngine.calculateLiquidityHeatmap(candles, ip, activePane._futuresMetrics, activePane.orderbook);
+              if (liq?.summary) {
+                const s = liq.summary;
+                const abv = s.nearestAbove ? `${this.formatPx(s.nearestAbove.price)} (+${s.nearestAbove.distPct.toFixed(1)}%)` : '--';
+                const blw = s.nearestBelow ? `${this.formatPx(s.nearestBelow.price)} (${s.nearestBelow.distPct.toFixed(1)}%)` : '--';
+                indicatorsSummary.push(`Liquidity Heatmap: MagnetBias=${s.magnetBias}, Above=${abv}, Below=${blw}`);
+              }
+            } else if (type === 'SMC_PRO' && IndicatorsEngine.calculateSmartMoneyConcepts) {
+              const smc = IndicatorsEngine.calculateSmartMoneyConcepts(candles, ip);
+              if (smc?.summary) {
+                indicatorsSummary.push(`SMC Pro: Trend=${smc.summary.trend || '--'}, ActiveOBs=${smc.orderBlocks?.length || 0}, ActiveFVGs=${smc.fvgs?.length || 0}`);
+              }
+            } else if (type === 'ANCHORED_VWAP' && IndicatorsEngine.calculateAnchoredVwap) {
+              const av = IndicatorsEngine.calculateAnchoredVwap(candles, ip);
+              const hiV = lastVal(av?.highAnchored?.vwap);
+              const loV = lastVal(av?.lowAnchored?.vwap);
+              indicatorsSummary.push(`Anchored VWAP: HighAVWAP=${Number.isFinite(hiV) ? '$' + this.formatPx(hiV) : '--'}, LowAVWAP=${Number.isFinite(loV) ? '$' + this.formatPx(loV) : '--'}`);
+            } else if (type === 'MM_SESSION_LOCK' && IndicatorsEngine.calculateMMSessionLock) {
+              const mm = IndicatorsEngine.calculateMMSessionLock(candles, ip);
+              if (mm?.stats) indicatorsSummary.push(`MM Playbook #11: LockedWR=${mm.stats.locked?.winRatePct}%, Days=${mm.stats.validDays}`);
+            } else if ((type === 'ATR' || type === 'CCI' || type === 'MFI' || type === 'CMF' || type === 'WILLIAMS_R' || type === 'OBV') && IndicatorsEngine[type === 'WILLIAMS_R' ? 'williamsR' : type.toLowerCase()]) {
+              const fn = IndicatorsEngine[type === 'WILLIAMS_R' ? 'williamsR' : type.toLowerCase()];
+              const arr = type === 'OBV' ? fn.call(IndicatorsEngine, candles) : (type === 'ATR' || type === 'CCI' || type === 'MFI' || type === 'CMF' || type === 'WILLIAMS_R' ? fn.call(IndicatorsEngine, candles, ip.period || ip.length || 14) : []);
+              const v = lastVal(arr);
+              if (Number.isFinite(v)) indicatorsSummary.push(`${type}: ${Math.abs(v) >= 1000 ? v.toFixed(0) : v.toFixed(2)}`);
+            } else if (type === 'ADX' && IndicatorsEngine.adx) {
+              const res = IndicatorsEngine.adx(candles, ip.period || 14);
+              const v = lastVal(res?.adx);
+              if (Number.isFinite(v)) indicatorsSummary.push(`ADX(${ip.period || 14}): ${v.toFixed(1)} (+DI=${lastVal(res.plusDI)?.toFixed(1) ?? '--'}, -DI=${lastVal(res.minusDI)?.toFixed(1) ?? '--'})`);
+            } else if (type === 'SAR' && IndicatorsEngine.parabolicSar) {
+              const res = IndicatorsEngine.parabolicSar(candles, ip.step || 0.02, ip.maxStep || 0.2);
+              const lastPt = lastVal(res);
+              if (lastPt && Number.isFinite(lastPt.sar)) indicatorsSummary.push(`Parabolic SAR: $${this.formatPx(lastPt.sar)} (${lastPt.trend === 1 ? '🟢 Bull' : '🔴 Bear'})`);
+            } else if (type === 'ICHIMOKU' && IndicatorsEngine.ichimoku) {
+              const ich = IndicatorsEngine.ichimoku(candles);
+              const tenkan = lastVal(ich?.tenkan);
+              const kijun = lastVal(ich?.kijun);
+              if (Number.isFinite(tenkan) && Number.isFinite(kijun)) indicatorsSummary.push(`Ichimoku: Tenkan=${this.formatPx(tenkan)}, Kijun=${this.formatPx(kijun)}`);
+            } else if (type === 'KELTNER' && IndicatorsEngine.keltnerChannels) {
+              const kc = IndicatorsEngine.keltnerChannels(candles, ip.length || ip.period || 20, ip.mult || 1.5);
+              if (Number.isFinite(lastVal(kc?.upper))) indicatorsSummary.push(`Keltner: Upper=${this.formatPx(lastVal(kc.upper))}, Lower=${this.formatPx(lastVal(kc.lower))}`);
+            } else if (type === 'DONCHIAN' && IndicatorsEngine.donchianChannels) {
+              const dc = IndicatorsEngine.donchianChannels(candles, ip.length || 20);
+              if (Number.isFinite(lastVal(dc?.upper))) indicatorsSummary.push(`Donchian(${ip.length || 20}): High=${this.formatPx(lastVal(dc.upper))}, Low=${this.formatPx(lastVal(dc.lower))}`);
+            } else if ((type === 'FUNDING_RATE' || type === 'OPEN_INTEREST' || type === 'LS_RATIO') && activePane._futuresMetrics) {
+              if (type === 'FUNDING_RATE') {
+                const fr = IndicatorsEngine.calculateFundingRate(candles, activePane._futuresMetrics.funding || []);
+                const r = lastVal(fr?.rates);
+                if (Number.isFinite(r)) indicatorsSummary.push(`Funding Rate: ${(r * 100).toFixed(4)}%`);
+              } else if (type === 'OPEN_INTEREST') {
+                const oi = IndicatorsEngine.calculateOpenInterest(candles, activePane._futuresMetrics.openInterest || []);
+                const v = lastVal(oi?.values);
+                if (Number.isFinite(v)) indicatorsSummary.push(`Open Interest: ${Math.round(v).toLocaleString()}`);
+              } else {
+                const ls = IndicatorsEngine.calculateLongShortRatio(candles, activePane._futuresMetrics.lsRatio || []);
+                const v = lastVal(ls?.values);
+                if (Number.isFinite(v)) indicatorsSummary.push(`Long/Short Ratio: ${v.toFixed(2)}`);
+              }
+            } else if (type === 'BTC_LTH_INFLATION' && IndicatorsEngine.calculateBtcLthInflation) {
+              const lth = IndicatorsEngine.calculateBtcLthInflation(candles, ip, activePane._btcLthOnchain);
+              const v = lastVal(lth?.marketInflation);
+              if (Number.isFinite(v)) indicatorsSummary.push(`BTC LTH Inflation: ${v.toFixed(2)}%`);
+            } else {
+              indicatorsSummary.push(`${ind.name || type} (enabled)`);
+            }
           }
         } catch (indErr) {
           console.warn(`Indicator evaluation warning (${type}):`, indErr);
@@ -710,10 +811,12 @@
         const meta = fund.meta || {};
         const curCode = fund.currency || 'USD';
         const fmtN = (v, dec = 2, sfx = '') => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? `${Number(v).toFixed(dec)}${sfx}` : '--';
-        fundamentalsSection = `\n- 🏛️ Warren Buffett Fundamental Scorecard (${meta.name || symbol}, ${meta.sector || 'Equity'}, ${curCode}):
-  • Composite Fair Value=${fc.compositeFairValue ? this.formatPx(fc.compositeFairValue) + ' ' + curCode : '--'} | Graham Number=${fc.grahamNumber ? this.formatPx(fc.grahamNumber) + ' ' + curCode : '--'} | DCF=${fc.dcfValue ? this.formatPx(fc.dcfValue) + ' ' + curCode : '--'}
-  • Valuation: P/E=${fmtN(fc.pe, 1, 'x')} | P/B=${fmtN(fc.pb, 2, 'x')} | P/FCF=${fmtN(fc.pfcf, 1, 'x')} | Graham(PE×PB)=${fmtN(fc.grahamProduct, 1)} | PEG=${fmtN(fc.peg, 2)}
-  • Quality & Moat: Moat=${fc.moatScore ?? '--'}/100 | Piotroski F-Score=${fc.piotroskiFScore ?? '--'}/9 | ROE=${fmtN(fc.roePct, 1, '%')} | FCF Yield=${fmtN(fc.fcfYieldPct, 1, '%')} | D/E=${fmtN(fc.debtToEquity, 2)} | Rev Growth=${fmtN(fc.revGrowthPct, 1, '%')}`;
+        const grahamProd = (fc.pe != null && fc.pb != null) ? (Number(fc.pe) * Number(fc.pb)) : null;
+        const fcfYieldPct = (fc.pfcf != null && Number(fc.pfcf) > 0) ? (100 / Number(fc.pfcf)) : null;
+        fundamentalsSection = `\n- 🏛️ Warren Buffett Fundamental Scorecard (${meta.shortName || meta.name || symbol}, ${meta.sector || 'Equity'}, ${curCode}):
+  • Composite Fair Value=${fc.compositeFairValue ? this.formatPx(fc.compositeFairValue) + ' ' + curCode : '--'} | Graham Number=${fc.grahamNumber ? this.formatPx(fc.grahamNumber) + ' ' + curCode : '--'} | DCF=${fc.dcfFairValue ? this.formatPx(fc.dcfFairValue) + ' ' + curCode : '--'}
+  • Valuation: P/E=${fmtN(fc.pe, 1, 'x')} | P/B=${fmtN(fc.pb, 2, 'x')} | P/FCF=${fmtN(fc.pfcf, 1, 'x')} | Graham(PE×PB)=${fmtN(grahamProd, 1)} | PEG=${fmtN(fc.pegRatio, 2)}
+  • Quality & Moat: Moat=${fc.moatScore ?? '--'}/100 | Piotroski F-Score=${fc.piotroskiFScore ?? '--'}/9 | ROE=${fmtN(fc.roePct, 1, '%')} | FCF Yield=${fmtN(fcfYieldPct, 1, '%')} | D/E=${fmtN(fc.debtToEquity, 2)} | Rev Growth=${fmtN(fc.revGrowthPct, 1, '%')}`;
       }
       const macroB = activePane._macroBuffettData;
       if (macroB && macroB.ok && macroB.summary) {
@@ -735,16 +838,33 @@ ${indicatorsSummary.length > 0 ? indicatorsSummary.map(s => '  • ' + s).join('
 ${recentCandles}
 ======================================`;
 
-      // Screenshot vision capture if enabled
+      // Screenshot vision capture if enabled (using effective model & downscaling HiDPI canvas <= 1280px)
       let screenshot = null;
       const visionCheck = document.getElementById('ai-include-vision');
       const select = document.getElementById('venice-model-select');
-      const curModel = this.models.find(m => m.id === select?.value);
+      const resolvedModelId = effectiveModelId || select?.value;
+      const curModel = this.models.find(m => m.id === resolvedModelId);
 
       if (visionCheck && visionCheck.checked && (!curModel || curModel.vision)) {
         try {
           if (activePane.canvas) {
-            screenshot = activePane.canvas.toDataURL('image/jpeg', 0.85);
+            const src = activePane.canvas;
+            const maxW = 1280;
+            if (src.width > maxW) {
+              const scale = maxW / src.width;
+              const tmp = document.createElement('canvas');
+              tmp.width = maxW;
+              tmp.height = Math.max(1, Math.round(src.height * scale));
+              const tCtx = tmp.getContext('2d');
+              if (tCtx) {
+                tCtx.drawImage(src, 0, 0, tmp.width, tmp.height);
+                screenshot = tmp.toDataURL('image/jpeg', 0.85);
+              } else {
+                screenshot = src.toDataURL('image/jpeg', 0.85);
+              }
+            } else {
+              screenshot = src.toDataURL('image/jpeg', 0.85);
+            }
           }
         } catch (e) {
           console.warn('Canvas screenshot export failed:', e);
@@ -841,9 +961,24 @@ ${recentCandles}
       if (!modelId || modelId === '') {
         modelId = 'gemini-3-8-flash';
       }
-      if (select && options && options.model && select.value !== options.model) {
-        if (Array.from(select.options).some(o => o.value === options.model)) {
-          select.value = options.model;
+      if (!this._modelsFetchedOnce) {
+        this._modelsFetchedOnce = true;
+        await this.fetchModels(false);
+      }
+      if (this.models.length > 0 && !this.models.some(m => m.id === modelId)) {
+        const prev = modelId;
+        modelId = this.models[0].id;
+        if (select) {
+          select.value = modelId;
+          this.updateModelBadges();
+        }
+        if (this.app?.showToast) {
+          this.app.showToast(`მოდელი ${prev} მიუწვდომელია — გადაერთო ${modelId}-ზე`, 'info', 2500);
+        }
+      }
+      if (select && options && options.model && select.value !== modelId) {
+        if (Array.from(select.options).some(o => o.value === modelId)) {
+          select.value = modelId;
           this.updateModelBadges();
         }
       }
@@ -854,10 +989,12 @@ ${recentCandles}
 
       // Abort previous run BEFORE creating the new AbortController to avoid racing state resets
       if (this.activeAbortController) {
+        this._abortReason = 'superseded';
         this.activeAbortController.abort();
       }
       const myAbortController = new AbortController();
       this.activeAbortController = myAbortController;
+      this._abortReason = null;
       const analysisSeq = ++this._analysisSeq;
 
       // Prepare UI for streaming
@@ -894,16 +1031,17 @@ ${recentCandles}
           ]);
         }
 
-        const { text: contextText, screenshot, symbol, curPrice } = this.buildChartContext();
+        const { text: contextText, screenshot, symbol, curPrice } = this.buildChartContext(modelId);
         const isPredSym = !!(this.app?.isPredictionSymbol?.(symbol) || /^(POLY|PM|KALSHI|KL):/i.test(symbol));
 
         const priceNum = curPrice && !isNaN(curPrice) && curPrice > 0 ? curPrice : (isPredSym ? 50 : 100);
         const clampPred = (v) => Math.max(0.5, Math.min(99.5, v));
-        const supPrice = (isPredSym ? clampPred(priceNum - 4) : priceNum * 0.98).toFixed(isPredSym ? 1 : (priceNum < 10 ? 4 : 2));
-        const resPrice = (isPredSym ? clampPred(priceNum + 5) : priceNum * 1.03).toFixed(isPredSym ? 1 : (priceNum < 10 ? 4 : 2));
-        const entryPrice = (isPredSym ? clampPred(priceNum - 2) : priceNum * 0.985).toFixed(isPredSym ? 1 : (priceNum < 10 ? 4 : 2));
-        const slPrice = (isPredSym ? clampPred(priceNum - 8) : priceNum * 0.96).toFixed(isPredSym ? 1 : (priceNum < 10 ? 4 : 2));
-        const tpPrice = (isPredSym ? clampPred(priceNum + 8) : priceNum * 1.03).toFixed(isPredSym ? 1 : (priceNum < 10 ? 4 : 2));
+        const pxDec = isPredSym ? 1 : (priceNum < 0.001 ? 8 : (priceNum < 10 ? 4 : 2));
+        const supPrice = (isPredSym ? clampPred(priceNum - 4) : priceNum * 0.98).toFixed(pxDec);
+        const resPrice = (isPredSym ? clampPred(priceNum + 5) : priceNum * 1.03).toFixed(pxDec);
+        const entryPrice = (isPredSym ? clampPred(priceNum - 2) : priceNum * 0.985).toFixed(pxDec);
+        const slPrice = (isPredSym ? clampPred(priceNum - 8) : priceNum * 0.96).toFixed(pxDec);
+        const tpPrice = (isPredSym ? clampPred(priceNum + 8) : priceNum * 1.03).toFixed(pxDec);
         const predScaleHint = isPredSym
           ? `\n🎲 პრედიქშენ მარკეტის წესი: ყველა ფასი წარმოდგენილია 0–100% ალბათობის შკალაზე (მაგ. ${priceNum.toFixed(1)} = ${priceNum.toFixed(1)}% = $${(priceNum / 100).toFixed(3)}). ყველა დონე (Support, Resistance, Entry, SL, TP) აუცილებლად უნდა იყოს 0.5-დან 99.5-მდე!`
           : '';
@@ -970,121 +1108,162 @@ ${recentCandles}
         }
 
         const nativeFetch = window._nativeFetch || window.fetch;
-        const resp = await nativeFetch(`${VENICE_API_BASE}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${apiKey}`
-          },
-          body: JSON.stringify(requestBody),
-          signal: myAbortController.signal
-        });
+        let inactivityTimer = setTimeout(() => {
+          this._abortReason = 'timeout';
+          myAbortController.abort();
+        }, 45000);
+        const resetTimeout = () => {
+          clearTimeout(inactivityTimer);
+          inactivityTimer = setTimeout(() => {
+            this._abortReason = 'timeout';
+            myAbortController.abort();
+          }, 45000);
+        };
 
-        if (!resp.ok) {
-          let errText = await resp.text().catch(() => '');
-          try {
-            const errJson = JSON.parse(errText);
-            errText = errJson.error?.message || errJson.error || errText;
-          } catch (e) {}
-          if (resp.status === 401) {
-            throw new Error(`Venice API შეცდომა (401 Unauthorized): API Key არასწორია. გთხოვთ შეამოწმოთ და ხელახლა შეიყვანოთ თქვენი გასაღები.`);
-          }
-          throw new Error(`Venice API შეცდომა (${resp.status}): ${errText || resp.statusText}`);
-        }
-
-        let fullContent = '';
-        let fullReasoning = '';
         let renderTimer = null;
-        let lastRenderMs = 0;
+        try {
+          const resp = await nativeFetch(`${VENICE_API_BASE}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${apiKey}`
+            },
+            body: JSON.stringify(requestBody),
+            signal: myAbortController.signal
+          });
 
-        const buildCompositeMarkdown = () => {
-          const thinkSection = fullReasoning
-            ? `<details class="ai-reasoning-details"><summary>🧠 აზროვნების პროცესი (Reasoning)</summary><div class="ai-reasoning-text">${this.renderMarkdown(fullReasoning)}</div></details>\n`
-            : '';
-          return thinkSection + this.renderMarkdown(fullContent);
-        };
-
-        const flushStreamRender = () => {
-          if (analysisSeq !== this._analysisSeq || !streamTextEl) return;
-          streamTextEl.innerHTML = buildCompositeMarkdown();
-          if (responseContainer) responseContainer.scrollTop = responseContainer.scrollHeight;
-          streamTextEl.scrollTop = streamTextEl.scrollHeight;
-          lastRenderMs = performance.now();
-        };
-
-        const scheduleStreamRender = () => {
-          const elapsed = performance.now() - lastRenderMs;
-          if (elapsed >= 75) {
-            if (renderTimer) {
-              clearTimeout(renderTimer);
-              renderTimer = null;
+          if (!resp.ok) {
+            let errText = await resp.text().catch(() => '');
+            try {
+              const errJson = JSON.parse(errText);
+              errText = errJson.error?.message || errJson.error || errText;
+            } catch (e) {}
+            if (resp.status === 401) {
+              throw new Error(`Venice API შეცდომა (401 Unauthorized): API Key არასწორია. გთხოვთ შეამოწმოთ და ხელახლა შეიყვანოთ თქვენი გასაღები.`);
             }
-            requestAnimationFrame(flushStreamRender);
-          } else if (!renderTimer) {
-            renderTimer = setTimeout(() => {
-              renderTimer = null;
-              requestAnimationFrame(flushStreamRender);
-            }, 75 - elapsed);
+            if (resp.status === 404 || (resp.status === 400 && /model/i.test(String(errText)))) {
+              await this.fetchModels(false);
+            }
+            throw new Error(`Venice API შეცდომა (${resp.status}): ${errText || resp.statusText}`);
           }
-        };
 
-        const processSseLine = (rawLine) => {
-          const trimmed = rawLine.trim();
-          if (!trimmed || !trimmed.startsWith('data:')) return;
-          if (trimmed === 'data: [DONE]') return;
-          try {
-            const data = JSON.parse(trimmed.slice(5).trim());
+          let fullContent = '';
+          let fullReasoning = '';
+          let lastRenderMs = 0;
+
+          const buildCompositeMarkdown = (wasDetailsOpen = false) => {
+            const openAttr = wasDetailsOpen ? ' open' : '';
+            const thinkSection = fullReasoning
+              ? `<details class="ai-reasoning-details"${openAttr}><summary>🧠 აზროვნების პროცესი (Reasoning)</summary><div class="ai-reasoning-text">${this.renderMarkdown(fullReasoning)}</div></details>\n`
+              : '';
+            return thinkSection + this.renderMarkdown(fullContent);
+          };
+
+          const flushStreamRender = () => {
+            if (analysisSeq !== this._analysisSeq || !streamTextEl) return;
+            const prevDetails = streamTextEl.querySelector('.ai-reasoning-details');
+            const wasDetailsOpen = prevDetails ? prevDetails.open : false;
+            const nearBottomContainer = !responseContainer || (responseContainer.scrollHeight - responseContainer.scrollTop - responseContainer.clientHeight) <= 72;
+            const nearBottomBody = (streamTextEl.scrollHeight - streamTextEl.scrollTop - streamTextEl.clientHeight) <= 72;
+            streamTextEl.innerHTML = buildCompositeMarkdown(wasDetailsOpen);
+            if (responseContainer && nearBottomContainer) responseContainer.scrollTop = responseContainer.scrollHeight;
+            if (nearBottomBody) streamTextEl.scrollTop = streamTextEl.scrollHeight;
+            lastRenderMs = performance.now();
+          };
+
+          const scheduleStreamRender = () => {
+            const elapsed = performance.now() - lastRenderMs;
+            if (elapsed >= 75) {
+              if (renderTimer) {
+                clearTimeout(renderTimer);
+                renderTimer = null;
+              }
+              requestAnimationFrame(flushStreamRender);
+            } else if (!renderTimer) {
+              renderTimer = setTimeout(() => {
+                renderTimer = null;
+                requestAnimationFrame(flushStreamRender);
+              }, 75 - elapsed);
+            }
+          };
+
+          const processSseLine = (rawLine) => {
+            const trimmed = rawLine.trim();
+            if (!trimmed || !trimmed.startsWith('data:')) return;
+            if (trimmed === 'data: [DONE]') return;
+            let data;
+            try {
+              data = JSON.parse(trimmed.slice(5).trim());
+            } catch (e) {
+              return;
+            }
+            if (data && data.error) {
+              throw new Error(data.error.message || (typeof data.error === 'string' ? data.error : JSON.stringify(data.error)));
+            }
             const delta = data.choices?.[0]?.delta || {};
             const rTok = delta.reasoning_content || '';
             const token = delta.content || '';
             if (rTok) fullReasoning += rTok;
             if (token) fullContent += token;
             if (rTok || token) scheduleStreamRender();
-          } catch (e) {
-            // ignore parse errors for partial chunks
-          }
-        };
+          };
 
-        const reader = resp.body.getReader();
-        const decoder = new TextDecoder('utf-8');
-        let buffer = '';
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let buffer = '';
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (analysisSeq !== this._analysisSeq) break;
-          if (value) {
-            buffer += decoder.decode(value, { stream: !done });
-            const lines = buffer.split('\n');
-            buffer = lines.pop() || '';
-            for (const line of lines) {
-              processSseLine(line);
+          while (true) {
+            resetTimeout();
+            const { done, value } = await reader.read();
+            if (analysisSeq !== this._analysisSeq) break;
+            if (value) {
+              buffer += decoder.decode(value, { stream: !done });
+              const lines = buffer.split('\n');
+              buffer = lines.pop() || '';
+              for (const line of lines) {
+                processSseLine(line);
+              }
+            }
+            if (done) {
+              buffer += decoder.decode();
+              if (buffer.trim()) {
+                for (const remLine of buffer.split('\n')) {
+                  processSseLine(remLine);
+                }
+              }
+              break;
             }
           }
-          if (done) {
-            if (buffer.trim()) processSseLine(buffer);
-            break;
+
+          if (renderTimer) {
+            clearTimeout(renderTimer);
+            renderTimer = null;
+          }
+          if (analysisSeq !== this._analysisSeq) return;
+
+          // Finished streaming
+          flushStreamRender();
+          const streamStatus = document.querySelector('.ai-stream-status');
+          if (streamStatus) streamStatus.textContent = 'ანალიზი დასრულებულია ✅';
+
+          this.parseAndRenderActions(fullContent);
+          this.saveChatHistory(userPrompt, fullContent, modelId, fullReasoning);
+          if (this.app?.playAudioPing) this.app.playAudioPing('order');
+        } finally {
+          clearTimeout(inactivityTimer);
+          if (renderTimer) {
+            clearTimeout(renderTimer);
+            renderTimer = null;
           }
         }
-
-        if (renderTimer) {
-          clearTimeout(renderTimer);
-          renderTimer = null;
-        }
-        if (analysisSeq !== this._analysisSeq) return;
-
-        // Finished streaming
-        flushStreamRender();
-        const streamStatus = document.querySelector('.ai-stream-status');
-        if (streamStatus) streamStatus.textContent = 'ანალიზი დასრულებულია ✅';
-
-        this.parseAndRenderActions(fullContent);
-        this.saveChatHistory(userPrompt, fullContent, modelId);
-        if (this.app?.playAudioPing) this.app.playAudioPing('order');
 
       } catch (err) {
         if (analysisSeq !== this._analysisSeq) return;
         if (err.name === 'AbortError') {
-          if (streamTextEl) streamTextEl.innerHTML += '<p style="color:#f59e0b;"><em>[ანალიზი შეჩერდა მომხმარებლის მიერ]</em></p>';
+          const msg = this._abortReason === 'timeout'
+            ? '[კავშირის დრო ამოიწურა (Timeout)]'
+            : '[ანალიზი შეჩერდა მომხმარებლის მიერ]';
+          if (streamTextEl) streamTextEl.innerHTML += `<p style="color:#f59e0b;"><em>${msg}</em></p>`;
         } else {
           console.error('Venice AI error:', err);
           if (streamTextEl) {
@@ -1106,6 +1285,7 @@ ${recentCandles}
     },
 
     stopAnalysis() {
+      this._abortReason = 'user';
       if (this.activeAbortController) {
         this.activeAbortController.abort();
         this.activeAbortController = null;
@@ -1134,11 +1314,15 @@ ${recentCandles}
       actionsBar.innerHTML = '';
 
       let actionsObj = null;
-      const matches = Array.from(content.matchAll(/<omnichart-actions>([\s\S]*?)<\/omnichart-actions>/g));
+      const matches = Array.from(content.matchAll(/<omnichart-actions>([\s\S]*?)<\/omnichart-actions>/gi));
       const lastMatch = matches.length > 0 ? matches[matches.length - 1] : null;
       if (lastMatch && lastMatch[1]) {
+        let jsonStr = lastMatch[1].trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/```\s*$/i, '')
+          .replace(/,\s*([}\]])/g, '$1');
         try {
-          actionsObj = JSON.parse(lastMatch[1].trim());
+          actionsObj = JSON.parse(jsonStr);
         } catch (e) {
           console.warn('Failed to parse <omnichart-actions> JSON:', e);
         }
@@ -1218,17 +1402,25 @@ ${recentCandles}
       const targetPanes = matchingPanes.length > 0 ? matchingPanes : [activePane];
 
       const candles = (typeof activePane.getActiveCandles === 'function' ? activePane.getActiveCandles() : activePane.candles) || [];
-      const curPrice = candles.length > 0 ? candles[candles.length - 1].close : 0;
+      const lastCandle = candles.length > 0 ? candles[candles.length - 1] : null;
+      const curPrice = lastCandle ? lastCandle.close : 0;
+      const anchorTime = (lastCandle && lastCandle.time) ? lastCandle.time : Math.floor(Date.now() / 1000);
+      const isPredSym = !!(this.app?.isPredictionSymbol?.(symbol) || /^(POLY|PM|KALSHI|KL):/i.test(symbol));
       let addedCount = 0;
       let invalidCount = 0;
 
       const newDrawings = [];
       levels.forEach((lvl, idx) => {
-        const price = parseFloat(lvl.price);
-        if (!price || isNaN(price)) return;
+        const price = this._parseActionNumber(lvl.price);
+        if (!Number.isFinite(price) || price <= 0) return;
 
-        // Price Sanity Check: If price is wildly off (>5x or <0.2x of current price)
-        if (curPrice > 0 && (price > curPrice * 5 || price < curPrice * 0.2)) {
+        // Price Sanity Check: Prediction markets must be in 0-100%; standard assets within 0.2x..5x
+        if (isPredSym) {
+          if (price >= 100 || price <= 0) {
+            invalidCount++;
+            return;
+          }
+        } else if (curPrice > 0 && (price > curPrice * 5 || price < curPrice * 0.2)) {
           console.warn(`AI level price ${price} is out of realistic range for ${symbol} ($${curPrice})`);
           invalidCount++;
           return;
@@ -1250,7 +1442,7 @@ ${recentCandles}
             label: labelText
           },
           label: labelText,
-          points: [{ barIndex: Math.max(0, candles.length - 1), time: Math.floor(Date.now() / 1000), price: price }]
+          points: [{ barIndex: Math.max(0, candles.length - 1), time: anchorTime, price: price }]
         };
 
         newDrawings.push(drawing);
@@ -1371,14 +1563,18 @@ ${recentCandles}
         if (ot === 'MARKET' || ot === 'LIMIT') typeSelect.value = ot;
       }
 
+      const entryParsed = this._parseActionNumber(setup.entryPrice);
+      const slParsed = this._parseActionNumber(setup.slPrice);
+      const tpParsed = this._parseActionNumber(setup.tpPrice);
+
       const entryInput = document.getElementById('order-entry-price');
-      if (entryInput) entryInput.value = setup.entryPrice ? setup.entryPrice : '';
+      if (entryInput) entryInput.value = Number.isFinite(entryParsed) ? entryParsed : '';
 
       const slInput = document.getElementById('order-sl-price');
-      if (slInput) slInput.value = setup.slPrice ? setup.slPrice : '';
+      if (slInput) slInput.value = Number.isFinite(slParsed) ? slParsed : '';
 
       const tpInput = document.getElementById('order-tp-price');
-      if (tpInput) tpInput.value = setup.tpPrice ? setup.tpPrice : '';
+      if (tpInput) tpInput.value = Number.isFinite(tpParsed) ? tpParsed : '';
 
       if (this.app?.showToast) {
         this.app.showToast('ტრეიდის პარამეტრები გადატანილია Paper Trading ტერმინალში', 'info');
@@ -1526,7 +1722,7 @@ ${recentCandles}
     },
 
     // --- 7. Chat History ---
-    saveChatHistory(prompt, response, model) {
+    saveChatHistory(prompt, response, model, reasoning = '') {
       try {
         const activePane = this.app?.state?.panes[this.app?.state?.activeSlotIndex];
         const symbol = (activePane?.options?.symbol || 'BTCUSDT').toUpperCase();
@@ -1539,6 +1735,7 @@ ${recentCandles}
           id: `hist_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
           prompt,
           response,
+          reasoning: reasoning || '',
           model,
           symbol,
           interval,
@@ -1691,7 +1888,10 @@ ${recentCandles}
         `;
         const textEl = document.getElementById('ai-stream-text');
         if (textEl) {
-          textEl.innerHTML = this.renderMarkdown(item.response);
+          const thinkHtml = item.reasoning
+            ? `<details class="ai-reasoning-details"><summary>🧠 აზროვნების პროცესი (Reasoning)</summary><div class="ai-reasoning-text">${this.renderMarkdown(item.reasoning)}</div></details>\n`
+            : '';
+          textEl.innerHTML = thinkHtml + this.renderMarkdown(item.response);
         }
       }
 
@@ -1957,7 +2157,7 @@ ${recentCandles}
 
       // Protect code blocks ```language ... ```
       const codeBlocks = [];
-      escaped = escaped.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (m, lang, code) => {
+      escaped = escaped.replace(/```([a-zA-Z0-9_-]*)\r?\n?([\s\S]*?)```/g, (m, lang, code) => {
         const id = `__CODE_BLOCK_${codeBlocks.length}__`;
         codeBlocks.push(`<pre class="code-block"><code class="lang-${lang}">${code}</code></pre>`);
         return id;
@@ -1965,7 +2165,7 @@ ${recentCandles}
 
       // Protect inline code
       const inlineCodes = [];
-      escaped = escaped.replace(/`([^`]+)`/g, (m, code) => {
+      escaped = escaped.replace(/`([^`\n]+)`/g, (m, code) => {
         const id = `__INLINE_CODE_${inlineCodes.length}__`;
         inlineCodes.push(`<code class="inline-code">${code}</code>`);
         return id;
@@ -1977,16 +2177,16 @@ ${recentCandles}
       escaped = escaped.replace(/^# (.*$)/gim, '<h1>$1</h1>');
 
       // Bold & Italic
-      escaped = escaped.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
-      escaped = escaped.replace(/\*(.*?)\*/g, '<em>$1</em>');
+      escaped = escaped.replace(/\*\*([^\n*]+(?:\*(?!\*)[^\n*]*)*)\*\*/g, '<strong>$1</strong>');
+      escaped = escaped.replace(/(^|[^\w*])\*([^\n*]+)\*(?=[^\w*]|$)/g, '$1<em>$2</em>');
 
       // Lists
       escaped = escaped.replace(/^\s*• (.*$)/gim, '<li>$1</li>');
       escaped = escaped.replace(/^\s*- (.*$)/gim, '<li>$1</li>');
-      escaped = escaped.replace(/((?:<li>.*?<\/li>\s*)+)/gi, '<ul>$1</ul>');
+      escaped = escaped.replace(/((?:<li>.*?<\/li>\r?\n?)+)/gi, (m) => `<ul>${m.replace(/\r?\n/g, '')}</ul>`);
 
       // Line breaks
-      escaped = escaped.replace(/\n\n/g, '<br><br>');
+      escaped = escaped.replace(/\r?\n\r?\n/g, '<br><br>');
 
       // Restore inline codes and code blocks
       inlineCodes.forEach((code, i) => {

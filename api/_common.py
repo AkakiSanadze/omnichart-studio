@@ -6,6 +6,7 @@ Prefixed with underscore so Vercel does not expose it as a route.
 import ipaddress
 import json
 import os
+import posixpath
 import ssl
 import urllib.parse
 from http import HTTPStatus
@@ -77,12 +78,12 @@ def is_allowed_push_endpoint(url: str) -> bool:
         pass
 
     if host in _PUSH_EXACT_HOSTS:
+        if host.endswith(".googleapis.com"):
+            norm_path = posixpath.normpath(parsed.path or "/")
+            if ".." in (parsed.path or "") or not (norm_path.startswith("/fcm/") or norm_path.startswith("/wp/")):
+                return False
         return True
     if any(host.endswith(suffix) and len(host) > len(suffix) for suffix in _PUSH_SUFFIX_HOSTS):
-        return True
-    if host.endswith(".googleapis.com") and (
-        parsed.path.startswith("/fcm/") or parsed.path.startswith("/wp/")
-    ):
         return True
     return False
 
@@ -99,8 +100,8 @@ def _status_line(status_code: int) -> str:
 def build_cors_headers(environ: dict, allowed_methods: str, restricted: bool = False) -> list:
     """Build CORS response headers.
 
-    When `ALLOWED_ORIGINS` is set (or `restricted=True` with Vercel host env),
-    reflects matching origins instead of emitting `*`.
+    When `ALLOWED_ORIGINS` is set or `restricted=True`, reflects matching origins
+    only and fails closed (omits Access-Control-Allow-Origin) for untrusted origins.
     """
     origin = (environ.get("HTTP_ORIGIN") or "").strip()
     env_raw = os.environ.get("ALLOWED_ORIGINS", "").strip()
@@ -108,41 +109,34 @@ def build_cors_headers(environ: dict, allowed_methods: str, restricted: bool = F
     if env_raw:
         allowed_set = {o.strip().rstrip("/") for o in env_raw.split(",") if o.strip()}
 
-    allow_origin = "*"
+    allow_origin = None
     vary_origin = False
 
     if allowed_set:
         vary_origin = True
         norm_origin = origin.rstrip("/")
-        if norm_origin and norm_origin in allowed_set:
+        if norm_origin and (norm_origin in allowed_set or _is_local_origin(origin)):
             allow_origin = origin
-        elif origin and _is_local_origin(origin):
-            allow_origin = origin
-        else:
-            allow_origin = next(iter(allowed_set))
     elif restricted:
-        # Derive allowed origin from Vercel runtime URLs + localhost when env is not explicitly set
+        vary_origin = True
         derived = set()
         for env_key in ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL", "VERCEL_BRANCH_URL"):
             val = os.environ.get(env_key, "").strip()
             if val:
-                derived.add(val if val.startswith("http") else f"https://{val}")
-        if derived:
-            vary_origin = True
-            norm_origin = origin.rstrip("/")
-            if norm_origin and (norm_origin in derived or _is_local_origin(origin)):
-                allow_origin = origin
-            else:
-                allow_origin = next(iter(derived))
-        elif origin and _is_local_origin(origin):
-            vary_origin = True
+                derived.add((val if val.startswith("http") else f"https://{val}").rstrip("/"))
+        norm_origin = origin.rstrip("/")
+        if norm_origin and (norm_origin in derived or _is_local_origin(origin)):
             allow_origin = origin
+    else:
+        allow_origin = "*"
 
-    headers = [
-        ("Access-Control-Allow-Origin", allow_origin),
+    headers = []
+    if allow_origin:
+        headers.append(("Access-Control-Allow-Origin", allow_origin))
+    headers.extend([
         ("Access-Control-Allow-Methods", allowed_methods),
         ("Access-Control-Allow-Headers", "Content-Type, Authorization"),
-    ]
+    ])
     if vary_origin:
         headers.append(("Vary", "Origin"))
     return headers
@@ -189,6 +183,7 @@ def wsgi_json_response(
     payload,
     cors_headers: list = None,
     extra_headers: list = None,
+    head_only: bool = False,
 ) -> list:
     body = payload if isinstance(payload, (bytes, bytearray)) else json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = [("Content-Type", "application/json; charset=utf-8")]
@@ -198,7 +193,7 @@ def wsgi_json_response(
         headers.extend(extra_headers)
     headers.append(("Content-Length", str(len(body))))
     start_response(_status_line(status_code), headers)
-    return [bytes(body)]
+    return [b""] if head_only else [bytes(body)]
 
 
 def wsgi_options_response(start_response, cors_headers: list, extra_headers: list = None) -> list:

@@ -3,7 +3,12 @@
   "builds": [
     {
       "src": "api/[!_]*.py",
-      "use": "@vercel/python"
+      "use": "@vercel/python",
+      "config": {
+        "includeFiles": [
+          "web/data/**"
+        ]
+      }
     },
     {
       "src": "web/**",
@@ -21,11 +26,11 @@
     },
     {
       "src": "/api/fundamentals/?$",
-      "dest": "/api/yahoo.py"
+      "dest": "/api/yahoo.py?_route=fundamentals"
     },
     {
       "src": "/api/macro/buffett/?$",
-      "dest": "/api/yahoo.py"
+      "dest": "/api/yahoo.py?_route=macro_buffett"
     },
     {
       "src": "/api/calendar/?$",

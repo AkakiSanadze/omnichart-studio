@@ -10,6 +10,7 @@ import urllib.parse
 import urllib.request
 
 from api._common import (
+    MAX_BODY_BYTES,
     PayloadTooLargeError,
     _get_ssl_context,
     build_cors_headers,
@@ -118,7 +119,17 @@ def _handle_sync_data(req_data: dict):
                 if file_info.get("truncated") and file_info.get("raw_url"):
                     raw_url = str(file_info["raw_url"])
                     parsed_raw = urllib.parse.urlparse(raw_url)
-                    if parsed_raw.scheme != "https" or parsed_raw.hostname != "gist.githubusercontent.com":
+                    try:
+                        raw_port = parsed_raw.port
+                    except ValueError:
+                        raw_port = -1
+                    if (
+                        parsed_raw.scheme != "https"
+                        or parsed_raw.hostname != "gist.githubusercontent.com"
+                        or raw_port not in (None, 443)
+                        or parsed_raw.username is not None
+                        or parsed_raw.password is not None
+                    ):
                         return {"ok": False, "error": "Untrusted gist raw_url host"}, 502
                     raw_req = urllib.request.Request(
                         raw_url,
@@ -128,7 +139,10 @@ def _handle_sync_data(req_data: dict):
                         },
                     )
                     with urllib.request.urlopen(raw_req, timeout=20, context=_get_ssl_context()) as raw_resp:
-                        content = raw_resp.read().decode("utf-8")
+                        raw_bytes = raw_resp.read(MAX_BODY_BYTES + 1)
+                        if len(raw_bytes) > MAX_BODY_BYTES:
+                            return {"ok": False, "error": "Synced gist exceeds size limit"}, 413
+                        content = raw_bytes.decode("utf-8")
 
                 if content is None:
                     payload_decoded = {}
@@ -172,7 +186,7 @@ def _handle_sync_request(body_bytes: bytes):
 
 def app(environ, start_response):
     method = environ.get("REQUEST_METHOD", "GET").upper()
-    cors_headers = build_cors_headers(environ, "POST, OPTIONS")
+    cors_headers = build_cors_headers(environ, "POST, OPTIONS", restricted=True)
 
     if method == "OPTIONS":
         return wsgi_options_response(start_response, cors_headers)

@@ -9,7 +9,7 @@ cd "$(dirname "$0")"
 echo "=========================================================="
 echo "⚡ Starting OmniChart Studio (TradingView Local Analogue)"
 echo "📍 URL: http://127.0.0.1:${OMNICHART_PORT:-8788}"
-echo "💾 SQLite DB: data/tradingview_studio.db"
+echo "💾 SQLite DB: ${OMNICHART_DB_PATH:-data/tradingview_studio.db}"
 echo "🔒 100% Private, Local & Zero-Auth"
 echo "=========================================================="
 

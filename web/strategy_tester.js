@@ -1,6 +1,6 @@
 /**
  * OmniChart Studio - Universal Strategy Tester & Benchmark Engine
- * Supports all 64 catalog indicators + Script Studio custom scripts,
+ * Supports all 72 catalog indicators + Script Studio custom scripts,
  * selectable signal modes, optional 2nd confirmation filters,
  * full Pro Risk & Execution management, Buy & Hold comparison,
  * universal parameter optimization, and batch indicator benchmarking.
@@ -166,7 +166,7 @@
     return pocs;
   }
 
-  // --- Reusable Strategy Builders for All 64 Indicators ---
+  // --- Reusable Strategy Builders for All 72 Indicators ---
 
   function makeMaConfig({ id, name, category = 'overlay', maKind, defaultLen, defaultSlowLen = 50 }) {
     return {
@@ -301,6 +301,7 @@
       category: 'custom',
       signalModes: [
         { id: 'native_or_threshold', label: 'OS/OB ზღვრები + Native სიგნალები' },
+        { id: 'thresholds', label: `მორგებული OS/OB ზღვრები (${defaultOs}/${defaultOb})` },
         { id: 'midline', label: `შუა ხაზის (${mid}) კვეთა` },
         { id: 'slope', label: 'იმპულსის მიმართულების ცვლა' }
       ],
@@ -319,6 +320,10 @@
         const os = Number(p.osLevel !== undefined ? p.osLevel : defaultOs);
         const ob = Number(p.obLevel !== undefined ? p.obLevel : defaultOb);
 
+        if (signalMode === 'thresholds' && mainSeries) {
+          applyLevelCrossSignals(mainSeries, os, ob, out, 'reversal');
+          return out;
+        }
         if (signalMode === 'midline' && mainSeries) {
           applyLevelCrossSignals(mainSeries, mid, mid, out, 'midline');
           return out;
@@ -336,7 +341,7 @@
     };
   }
 
-  // --- Full 64-Indicator Strategy Registry ---
+  // --- Full 72-Indicator Strategy Registry ---
 
   const INDICATOR_STRATEGY_REGISTRY = [
     // === Overlays (34) ===
@@ -576,7 +581,10 @@
       computeSignals(candles, p) {
         const n = candles.length;
         const out = makeSignalArrays(n);
-        const sar = Engine.parabolicSar(candles, Number(p.step) || 0.02, Number(p.maxStep) || 0.2);
+        const sarRaw = Engine.parabolicSar(candles, Number(p.step) || 0.02, Number(p.maxStep) || 0.2);
+        const sar = Array.isArray(sarRaw)
+          ? sarRaw.map(pt => (pt && typeof pt === 'object' ? pt.sar : pt))
+          : [];
         const closes = Engine.getCloses(candles);
         applyCrossSignals(closes, sar, out);
         return out;
@@ -1063,10 +1071,13 @@
             out.sellSignals[i] = !!res.rawSell[i];
           }
         } else {
+          // Expose causal crossovers + trailing stop % so StrategyTesterEngine manages state & intra-bar trail fills uniformly
           for (let i = 0; i < n; i++) {
-            out.buySignals[i] = !!res.buySignals[i];
-            out.closeSignals[i] = !!res.closeSignals[i];
+            out.buySignals[i] = !!res.rawBuy[i];
+            out.closeSignals[i] = !!res.rawSell[i];
           }
+          const trail = Number(p.trailPct !== undefined ? p.trailPct : 20);
+          if (trail > 0) out.strategyTrailPct = trail;
         }
         return out;
       }
@@ -1097,10 +1108,12 @@
           }
         } else {
           for (let i = 0; i < n; i++) {
-            out.buySignals[i] = !!res.buySignals[i];
-            out.closeSignals[i] = !!res.closeSignals[i];
+            out.buySignals[i] = !!res.rawBuy[i];
+            out.closeSignals[i] = !!res.rawSell[i];
           }
         }
+        const trail = Number(p.trailPct || 0);
+        if (trail > 0) out.strategyTrailPct = trail;
         return out;
       }
     },
@@ -1111,21 +1124,31 @@
       name: '🥉 BTC #3: SMA 50 (1D Swing Cross)',
       category: 'custom',
       signalModes: [
-        { id: 'price_cross', label: 'Close / SMA(50) კვეთა (Long + Short)' }
+        { id: 'price_cross', label: 'Close / SMA(50) კვეთა (Long + Short)' },
+        { id: 'long_only', label: 'Close / SMA(50) Long Only + Trail' }
       ],
       params: [
         { id: 'length', label: 'SMA Len', type: 'number', def: 50, min: 5, max: 300, step: 5 },
         { id: 'trailPct', label: 'Trail %', type: 'number', def: 0, min: 0, max: 50, step: 1 }
       ],
-      computeSignals(candles, p) {
+      computeSignals(candles, p, signalMode) {
         const n = candles.length;
         const out = makeSignalArrays(n);
         const res = Engine.calculateBtcSmaCross(candles, p);
         if (!res || !res.success) return out;
-        for (let i = 0; i < n; i++) {
-          out.buySignals[i] = !!res.rawBuy[i];
-          out.sellSignals[i] = !!res.rawSell[i];
+        if (signalMode === 'long_only') {
+          for (let i = 0; i < n; i++) {
+            out.buySignals[i] = !!res.rawBuy[i];
+            out.closeSignals[i] = !!res.rawSell[i];
+          }
+        } else {
+          for (let i = 0; i < n; i++) {
+            out.buySignals[i] = !!res.rawBuy[i];
+            out.sellSignals[i] = !!res.rawSell[i];
+          }
         }
+        const trail = Number(p.trailPct || 0);
+        if (trail > 0) out.strategyTrailPct = trail;
         return out;
       }
     },
@@ -1636,18 +1659,43 @@
         { id: 'rocLength', label: 'ROC Len', type: 'number', def: 14, min: 3, max: 60, step: 1 }
       ]
     }),
-    makeCustomOscConfig({
+    {
       id: 'ind-global-m2',
+      mappingId: 'ind-global-m2',
       type: 'GLOBAL_M2',
       name: 'Global M2 Money Supply with 10 SMA',
-      calcFn: Engine.calculateGlobalM2,
-      defaultOs: 95,
-      defaultOb: 110,
-      mid: 100,
+      category: 'custom',
+      signalModes: [
+        { id: 'sma_cross', label: 'Global M2 / SMA კვეთა (Expansion/Contraction)' },
+        { id: 'thresholds', label: 'მორგებული OS/OB ზღვრები (95/110)' },
+        { id: 'midline', label: 'შუა ხაზის (100T) კვეთა' }
+      ],
       params: [
-        { id: 'smaLength', label: 'SMA Len', type: 'number', def: 10, min: 3, max: 60, step: 1 }
-      ]
-    }),
+        { id: 'smaLength', label: 'SMA Len', type: 'number', def: 10, min: 3, max: 60, step: 1 },
+        { id: 'osLevel', label: 'Oversold', type: 'number', def: 95, min: 0, max: 200, step: 1 },
+        { id: 'obLevel', label: 'Overbought', type: 'number', def: 110, min: 0, max: 300, step: 1 }
+      ],
+      computeSignals(candles, p, signalMode) {
+        const n = candles.length;
+        const out = makeSignalArrays(n);
+        const res = Engine.calculateGlobalM2(candles, p);
+        if (!res || !res.success || !res.plots || !res.plots[0]) return out;
+        const m2Series = res.plots[0].series;
+        const smaSeries = res.plots[1]?.series;
+        if (signalMode === 'thresholds') {
+          const os = Number(p.osLevel !== undefined ? p.osLevel : 95);
+          const ob = Number(p.obLevel !== undefined ? p.obLevel : 110);
+          applyLevelCrossSignals(m2Series, os, ob, out, 'reversal');
+        } else if (signalMode === 'midline') {
+          applyLevelCrossSignals(m2Series, 100, 100, out, 'midline');
+        } else if (smaSeries) {
+          applyCrossSignals(m2Series, smaSeries, out);
+        } else {
+          mapShapeSignals(res, n, out);
+        }
+        return out;
+      }
+    },
     makeCustomOscConfig({
       id: 'ind-uvov',
       type: 'UVOV',
@@ -1715,6 +1763,12 @@
           for (let i = 0; i < n; i++) {
             out.buySignals[i] = !!res.rawBuy[i];
             out.sellSignals[i] = !!res.rawSell[i];
+          }
+        } else if (Array.isArray(res.rawBuy) && Array.isArray(res.rawSell)) {
+          // Long-only MOS accumulation & Overvalued exit via StrategyTesterEngine for synced state
+          for (let i = 0; i < n; i++) {
+            out.buySignals[i] = !!res.rawBuy[i];
+            out.closeSignals[i] = !!res.rawSell[i];
           }
         } else {
           mapShapeSignals(res, n, out);
@@ -1931,6 +1985,10 @@
     const n = Array.isArray(candles) ? candles.length : 0;
     if (n < 5) return makeSignalArrays(n);
 
+    if (context && context._precomputedSignals) {
+      return context._precomputedSignals;
+    }
+
     if (strategyId === 'current_editor') {
       const code = context?.scriptCode || '';
       if (!code.trim()) {
@@ -1957,6 +2015,31 @@
     return def.computeSignals(candles, mergedParams, mode, context);
   }
 
+  async function evaluateIndicatorSignalsAsync(strategyId, candles, params = {}, signalMode = null, context = {}) {
+    const n = Array.isArray(candles) ? candles.length : 0;
+    if (n < 5) return makeSignalArrays(n);
+    if (context && context._precomputedSignals) {
+      return context._precomputedSignals;
+    }
+    if (strategyId === 'current_editor') {
+      const code = context?.scriptCode || '';
+      if (!code.trim()) {
+        return { error: 'Script Editor ცარიელია — ჩაწერეთ სტრატეგია Pine/JS Studio-ში' };
+      }
+      const runner = (typeof Worker !== 'undefined' && typeof Engine.runCustomScriptAsync === 'function')
+        ? Engine.runCustomScriptAsync
+        : (c, cnd, p) => Promise.resolve(Engine.runCustomScript(c, cnd, p));
+      const scriptRes = await runner(code, candles, params || {});
+      if (!scriptRes || !scriptRes.success) {
+        return { error: scriptRes?.error || 'Script execution failed' };
+      }
+      const out = makeSignalArrays(n);
+      mapShapeSignals(scriptRes, n, out);
+      return out;
+    }
+    return evaluateIndicatorSignals(strategyId, candles, params, signalMode, context);
+  }
+
   // --- Pro Causal Execution & Risk Engine ---
 
   function resolveRangeBounds(candles, config) {
@@ -1973,7 +2056,6 @@
       while (s < n && Number(candles[s].time) < startSec) s++;
       let e = n - 1;
       while (e >= 0 && Number(candles[e].time) > endSec) e--;
-      if (e - s < 5) return { startIdx: 0, endIdx: n - 1 };
       return { startIdx: s, endIdx: e };
     }
     return { startIdx: 0, endIdx: n - 1 };
@@ -1996,7 +2078,9 @@
       return { success: false, error: rawSignals.error };
     }
 
-    const { allowLong, allowShort } = computeConfirmationMask(config.filter || { id: 'none' }, candles);
+    const { allowLong, allowShort } = (context && context._precomputedFilter)
+      ? context._precomputedFilter
+      : computeConfirmationMask(config.filter || config.confirmation || { id: 'none' }, candles);
 
     const direction = config.direction || 'both'; // 'both' | 'long' | 'short'
     const allowDirLong = direction === 'both' || direction === 'long';
@@ -2014,14 +2098,15 @@
     const slValue = Math.max(0, Number(config.slValue) || 0);
     const tpMode = config.tpMode || 'off'; // 'off' | 'pct' | 'rr' | 'atr'
     const tpValue = Math.max(0, Number(config.tpValue) || 0);
-    const trailingPct = Math.max(0, Number(config.trailingStopPct) || 0);
+    const userTrailPct = Math.max(0, Number(config.trailingStopPct) || 0);
+    const trailingPct = userTrailPct > 0 ? userTrailPct : Math.max(0, Number(rawSignals.strategyTrailPct) || 0);
 
     const needAtr = slMode === 'atr' || tpMode === 'atr';
-    const atrArr = needAtr ? Engine.atr(candles, 14) : null;
+    const atrArr = needAtr ? ((context && context._precomputedAtr) || Engine.atr(candles, 14)) : null;
 
     const { startIdx, endIdx } = resolveRangeBounds(candles, config);
     const sliceCount = endIdx - startIdx + 1;
-    if (sliceCount < 5) {
+    if (sliceCount < 5 || startIdx > endIdx) {
       return { success: false, error: 'არჩეულ დიაპაზონში არასაკმარისი სანთლებია' };
     }
 
@@ -2030,6 +2115,7 @@
     let maxDrawdown = 0;
     let maxDrawdownPct = 0;
     const equityCurve = [];
+    const mtmValues = [];
     const buyHoldCurve = [];
     const trades = [];
 
@@ -2045,8 +2131,15 @@
       const grossPnl = isLong
         ? (exitPrice - currentPosition.entryPrice) * currentPosition.qty
         : (currentPosition.entryPrice - exitPrice) * currentPosition.qty;
-      const netPnl = grossPnl - currentPosition.entryFee - exitFee;
-      const pnlPct = ((exitPrice - currentPosition.entryPrice) / currentPosition.entryPrice) * (isLong ? 100 : -100) * leverage;
+      let netPnl = grossPnl - currentPosition.entryFee - exitFee;
+      const marginUsd = currentPosition.marginUsd;
+      if (leverage > 1 && reason === 'Liquidation') {
+        netPnl = -marginUsd;
+      } else if (leverage > 1 && netPnl < -marginUsd) {
+        netPnl = -marginUsd;
+        reason = 'Liquidation';
+      }
+      const pnlPct = marginUsd > 0 ? (netPnl / marginUsd) * 100 : 0;
 
       equity = Math.max(0, equity + netPnl);
       if (equity > peakEquity) peakEquity = equity;
@@ -2085,7 +2178,8 @@
       const qty = notionalUsd / Math.max(1e-12, entryPrice);
       const entryFee = notionalUsd * feeRate;
 
-      const barAtr = atrArr ? (atrArr[Math.max(0, barIdx - 1)] || atrArr[barIdx] || entryPrice * 0.02) : 0;
+      // Strictly use closed-bar ATR (barIdx - 1) so bar barIdx future range never leaks into open-bar SL/TP
+      const barAtr = atrArr ? (barIdx > 0 && atrArr[barIdx - 1] ? atrArr[barIdx - 1] : entryPrice * 0.02) : 0;
       let slPrice = null;
       if (slMode === 'pct' && slValue > 0) {
         slPrice = isLong ? entryPrice * (1 - slValue / 100) : entryPrice * (1 + slValue / 100);
@@ -2108,15 +2202,27 @@
         ? (isLong ? entryPrice * (1 - trailDistPct) : entryPrice * (1 + trailDistPct))
         : null;
 
+      // Isolated margin liquidation price where grossPnl - entryFee - exitFee == -marginUsd
+      let liqPrice = null;
+      if (leverage > 1 && qty > 0) {
+        if (isLong) {
+          liqPrice = Math.max(1e-12, (entryPrice * (1 - 1 / leverage) + entryPrice * feeRate) / Math.max(1e-6, (1 - feeRate) * (1 - slippageRate)));
+        } else {
+          liqPrice = (entryPrice * (1 + 1 / leverage) - entryPrice * feeRate) / ((1 + feeRate) * (1 + slippageRate));
+        }
+      }
+
       currentPosition = {
         side,
         entryPrice,
         entryTime: c.time,
         qty,
+        marginUsd,
         notionalUsd,
         entryFee,
         slPrice,
         tpPrice,
+        liqPrice,
         trailDistPct,
         trailStop,
         bestPrice: entryPrice
@@ -2148,11 +2254,12 @@
         pendingSignal = null;
       }
 
-      // 2. Intra-bar Conservative Risk Check (SL / Trailing Stop / TP; SL checked before TP)
+      // 2. Intra-bar Conservative Risk Check (Gap/Liquidation -> SL/Trailing Stop -> TP)
       if (currentPosition) {
         const isLong = currentPosition.side === 'LONG';
         const hi = Number(c.high);
         const lo = Number(c.low);
+        const op = Number(c.open);
 
         // Effective protective stop = tighter of fixed SL and trailing stop
         let effStop = currentPosition.slPrice;
@@ -2167,11 +2274,16 @@
           }
         }
 
-        if (effStop !== null && ((isLong && lo <= effStop) || (!isLong && hi >= effStop))) {
-          const fill = isLong ? Math.min(Number(c.open), effStop) : Math.max(Number(c.open), effStop);
+        const liqHit = currentPosition.liqPrice !== null && ((isLong && lo <= currentPosition.liqPrice) || (!isLong && hi >= currentPosition.liqPrice));
+        const stopHit = effStop !== null && ((isLong && lo <= effStop) || (!isLong && hi >= effStop));
+
+        if (liqHit && (!stopHit || (isLong ? (op <= currentPosition.liqPrice || currentPosition.liqPrice > effStop) : (op >= currentPosition.liqPrice || currentPosition.liqPrice < effStop)))) {
+          closePositionAtPrice(currentPosition.liqPrice, c.time, 'Liquidation');
+        } else if (stopHit) {
+          const fill = isLong ? Math.min(op, effStop) : Math.max(op, effStop);
           closePositionAtPrice(fill, c.time, stopLabel);
         } else if (currentPosition.tpPrice !== null && ((isLong && hi >= currentPosition.tpPrice) || (!isLong && lo <= currentPosition.tpPrice))) {
-          const fill = isLong ? Math.max(Number(c.open), currentPosition.tpPrice) : Math.min(Number(c.open), currentPosition.tpPrice);
+          const fill = isLong ? Math.max(op, currentPosition.tpPrice) : Math.min(op, currentPosition.tpPrice);
           closePositionAtPrice(fill, c.time, 'Take Profit');
         } else if (currentPosition.trailDistPct > 0) {
           // Advance trailing stop at bar close after surviving intra-bar stop check
@@ -2242,6 +2354,7 @@
       if (dd > maxDrawdown) maxDrawdown = dd;
       if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
 
+      mtmValues.push(curMtm);
       equityCurve.push({ time: c.time, equity: Math.round(curMtm * 100) / 100 });
       const bhEquity = initialCapital * (Number(c.close) / bhStartPrice);
       buyHoldCurve.push({ time: c.time, equity: Math.round(bhEquity * 100) / 100 });
@@ -2264,9 +2377,9 @@
     const alphaPct = netProfitPct - buyHoldPct;
 
     const returns = [];
-    for (let k = 1; k < equityCurve.length; k++) {
-      const pEq = equityCurve[k - 1].equity;
-      const cEq = equityCurve[k].equity;
+    for (let k = 1; k < mtmValues.length; k++) {
+      const pEq = mtmValues[k - 1];
+      const cEq = mtmValues[k];
       if (pEq > 0) returns.push((cEq - pEq) / pEq);
     }
     const barSeconds = sliceCount > 1
@@ -2274,8 +2387,8 @@
       : 86400;
     const nRet = returns.length;
     const sampleYears = (nRet * barSeconds) / (365 * 24 * 3600);
-    let sharpeRatio = 0;
-    let sortinoRatio = 0;
+    let sharpeRatio = null;
+    let sortinoRatio = null;
     if (nRet > 1 && sampleYears >= 0.02) {
       const meanR = returns.reduce((a, b) => a + b, 0) / nRet;
       const variance = returns.reduce((a, b) => a + Math.pow(b - meanR, 2), 0) / (nRet - 1);
@@ -2283,8 +2396,10 @@
       const downVar = returns.reduce((a, b) => a + (b < 0 ? Math.pow(b, 2) : 0), 0) / (nRet - 1);
       const downStd = Math.sqrt(downVar);
       const annFactor = Math.sqrt(Math.max(1, Math.min(525600, (365 * 24 * 3600) / barSeconds)));
-      if (stdR > 0) sharpeRatio = (meanR / stdR) * annFactor;
-      if (downStd > 0) sortinoRatio = (meanR / downStd) * annFactor;
+      sharpeRatio = stdR > 0 ? (meanR / stdR) * annFactor : 0;
+      sortinoRatio = downStd > 0 ? (meanR / downStd) * annFactor : 0;
+      sharpeRatio = isFinite(sharpeRatio) ? Math.round(sharpeRatio * 100) / 100 : null;
+      sortinoRatio = isFinite(sortinoRatio) ? Math.round(sortinoRatio * 100) / 100 : null;
     }
 
     return {
@@ -2301,8 +2416,8 @@
       profitFactor: isFinite(profitFactor) ? Math.round(profitFactor * 100) / 100 : Infinity,
       maxDrawdown: Math.round(maxDrawdown * 100) / 100,
       maxDrawdownPct: Math.round(maxDrawdownPct * 10) / 10,
-      sharpeRatio: isFinite(sharpeRatio) ? Math.round(sharpeRatio * 100) / 100 : 0,
-      sortinoRatio: isFinite(sortinoRatio) ? Math.round(sortinoRatio * 100) / 100 : 0,
+      sharpeRatio,
+      sortinoRatio,
       expectancy: Math.round(expectancy * 100) / 100,
       avgWin: Math.round(avgWin * 100) / 100,
       avgLoss: Math.round(avgLoss * 100) / 100,
@@ -2317,54 +2432,31 @@
     };
   }
 
-  function optimizeUniversalStrategy(baseConfig, candles, sweepSpec = {}, context = {}) {
-    const paramName = sweepSpec.paramName || 'length';
-    const start = Number(sweepSpec.start);
-    const end = Number(sweepSpec.end);
-    const step = Number(sweepSpec.step);
-    const sortBy = sweepSpec.sortBy || 'netProfitPct';
-
-    if (!isFinite(start) || !isFinite(end) || !isFinite(step) || step <= 0 || start > end) {
-      return { success: false, error: 'Invalid optimization range' };
+  async function runUniversalBacktestAsync(config = {}, candles = [], context = {}) {
+    if (!Array.isArray(candles) || candles.length < 10) {
+      return { success: false, error: 'ბექთესტისთვის საჭიროა მინიმუმ 10 სანთელი' };
     }
-
-    const values = [];
-    for (let v = start; v <= end + step * 0.001 && values.length < 500; v += step) {
-      values.push(Math.round(v * 1000) / 1000);
-    }
-
-    const results = [];
-    for (const val of values) {
-      const cfg = JSON.parse(JSON.stringify(baseConfig));
-      if (paramName === 'slValue' || paramName === 'tpValue' || paramName === 'trailingStopPct') {
-        cfg[paramName] = val;
-        if (paramName === 'slValue' && cfg.slMode === 'off') cfg.slMode = 'pct';
-        if (paramName === 'tpValue' && cfg.tpMode === 'off') cfg.tpMode = 'pct';
-      } else {
-        cfg.params = cfg.params || {};
-        cfg.params[paramName] = val;
+    const strategyId = config.strategyId || 'ind-ema-cross';
+    if (strategyId === 'current_editor' && !(context && context._precomputedSignals)) {
+      const preSignals = await evaluateIndicatorSignalsAsync(
+        strategyId,
+        candles,
+        config.params || {},
+        config.signalMode || null,
+        context
+      );
+      if (preSignals && preSignals.error) {
+        return { success: false, error: preSignals.error };
       }
-      const bt = runUniversalBacktest(cfg, candles, context);
-      if (bt.success) {
-        results.push({
-          paramName,
-          paramValue: val,
-          params: cfg.params,
-          riskPatch: { slValue: cfg.slValue, tpValue: cfg.tpValue, trailingStopPct: cfg.trailingStopPct, slMode: cfg.slMode, tpMode: cfg.tpMode },
-          netProfit: bt.netProfit,
-          netProfitPct: bt.netProfitPct,
-          winRate: bt.winRate,
-          profitFactor: bt.profitFactor,
-          maxDrawdownPct: bt.maxDrawdownPct,
-          sharpeRatio: bt.sharpeRatio,
-          totalTrades: bt.totalTrades
-        });
-      }
+      return runUniversalBacktest(config, candles, Object.assign({}, context, { _precomputedSignals: preSignals }));
     }
+    return runUniversalBacktest(config, candles, context);
+  }
 
+  function _sortOptimizerResults(results, sortBy) {
     results.sort((a, b) => {
       if (sortBy === 'minDD') return a.maxDrawdownPct - b.maxDrawdownPct;
-      if (sortBy === 'sharpeRatio') return b.sharpeRatio - a.sharpeRatio;
+      if (sortBy === 'sharpeRatio') return (b.sharpeRatio ?? -Infinity) - (a.sharpeRatio ?? -Infinity);
       if (sortBy === 'winRate') return b.winRate - a.winRate;
       if (sortBy === 'profitFactor') {
         const pa = isFinite(a.profitFactor) ? a.profitFactor : 999;
@@ -2373,41 +2465,179 @@
       }
       return b.netProfitPct - a.netProfitPct;
     });
+  }
 
+  function _prepareSweepContext(baseConfig, candles, context, paramName) {
+    const preCtx = Object.assign({}, context);
+    const filterCfg = baseConfig.filter || baseConfig.confirmation || { id: 'none' };
+    if (!preCtx._precomputedFilter) {
+      preCtx._precomputedFilter = computeConfirmationMask(filterCfg, candles);
+    }
+    if (!preCtx._precomputedAtr && (baseConfig.slMode === 'atr' || baseConfig.tpMode === 'atr' || paramName === 'slValue' || paramName === 'tpValue')) {
+      preCtx._precomputedAtr = Engine.atr(candles, 14);
+    }
+    const isRiskParam = (paramName === 'slValue' || paramName === 'tpValue' || paramName === 'trailingStopPct');
+    if (isRiskParam && !preCtx._precomputedSignals && baseConfig.strategyId !== 'current_editor') {
+      const sig = evaluateIndicatorSignals(
+        baseConfig.strategyId || 'ind-ema-cross',
+        candles,
+        baseConfig.params || {},
+        baseConfig.signalMode || null,
+        preCtx
+      );
+      if (sig && !sig.error) preCtx._precomputedSignals = sig;
+    }
+    return preCtx;
+  }
+
+  function _buildSweepValues(sweepSpec) {
+    const start = Number(sweepSpec.start);
+    const end = Number(sweepSpec.end);
+    const step = Number(sweepSpec.step);
+    if (!isFinite(start) || !isFinite(end) || !isFinite(step) || step <= 0 || start > end) {
+      return null;
+    }
+    const values = [];
+    for (let v = start; v <= end + step * 0.001 && values.length < 500; v += step) {
+      values.push(Math.round(v * 1000) / 1000);
+    }
+    return values;
+  }
+
+  function _runSingleSweepStep(baseConfig, candles, preCtx, paramName, val) {
+    const cfg = JSON.parse(JSON.stringify(baseConfig));
+    if (paramName === 'slValue' || paramName === 'tpValue' || paramName === 'trailingStopPct') {
+      cfg[paramName] = val;
+      if (paramName === 'slValue' && cfg.slMode === 'off') cfg.slMode = 'pct';
+      if (paramName === 'tpValue' && cfg.tpMode === 'off') cfg.tpMode = 'pct';
+    } else {
+      cfg.params = cfg.params || {};
+      cfg.params[paramName] = val;
+    }
+    const bt = runUniversalBacktest(cfg, candles, preCtx);
+    if (!bt.success) return null;
+    return {
+      paramName,
+      paramValue: val,
+      params: cfg.params,
+      riskPatch: { slValue: cfg.slValue, tpValue: cfg.tpValue, trailingStopPct: cfg.trailingStopPct, slMode: cfg.slMode, tpMode: cfg.tpMode },
+      netProfit: bt.netProfit,
+      netProfitPct: bt.netProfitPct,
+      winRate: bt.winRate,
+      profitFactor: bt.profitFactor,
+      maxDrawdownPct: bt.maxDrawdownPct,
+      sharpeRatio: bt.sharpeRatio,
+      totalTrades: bt.totalTrades
+    };
+  }
+
+  function optimizeUniversalStrategy(baseConfig, candles, sweepSpec = {}, context = {}) {
+    const paramName = sweepSpec.paramName || 'length';
+    const sortBy = sweepSpec.sortBy || 'netProfitPct';
+    const values = _buildSweepValues(sweepSpec);
+    if (!values) {
+      return { success: false, error: 'Invalid optimization range' };
+    }
+    const preCtx = _prepareSweepContext(baseConfig, candles, context, paramName);
+    const results = [];
+    for (const val of values) {
+      const row = _runSingleSweepStep(baseConfig, candles, preCtx, paramName, val);
+      if (row) results.push(row);
+    }
+    _sortOptimizerResults(results, sortBy);
     return { success: true, totalRuns: results.length, best: results[0] || null, results };
+  }
+
+  async function optimizeUniversalStrategyAsync(baseConfig, candles, sweepSpec = {}, context = {}, opts = {}) {
+    const paramName = sweepSpec.paramName || 'length';
+    const sortBy = sweepSpec.sortBy || 'netProfitPct';
+    const values = _buildSweepValues(sweepSpec);
+    if (!values) {
+      return { success: false, error: 'Invalid optimization range' };
+    }
+    const preCtx = _prepareSweepContext(baseConfig, candles, context, paramName);
+    if (baseConfig.strategyId === 'current_editor' && (paramName === 'slValue' || paramName === 'tpValue' || paramName === 'trailingStopPct')) {
+      const sig = await evaluateIndicatorSignalsAsync('current_editor', candles, baseConfig.params || {}, null, preCtx);
+      if (sig && sig.error) return { success: false, error: sig.error };
+      preCtx._precomputedSignals = sig;
+    }
+    const chunkSize = Math.max(1, Number(opts.chunkSize) || 15);
+    const results = [];
+    for (let i = 0; i < values.length; i += chunkSize) {
+      if (typeof opts.isCancelled === 'function' && opts.isCancelled()) break;
+      const endChunk = Math.min(i + chunkSize, values.length);
+      for (let k = i; k < endChunk; k++) {
+        const row = _runSingleSweepStep(baseConfig, candles, preCtx, paramName, values[k]);
+        if (row) results.push(row);
+      }
+      if (typeof opts.onProgress === 'function') opts.onProgress(endChunk, values.length);
+      await new Promise(r => setTimeout(r, 0));
+    }
+    _sortOptimizerResults(results, sortBy);
+    return { success: true, totalRuns: results.length, best: results[0] || null, results };
+  }
+
+  function _runSingleCompareStep(def, baseConfig, candles, preCtx) {
+    const cfg = Object.assign({}, baseConfig, {
+      strategyId: def.id,
+      signalMode: def.signalModes[0]?.id || null,
+      params: {}
+    });
+    const bt = runUniversalBacktest(cfg, candles, preCtx);
+    if (!bt.success) return null;
+    return {
+      id: def.id,
+      name: def.name,
+      category: def.category,
+      signalMode: cfg.signalMode,
+      netProfit: bt.netProfit,
+      netProfitPct: bt.netProfitPct,
+      buyHoldPct: bt.buyHoldPct,
+      alphaPct: bt.alphaPct,
+      winRate: bt.winRate,
+      profitFactor: bt.profitFactor,
+      maxDrawdownPct: bt.maxDrawdownPct,
+      sharpeRatio: bt.sharpeRatio,
+      totalTrades: bt.totalTrades
+    };
   }
 
   function compareIndicators(strategyIds = [], baseConfig = {}, candles = [], context = {}) {
     const ids = (Array.isArray(strategyIds) && strategyIds.length)
       ? strategyIds
       : INDICATOR_STRATEGY_REGISTRY.map(s => s.id);
+    const preCtx = _prepareSweepContext(baseConfig, candles, context, '');
+    delete preCtx._precomputedSignals;
     const rows = [];
     for (const sid of ids) {
       const def = getIndicatorStrategyDef(sid);
       if (!def) continue;
-      const cfg = Object.assign({}, baseConfig, {
-        strategyId: sid,
-        signalMode: def.signalModes[0]?.id || null,
-        params: {}
-      });
-      const bt = runUniversalBacktest(cfg, candles, context);
-      if (bt.success) {
-        rows.push({
-          id: sid,
-          name: def.name,
-          category: def.category,
-          signalMode: cfg.signalMode,
-          netProfit: bt.netProfit,
-          netProfitPct: bt.netProfitPct,
-          buyHoldPct: bt.buyHoldPct,
-          alphaPct: bt.alphaPct,
-          winRate: bt.winRate,
-          profitFactor: bt.profitFactor,
-          maxDrawdownPct: bt.maxDrawdownPct,
-          sharpeRatio: bt.sharpeRatio,
-          totalTrades: bt.totalTrades
-        });
+      const row = _runSingleCompareStep(def, baseConfig, candles, preCtx);
+      if (row) rows.push(row);
+    }
+    rows.sort((a, b) => b.netProfitPct - a.netProfitPct);
+    return { success: true, rows };
+  }
+
+  async function compareIndicatorsAsync(strategyIds = [], baseConfig = {}, candles = [], context = {}, opts = {}) {
+    const ids = (Array.isArray(strategyIds) && strategyIds.length)
+      ? strategyIds
+      : INDICATOR_STRATEGY_REGISTRY.map(s => s.id);
+    const preCtx = _prepareSweepContext(baseConfig, candles, context, '');
+    delete preCtx._precomputedSignals;
+    const chunkSize = Math.max(1, Number(opts.chunkSize) || 6);
+    const rows = [];
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      if (typeof opts.isCancelled === 'function' && opts.isCancelled()) break;
+      const endChunk = Math.min(i + chunkSize, ids.length);
+      for (let k = i; k < endChunk; k++) {
+        const def = getIndicatorStrategyDef(ids[k]);
+        if (!def) continue;
+        const row = _runSingleCompareStep(def, baseConfig, candles, preCtx);
+        if (row) rows.push(row);
       }
+      if (typeof opts.onProgress === 'function') opts.onProgress(endChunk, ids.length);
+      await new Promise(r => setTimeout(r, 0));
     }
     rows.sort((a, b) => b.netProfitPct - a.netProfitPct);
     return { success: true, rows };
@@ -2418,10 +2648,14 @@
     CONFIRMATION_FILTERS,
     getIndicatorStrategyDef,
     evaluateIndicatorSignals,
+    evaluateIndicatorSignalsAsync,
     computeConfirmationMask,
     runUniversalBacktest,
+    runUniversalBacktestAsync,
     optimizeUniversalStrategy,
-    compareIndicators
+    optimizeUniversalStrategyAsync,
+    compareIndicators,
+    compareIndicatorsAsync
   };
 
   if (typeof module !== 'undefined' && module.exports) {

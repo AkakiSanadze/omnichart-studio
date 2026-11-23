@@ -8,7 +8,7 @@ const _OMNI_INDICATORS_SCRIPT_SRC = (
   typeof document !== 'undefined' && document.currentScript && document.currentScript.src
 )
   ? document.currentScript.src
-  : (typeof location !== 'undefined' && location.origin ? `${location.origin}/indicators_engine.js?v=53` : '');
+  : (typeof location !== 'undefined' && location.origin ? `${location.origin}/indicators_engine.js?v=68` : '');
 
 const IndicatorsEngine = (function () {
   'use strict';
@@ -328,9 +328,11 @@ const IndicatorsEngine = (function () {
   function roc(series, period = 14) {
     if (!series || !series.length) return [];
     const res = new Array(series.length).fill(null);
-    for (let i = period; i < series.length; i++) {
+    if (!Number.isFinite(period) || period <= 0) return res;
+    const p = Math.floor(period);
+    for (let i = p; i < series.length; i++) {
       const cur = series[i];
-      const prev = series[i - period];
+      const prev = series[i - p];
       if (cur !== null && prev !== null && prev !== 0 && !isNaN(cur) && !isNaN(prev)) {
         res[i] = ((cur - prev) / prev) * 100;
       } else {
@@ -404,8 +406,6 @@ const IndicatorsEngine = (function () {
       let periodKey;
       if (avgStep >= 86400 * 28) {
         periodKey = `${dt.getUTCFullYear()}`;
-      } else if (avgStep >= 86400 * 6) {
-        periodKey = `${dt.getUTCFullYear()}-M${dt.getUTCMonth()}`;
       } else if (avgStep >= 86400) {
         periodKey = `${dt.getUTCFullYear()}-${dt.getUTCMonth()}`;
       } else {
@@ -427,8 +427,13 @@ const IndicatorsEngine = (function () {
   }
 
   function atr(candles, period = 14) {
-    const tr = new Array(candles.length).fill(0);
-    for (let i = 0; i < candles.length; i++) {
+    if (!Array.isArray(candles) || candles.length === 0) return [];
+    const n = candles.length;
+    const res = new Array(n).fill(null);
+    if (!Number.isFinite(period) || period <= 0) return res;
+    const p = Math.floor(period);
+    const tr = new Array(n).fill(0);
+    for (let i = 0; i < n; i++) {
       const c = candles[i];
       if (i === 0) {
         tr[i] = c.high - c.low;
@@ -441,14 +446,13 @@ const IndicatorsEngine = (function () {
       }
     }
     // Wilder's smoothing for ATR
-    const res = new Array(candles.length).fill(null);
     let sum = 0;
-    for (let i = 0; i < candles.length; i++) {
-      if (i < period) {
+    for (let i = 0; i < n; i++) {
+      if (i < p) {
         sum += tr[i];
-        if (i === period - 1) res[i] = sum / period;
+        if (i === p - 1) res[i] = sum / p;
       } else {
-        res[i] = (res[i - 1] * (period - 1) + tr[i]) / period;
+        res[i] = (res[i - 1] * (p - 1) + tr[i]) / p;
       }
     }
     return res;
@@ -520,9 +524,10 @@ const IndicatorsEngine = (function () {
   // --- 3. Oscillators / Sub-pane Indicators ---
 
   function rsi(series, period = 14) {
-    if (!series || !series.length || !period || period <= 0) return [];
+    if (!series || !series.length) return [];
     const n = series.length;
     const res = new Array(n).fill(null);
+    if (!period || period <= 0) return res;
 
     // Find first contiguous block of (period + 1) valid finite values
     let runLen = 0;
@@ -740,13 +745,121 @@ const IndicatorsEngine = (function () {
   }
 
   function _hasBlockedEscapeToken(code) {
-    // Strip comments and string literals before scanning for prototype/module escape tokens
-    const stripped = String(code || '')
-      .replace(/\/\/[^\n]*/g, ' ')
-      .replace(/\/\*[\s\S]*?\*\//g, ' ')
-      .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, '""');
-    if (/\b(?:constructor|__proto__|prototype)\b/.test(stripped)) {
+    const raw = String(code || '');
+    // 1) Strip comments while preserving code, strings, and template ${...} expressions
+    let noComments = '';
+    let i = 0;
+    const n = raw.length;
+    while (i < n) {
+      const ch = raw[i];
+      if (ch === '/' && raw[i + 1] === '/') {
+        const nl = raw.indexOf('\n', i + 2);
+        noComments += ' ';
+        i = nl === -1 ? n : nl;
+        continue;
+      }
+      if (ch === '/' && raw[i + 1] === '*') {
+        const endC = raw.indexOf('*/', i + 2);
+        noComments += ' ';
+        i = endC === -1 ? n : endC + 2;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        const q = ch;
+        noComments += ch;
+        i++;
+        while (i < n) {
+          noComments += raw[i];
+          if (raw[i] === '\\' && i + 1 < n) {
+            i++;
+            noComments += raw[i];
+            i++;
+            continue;
+          }
+          if (raw[i] === q) { i++; break; }
+          i++;
+        }
+        continue;
+      }
+      noComments += ch;
+      i++;
+    }
+
+    // 2) Replace string literal bodies with "" while preserving template ${...} expressions
+    function stripPlainStrings(src) {
+      let out = '';
+      let k = 0;
+      const len = src.length;
+      while (k < len) {
+        const c = src[k];
+        if (c === '"' || c === "'") {
+          const q = c;
+          out += '""';
+          k++;
+          while (k < len) {
+            if (src[k] === '\\') { k += 2; continue; }
+            if (src[k] === q) { k++; break; }
+            k++;
+          }
+          continue;
+        }
+        if (c === '`') {
+          out += ' ';
+          k++;
+          while (k < len) {
+            if (src[k] === '\\') { k += 2; continue; }
+            if (src[k] === '$' && src[k + 1] === '{') {
+              out += ' ';
+              k += 2;
+              let depth = 1;
+              const exprStart = k;
+              while (k < len && depth > 0) {
+                const ec = src[k];
+                if (ec === '"' || ec === "'") {
+                  const q = ec;
+                  k++;
+                  while (k < len) {
+                    if (src[k] === '\\') { k += 2; continue; }
+                    if (src[k] === q) { k++; break; }
+                    k++;
+                  }
+                  continue;
+                }
+                if (ec === '{') depth++;
+                else if (ec === '}') depth--;
+                if (depth === 0) break;
+                k++;
+              }
+              out += stripPlainStrings(src.slice(exprStart, k)) + ' ';
+              if (k < len && src[k] === '}') k++;
+              continue;
+            }
+            if (src[k] === '`') { k++; break; }
+            k++;
+          }
+          continue;
+        }
+        out += c;
+        k++;
+      }
+      return out;
+    }
+
+    const stripped = stripPlainStrings(noComments);
+    // 3) Check concatenated/escaped string literals (e.g. "const"+"ructor") and identifiers
+    const decodedStrings = noComments
+      .replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+      .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+      .replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+      .replace(/["'`]\s*\+\s*["'`]/g, '')
+      .replace(/["'`]/g, '');
+
+    const blockedPropRe = /\b(?:constructor|__proto__|prototype|getPrototypeOf|setPrototypeOf|defineProperty|getOwnPropertyDescriptor)\b/;
+    if (blockedPropRe.test(stripped) || /(?:constructor|__proto__|prototype|getPrototypeOf|setPrototypeOf)/.test(decodedStrings)) {
       return 'Access to constructor/__proto__/prototype is blocked in sandbox';
+    }
+    if (/\b(?:Reflect|eval|Function|AsyncFunction|GeneratorFunction)\b/.test(stripped)) {
+      return 'Access to dynamic code execution / Reflect is blocked in sandbox';
     }
     if (/\bimport\s*\(/.test(stripped)) {
       return 'Dynamic import() is blocked in sandbox';
@@ -774,6 +887,65 @@ const IndicatorsEngine = (function () {
       const len = src.length;
       const loopRe = /(?:for|while)\s*\(/y;
       const doRe = /do(?=\s*\{|\s+[^\s]|\s*;)/y;
+
+      function findStatementEnd(s, startPos) {
+        let p = startPos;
+        const slen = s.length;
+        let braceDepth = 0;
+        let parenDepth = 0;
+        let bracketDepth = 0;
+        while (p < slen) {
+          const c = s[p];
+          if (c === '/' && s[p + 1] === '/') {
+            const nl = s.indexOf('\n', p + 2);
+            p = nl === -1 ? slen : nl + 1;
+            continue;
+          }
+          if (c === '/' && s[p + 1] === '*') {
+            const endC = s.indexOf('*/', p + 2);
+            p = endC === -1 ? slen : endC + 2;
+            continue;
+          }
+          if (c === '"' || c === "'" || c === '`') {
+            const q = c;
+            p++;
+            while (p < slen) {
+              if (s[p] === '\\') { p += 2; continue; }
+              if (s[p] === q) { p++; break; }
+              p++;
+            }
+            continue;
+          }
+          if (c === '(') { parenDepth++; p++; continue; }
+          if (c === ')') { if (parenDepth > 0) parenDepth--; p++; continue; }
+          if (c === '[') { bracketDepth++; p++; continue; }
+          if (c === ']') { if (bracketDepth > 0) bracketDepth--; p++; continue; }
+          if (c === '{') { braceDepth++; p++; continue; }
+          if (c === '}') {
+            if (braceDepth > 0) {
+              braceDepth--;
+              p++;
+              if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+                // Check for trailing `else ...` if this statement started with `if`
+                let look = p;
+                while (look < slen && /\s/.test(s[look])) look++;
+                if (s.slice(look, look + 4) === 'else' && !/[A-Za-z0-9_$]/.test(s[look + 4] || '')) {
+                  p = look + 4;
+                  continue;
+                }
+                return p;
+              }
+              continue;
+            }
+            return p;
+          }
+          if (c === ';' && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+            return p + 1;
+          }
+          p++;
+        }
+        return slen;
+      }
 
       while (i < len) {
         const ch = src[i];
@@ -906,13 +1078,9 @@ const IndicatorsEngine = (function () {
                 out += src.slice(i, k + 1) + ' __loopGuard(); ';
                 i = k + 1;
               } else if (k < len && src[k] !== ';') {
-                out += src.slice(i, k) + ' { __loopGuard(); ';
-                i = k;
-                const semi = src.indexOf(';', i);
-                if (semi !== -1) {
-                  out += src.slice(i, semi + 1) + ' } ';
-                  i = semi + 1;
-                }
+                const stmtEnd = findStatementEnd(src, k);
+                out += src.slice(i, k) + ' { __loopGuard(); ' + transformBody(src.slice(k, stmtEnd)) + ' } ';
+                i = stmtEnd;
               } else if (k < len && src[k] === ';') {
                 out += src.slice(i, k) + ' { __loopGuard(); }';
                 i = k + 1;
@@ -933,6 +1101,11 @@ const IndicatorsEngine = (function () {
             } else if (k < len && src[k] === ';') {
               out += 'do { __loopGuard(); }';
               i = k + 1;
+              continue;
+            } else if (k < len) {
+              const stmtEnd = findStatementEnd(src, k);
+              out += 'do { __loopGuard(); ' + transformBody(src.slice(k, stmtEnd)) + ' } ';
+              i = stmtEnd;
               continue;
             }
           }
@@ -1011,7 +1184,7 @@ const IndicatorsEngine = (function () {
   }
 
   // --- 5. Pine-Script Style Custom DSL Sandbox ---
-  function runCustomScript(code, candles, params = {}) {
+  function runCustomScript(code, candles, params = {}, timeoutMs = 1500) {
     if (!candles || candles.length === 0) {
       return { success: true, overlay: false, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [] };
     }
@@ -1097,7 +1270,7 @@ const IndicatorsEngine = (function () {
       }
     };
 
-    const mathDef = Object.assign({}, Math, {
+    const mathDef = {
       sum: (src, len) => {
         const res = new Array(src.length).fill(0);
         for (let i = len - 1; i < src.length; i++) {
@@ -1107,7 +1280,12 @@ const IndicatorsEngine = (function () {
         }
         return res;
       }
-    });
+    };
+    for (const k of Object.getOwnPropertyNames(Math)) {
+      if (!(k in mathDef)) {
+        mathDef[k] = typeof Math[k] === 'function' ? Math[k].bind(Math) : Math[k];
+      }
+    }
 
     const taDef = {
       rsi: (s, len) => rsi(s, len),
@@ -1340,12 +1518,14 @@ const IndicatorsEngine = (function () {
         } else {
           opts = titleOrOpts || {};
         }
-        hlines.push({
+        const entry = {
           value: Number(val),
           color: opts.color || color || '#64748b',
           dashed: opts.dashed !== false,
           label: opts.label || opts.title || String(val)
-        });
+        };
+        hlines.push(entry);
+        return entry;
       },
 
       plotBand: (upperSeries, lowerSeries, opts = {}) => {
@@ -1408,7 +1588,8 @@ const IndicatorsEngine = (function () {
     };
 
     try {
-      const safeCode = _injectSandboxGuards(rawCode);
+      const guardMs = Math.max(100, Math.min(30000, Number(timeoutMs) || 1500));
+      const safeCode = _injectSandboxGuards(rawCode, 200000, guardMs);
       // Bind the sandbox through a `with` scope instead of function parameters.
       // As parameters, any script declaring `const buy` / `const sell` collided
       // with the sandbox's own buy()/sell() helpers: "Identifier 'buy' has
@@ -1439,22 +1620,59 @@ const IndicatorsEngine = (function () {
   // --- Isolated Browser Blob Web Worker Execution ---
   let _scriptWorker = null;
   let _scriptWorkerSeq = 0;
+  let _scriptWorkerBlobUrl = null;
   const _scriptWorkerPending = new Map();
 
-  function _resetScriptWorker(reason) {
+  function _emptyScriptError(reason) {
+    return {
+      success: false,
+      error: reason || 'Script worker terminated',
+      plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: []
+    };
+  }
+
+  function _resetScriptWorker(reason, targetId = null) {
     if (_scriptWorker) {
       try { _scriptWorker.terminate(); } catch (_) {}
       _scriptWorker = null;
     }
-    for (const [, entry] of _scriptWorkerPending) {
+    if (_scriptWorkerBlobUrl) {
+      try { URL.revokeObjectURL(_scriptWorkerBlobUrl); } catch (_) {}
+      _scriptWorkerBlobUrl = null;
+    }
+    const requeue = [];
+    for (const [entryId, entry] of _scriptWorkerPending) {
       clearTimeout(entry.timer);
-      entry.resolve({
-        success: false,
-        error: reason || 'Script worker terminated',
-        plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: []
-      });
+      if (targetId !== null && entryId !== targetId) {
+        requeue.push(entry);
+      } else {
+        entry.resolve(_emptyScriptError(reason));
+      }
     }
     _scriptWorkerPending.clear();
+    if (requeue.length > 0) {
+      const freshW = _ensureScriptWorker();
+      for (const item of requeue) {
+        if (!freshW) {
+          item.resolve(_emptyScriptError(reason));
+          continue;
+        }
+        const id = ++_scriptWorkerSeq;
+        const timer = setTimeout(() => {
+          if (_scriptWorkerPending.has(id)) {
+            _resetScriptWorker(`Script execution timed out (> ${item.timeoutMs}ms)`, id);
+          }
+        }, item.timeoutMs);
+        _scriptWorkerPending.set(id, { ...item, timer });
+        try {
+          freshW.postMessage({ id, code: item.code, candles: item.candles, params: item.params, timeoutMs: item.timeoutMs });
+        } catch (postErr) {
+          clearTimeout(timer);
+          _scriptWorkerPending.delete(id);
+          item.resolve(_emptyScriptError(postErr?.message || 'Worker postMessage failed'));
+        }
+      }
+    }
   }
 
   function _ensureScriptWorker() {
@@ -1465,24 +1683,31 @@ const IndicatorsEngine = (function () {
     try {
       const workerBootstrap = [
         `importScripts(${JSON.stringify(_OMNI_INDICATORS_SCRIPT_SRC)});`,
-        `['fetch','XMLHttpRequest','WebSocket','EventSource','BroadcastChannel','importScripts','navigator','caches','indexedDB','localStorage','sessionStorage'].forEach(function(k){`,
-        `  try { Object.defineProperty(self, k, { value: undefined, configurable: false, writable: false }); } catch (e) { try { self[k] = undefined; } catch (e2) {} }`,
-        `});`,
-        `self.onmessage = function(ev) {`,
-        `  var d = ev.data || {};`,
-        `  try {`,
-        `    var res = IndicatorsEngine.runCustomScript(d.code, d.candles, d.params || {});`,
-        `    self.postMessage({ id: d.id, res: res });`,
-        `  } catch (err) {`,
-        `    self.postMessage({ id: d.id, res: { success: false, error: (err && err.message) ? err.message : String(err), plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: [] } });`,
-        `  }`,
-        `};`
+        `(function(){`,
+        `  var __postMsg = self.postMessage.bind(self);`,
+        `  ['fetch','XMLHttpRequest','WebSocket','EventSource','BroadcastChannel','importScripts','navigator','caches','indexedDB','localStorage','sessionStorage','Worker','SharedWorker','WebAssembly','postMessage'].forEach(function(k){`,
+        `    try { Object.defineProperty(self, k, { value: undefined, configurable: false, writable: false }); } catch (e) { try { self[k] = undefined; } catch (e2) {} }`,
+        `  });`,
+        `  self.onmessage = function(ev) {`,
+        `    var d = ev.data || {};`,
+        `    try {`,
+        `      var res = IndicatorsEngine.runCustomScript(d.code, d.candles, d.params || {}, d.timeoutMs || 1500);`,
+        `      __postMsg({ id: d.id, res: res });`,
+        `    } catch (err) {`,
+        `      __postMsg({ id: d.id, res: { success: false, error: (err && err.message) ? err.message : String(err), plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: [] } });`,
+        `    }`,
+        `  };`,
+        `})();`
       ].join('\n');
       const blob = new Blob([workerBootstrap], { type: 'application/javascript' });
       const blobUrl = URL.createObjectURL(blob);
       const w = new Worker(blobUrl);
-      URL.revokeObjectURL(blobUrl);
+      _scriptWorkerBlobUrl = blobUrl;
       w.onmessage = (ev) => {
+        if (_scriptWorkerBlobUrl) {
+          try { URL.revokeObjectURL(_scriptWorkerBlobUrl); } catch (_) {}
+          _scriptWorkerBlobUrl = null;
+        }
         const msg = ev.data || {};
         const pending = _scriptWorkerPending.get(msg.id);
         if (!pending) return;
@@ -1511,28 +1736,35 @@ const IndicatorsEngine = (function () {
 
     const escapeErr = _hasBlockedEscapeToken(rawCode);
     if (escapeErr) {
-      return Promise.resolve({ success: false, error: escapeErr, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: [] });
+      return Promise.resolve(_emptyScriptError(escapeErr));
     }
 
     const w = _ensureScriptWorker();
     if (!w) {
-      return Promise.resolve(runCustomScript(rawCode, candles, params));
+      if (typeof window !== 'undefined' && typeof Worker !== 'undefined') {
+        return Promise.resolve(_emptyScriptError('Web Worker sandbox unavailable in browser'));
+      }
+      return Promise.resolve(runCustomScript(rawCode, candles, params, timeoutMs));
     }
 
     return new Promise((resolve) => {
       const id = ++_scriptWorkerSeq;
       const timer = setTimeout(() => {
         if (_scriptWorkerPending.has(id)) {
-          _resetScriptWorker(`Script execution timed out (> ${timeoutMs}ms)`);
+          _resetScriptWorker(`Script execution timed out (> ${timeoutMs}ms)`, id);
         }
       }, timeoutMs);
-      _scriptWorkerPending.set(id, { resolve, timer });
+      _scriptWorkerPending.set(id, { resolve, timer, code: rawCode, candles, params, timeoutMs });
       try {
-        w.postMessage({ id, code: rawCode, candles, params });
-      } catch (_) {
+        w.postMessage({ id, code: rawCode, candles, params, timeoutMs });
+      } catch (err) {
         clearTimeout(timer);
         _scriptWorkerPending.delete(id);
-        resolve(runCustomScript(rawCode, candles, params));
+        if (typeof window !== 'undefined' && typeof Worker !== 'undefined') {
+          resolve(_emptyScriptError((err && err.message) ? `Worker dispatch failed: ${err.message}` : 'Worker dispatch failed'));
+        } else {
+          resolve(runCustomScript(rawCode, candles, params, timeoutMs));
+        }
       }
     });
   }
@@ -1930,9 +2162,10 @@ const IndicatorsEngine = (function () {
 
   // Internal Wilder RMA (Running Moving Average)
   function rma(series, period) {
+    if (!Array.isArray(series) || series.length === 0) return [];
     const n = series.length;
     const res = new Array(n).fill(null);
-    if (!series || n < period || period <= 0) return res;
+    if (!Number.isFinite(period) || period <= 0 || n < period) return res;
 
     let count = 0;
     let sum = 0;
@@ -2733,7 +2966,7 @@ const IndicatorsEngine = (function () {
     const oscLow = lowest(smaRoc, 90);
     const osc = new Array(n).fill(50);
     for (let i = 0; i < n; i++) {
-      if (oscHigh[i] !== null && oscLow[i] !== null && oscHigh[i] !== oscLow[i]) {
+      if (smaRoc[i] !== null && oscHigh[i] !== null && oscLow[i] !== null && oscHigh[i] !== oscLow[i]) {
         osc[i] = Math.max(0, Math.min(100, ((smaRoc[i] - oscLow[i]) / (oscHigh[i] - oscLow[i])) * 100));
       }
     }
@@ -2912,71 +3145,71 @@ const IndicatorsEngine = (function () {
           color: '#f97316',
           location: 'abovebar'
         });
+      }
 
-        // Milestones
-        const profitStartTime = h.time + profitStartWeeks * 7 * daySecs;
-        const profitEndTime = h.time + profitEndWeeks * 7 * daySecs;
-        const dcaStartTime = h.time + dcaWeeks * 7 * daySecs;
+      // Milestones (drawn whenever they fall inside chart range, even if halving preceded candles[0])
+      const profitStartTime = h.time + profitStartWeeks * 7 * daySecs;
+      const profitEndTime = h.time + profitEndWeeks * 7 * daySecs;
+      const dcaStartTime = h.time + dcaWeeks * 7 * daySecs;
 
-        let pStartIdx = -1, pEndIdx = -1, dcaIdx = -1;
-        let minDiffStart = Infinity, minDiffEnd = Infinity, minDiffDca = Infinity;
+      let pStartIdx = -1, pEndIdx = -1, dcaIdx = -1;
+      let minDiffStart = Infinity, minDiffEnd = Infinity, minDiffDca = Infinity;
 
-        for (let i = 0; i < n; i++) {
-          const dStart = Math.abs(candles[i].time - profitStartTime);
-          const dEnd = Math.abs(candles[i].time - profitEndTime);
-          const dDca = Math.abs(candles[i].time - dcaStartTime);
+      for (let i = 0; i < n; i++) {
+        const dStart = Math.abs(candles[i].time - profitStartTime);
+        const dEnd = Math.abs(candles[i].time - profitEndTime);
+        const dDca = Math.abs(candles[i].time - dcaStartTime);
 
-          if (dStart < minDiffStart && dStart <= matchTol) { minDiffStart = dStart; pStartIdx = i; }
-          if (dEnd < minDiffEnd && dEnd <= matchTol) { minDiffEnd = dEnd; pEndIdx = i; }
-          if (dDca < minDiffDca && dDca <= matchTol) { minDiffDca = dDca; dcaIdx = i; }
-        }
+        if (dStart < minDiffStart && dStart <= matchTol) { minDiffStart = dStart; pStartIdx = i; }
+        if (dEnd < minDiffEnd && dEnd <= matchTol) { minDiffEnd = dEnd; pEndIdx = i; }
+        if (dDca < minDiffDca && dDca <= matchTol) { minDiffDca = dDca; dcaIdx = i; }
+      }
 
-        if (pStartIdx !== -1) {
-          lines.push({
-            barIndex: pStartIdx,
-            time: candles[pStartIdx].time,
-            color: '#10b981',
-            width: 2,
-            style: 'dotted'
-          });
-          labels.push({
-            barIndex: pStartIdx,
-            time: candles[pStartIdx].time,
-            price: candles[pStartIdx].high,
-            text: `Profit START 🟢\n(${profitStartWeeks}w post-halving)`,
-            color: '#10b981',
-            location: 'abovebar'
-          });
-        }
+      if (pStartIdx !== -1) {
+        lines.push({
+          barIndex: pStartIdx,
+          time: candles[pStartIdx].time,
+          color: '#10b981',
+          width: 2,
+          style: 'dotted'
+        });
+        labels.push({
+          barIndex: pStartIdx,
+          time: candles[pStartIdx].time,
+          price: candles[pStartIdx].high,
+          text: `Profit START 🟢\n(${profitStartWeeks}w post-halving)`,
+          color: '#10b981',
+          location: 'abovebar'
+        });
+      }
 
-        if (pEndIdx !== -1) {
-          lines.push({
-            barIndex: pEndIdx,
-            time: candles[pEndIdx].time,
-            color: '#ef4444',
-            width: 2,
-            style: 'dotted'
-          });
-          labels.push({
-            barIndex: pEndIdx,
-            time: candles[pEndIdx].time,
-            price: candles[pEndIdx].high,
-            text: `Profit END 🔴\n(${profitEndWeeks}w post-halving)`,
-            color: '#ef4444',
-            location: 'abovebar'
-          });
-        }
+      if (pEndIdx !== -1) {
+        lines.push({
+          barIndex: pEndIdx,
+          time: candles[pEndIdx].time,
+          color: '#ef4444',
+          width: 2,
+          style: 'dotted'
+        });
+        labels.push({
+          barIndex: pEndIdx,
+          time: candles[pEndIdx].time,
+          price: candles[pEndIdx].high,
+          text: `Profit END 🔴\n(${profitEndWeeks}w post-halving)`,
+          color: '#ef4444',
+          location: 'abovebar'
+        });
+      }
 
-        if (dcaIdx !== -1) {
-          labels.push({
-            barIndex: dcaIdx,
-            time: candles[dcaIdx].time,
-            price: candles[dcaIdx].low,
-            text: `→ DCA 🟡\n(${dcaWeeks}w post-halving)`,
-            color: '#eab308',
-            location: 'belowbar'
-          });
-        }
+      if (dcaIdx !== -1) {
+        labels.push({
+          barIndex: dcaIdx,
+          time: candles[dcaIdx].time,
+          price: candles[dcaIdx].low,
+          text: `→ DCA 🟡\n(${dcaWeeks}w post-halving)`,
+          color: '#eab308',
+          location: 'belowbar'
+        });
       }
     }
 
@@ -3335,8 +3568,10 @@ const IndicatorsEngine = (function () {
           oIdx++;
         }
         if (oiPoints[oIdx] && cTime >= oiPoints[oIdx].time) {
-          const oiVal = typeof oiPoints[oIdx].oi === 'number' ? oiPoints[oIdx].oi : parseFloat(oiPoints[oIdx].oi || 0);
-          const usdVal = typeof oiPoints[oIdx].oiValue === 'number' ? oiPoints[oIdx].oiValue : parseFloat(oiPoints[oIdx].oiValue || (oiVal * candles[i].close));
+          const parsedOi = typeof oiPoints[oIdx].oi === 'number' ? oiPoints[oIdx].oi : parseFloat(oiPoints[oIdx].oi);
+          const oiVal = Number.isFinite(parsedOi) ? parsedOi : 0;
+          const parsedUsd = typeof oiPoints[oIdx].oiValue === 'number' ? oiPoints[oIdx].oiValue : parseFloat(oiPoints[oIdx].oiValue);
+          const usdVal = Number.isFinite(parsedUsd) ? parsedUsd : (oiVal * candles[i].close);
           values[i] = oiVal;
           usdValues[i] = usdVal;
         }
@@ -3373,12 +3608,12 @@ const IndicatorsEngine = (function () {
           lIdx++;
         }
         if (lsPoints[lIdx] && cTime >= lsPoints[lIdx].time) {
-          const r = typeof lsPoints[lIdx].ratio === 'number' ? lsPoints[lIdx].ratio : parseFloat(lsPoints[lIdx].ratio || 1.0);
-          const lp = typeof lsPoints[lIdx].longPct === 'number' ? lsPoints[lIdx].longPct : parseFloat(lsPoints[lIdx].longPct || 0.5);
-          const sp = typeof lsPoints[lIdx].shortPct === 'number' ? lsPoints[lIdx].shortPct : parseFloat(lsPoints[lIdx].shortPct || 0.5);
-          ratios[i] = r;
-          longPcts[i] = lp;
-          shortPcts[i] = sp;
+          const rRaw = typeof lsPoints[lIdx].ratio === 'number' ? lsPoints[lIdx].ratio : parseFloat(lsPoints[lIdx].ratio);
+          const lpRaw = typeof lsPoints[lIdx].longPct === 'number' ? lsPoints[lIdx].longPct : parseFloat(lsPoints[lIdx].longPct);
+          const spRaw = typeof lsPoints[lIdx].shortPct === 'number' ? lsPoints[lIdx].shortPct : parseFloat(lsPoints[lIdx].shortPct);
+          ratios[i] = Number.isFinite(rRaw) ? rRaw : 1.0;
+          longPcts[i] = Number.isFinite(lpRaw) ? lpRaw : 0.5;
+          shortPcts[i] = Number.isFinite(spRaw) ? spRaw : 0.5;
         }
       }
     } else {
@@ -3929,16 +4164,37 @@ const IndicatorsEngine = (function () {
     return 3600;
   }
 
+  function _getBarEndTime(barTimeSec, higherTF) {
+    const raw = String(higherTF || '').trim();
+    const t = Number(barTimeSec);
+    if (raw === '1M' || raw.toLowerCase() === '1mo' || raw.toLowerCase() === '1month') {
+      const dt = new Date(t * 1000);
+      return Math.floor(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 1) / 1000);
+    }
+    if (raw === '3M') {
+      const dt = new Date(t * 1000);
+      return Math.floor(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 3, 1) / 1000);
+    }
+    if (raw === '6M') {
+      const dt = new Date(t * 1000);
+      return Math.floor(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 6, 1) / 1000);
+    }
+    if (raw === '1Y' || raw.toLowerCase() === '1y') {
+      const dt = new Date(t * 1000);
+      return Math.floor(Date.UTC(dt.getUTCFullYear() + 1, 0, 1) / 1000);
+    }
+    return t + getTfSeconds(higherTF);
+  }
+
   function alignHtfSeries(chartCandles, htfCandles, htfSeries, higherTF) {
     if (!chartCandles || !chartCandles.length || !htfCandles || !htfCandles.length || !htfSeries || !htfSeries.length) {
       return new Array(chartCandles ? chartCandles.length : 0).fill(null);
     }
-    const tfDur = getTfSeconds(higherTF);
     const res = new Array(chartCandles.length).fill(null);
     let k = -1;
     for (let j = 0; j < chartCandles.length; j++) {
       const t = chartCandles[j].time;
-      while (k + 1 < htfCandles.length && (htfCandles[k + 1].time + tfDur) <= t) {
+      while (k + 1 < htfCandles.length && _getBarEndTime(htfCandles[k + 1].time, higherTF) <= t) {
         k++;
       }
       res[j] = (k >= 0 && k < htfSeries.length) ? htfSeries[k] : null;
@@ -4181,7 +4437,7 @@ const IndicatorsEngine = (function () {
       }
     }
 
-    const slip = params.slippagePct !== undefined && params.slippagePct !== null ? Math.max(0, Number(params.slippagePct)) : 0.0002;
+    const slip = (params.slippagePct !== undefined && params.slippagePct !== null ? Math.max(0, Number(params.slippagePct)) : 0.02) / 100;
     const feePct = params.feePct !== undefined && params.feePct !== null ? Math.max(0, Number(params.feePct)) : 0.06;
     const feeRate = feePct / 100;
     const showStatsHud = params.showStatsHud !== undefined ? Boolean(params.showStatsHud) : true;
@@ -4205,6 +4461,7 @@ const IndicatorsEngine = (function () {
     let worstTradePct = null;
 
     const recordClosedTrade = (tr, exitBarIdx, rawExitPrice, signalExitBarIdx, isPendingExit) => {
+      if (!(tr.entryPrice > 0)) return;
       const isLong = tr.side === 'LONG';
       const exitPrice = isLong ? rawExitPrice * (1 - slip) : rawExitPrice * (1 + slip);
       const grossRet = isLong
@@ -4291,7 +4548,7 @@ const IndicatorsEngine = (function () {
     }
 
     let openTrade = null;
-    if (activeTrade) {
+    if (activeTrade && activeTrade.entryPrice > 0) {
       const curClose = closes[n - 1];
       const isLong = activeTrade.side === 'LONG';
       const estExitPrice = isLong ? curClose * (1 - slip) : curClose * (1 + slip);
@@ -5551,22 +5808,59 @@ const IndicatorsEngine = (function () {
     const lowAnchored = (anchorMode === 'both' || anchorMode === 'low') ? computeFromAnchor(loIdx) : null;
     if (lowAnchored) lowAnchored.anchorPrice = Number(candles[loIdx].low);
 
-    // Bounce / Rejection Signals near Anchored VWAPs
+    // Causal Bounce / Rejection Signals (zero lookahead: anchored strictly to rolling swing known prior to bar i)
     const bounceSignals = new Array(n).fill(false);
     const rejectSignals = new Array(n).fill(false);
-    for (let i = 3; i < n; i++) {
+    const causalStep = (state, c) => {
+      const tp = (Number(c.high) + Number(c.low) + Number(c.close)) / 3;
+      const vol = Math.max(1e-8, Number(c.volume) || 1);
+      state.cumV += vol;
+      state.mean += (vol / state.cumV) * (tp - state.mean);
+      return state.mean;
+    };
+    let causalHiVal = -Infinity;
+    let causalLoVal = Infinity;
+    let causalHiState = null;
+    let causalLoState = null;
+    let barsSinceHi = 0;
+    let barsSinceLo = 0;
+    for (let i = searchStart; i < n; i++) {
       const c = candles[i];
-      if (lowAnchored && i >= lowAnchored.anchorIdx + 3 && lowAnchored.vwap[i] !== null) {
-        const v = lowAnchored.vwap[i];
-        if (Number(c.low) <= v * 1.003 && Number(c.close) > v && Number(c.close) > Number(c.open) && Number(candles[i - 1].close) >= v * 0.992) {
-          bounceSignals[i] = true;
+      const hi = Number(c.high);
+      const lo = Number(c.low);
+      const cl = Number(c.close);
+      const op = Number(c.open);
+      // Evaluate against causal VWAP built up to bar i-1 (before updating anchor with bar i)
+      if (i >= searchStart + 3) {
+        if (causalLoState && barsSinceLo >= 3 && (anchorMode === 'both' || anchorMode === 'low')) {
+          const v = causalStep(causalLoState, c);
+          if (lo <= v * 1.003 && cl > v && cl > op && Number(candles[i - 1].close) >= v * 0.992) {
+            bounceSignals[i] = true;
+          }
+        }
+        if (causalHiState && barsSinceHi >= 3 && (anchorMode === 'both' || anchorMode === 'high')) {
+          const v = causalStep(causalHiState, c);
+          if (hi >= v * 0.997 && cl < v && cl < op && Number(candles[i - 1].close) <= v * 1.008) {
+            rejectSignals[i] = true;
+          }
         }
       }
-      if (highAnchored && i >= highAnchored.anchorIdx + 3 && highAnchored.vwap[i] !== null) {
-        const v = highAnchored.vwap[i];
-        if (Number(c.high) >= v * 0.997 && Number(c.close) < v && Number(c.close) < Number(c.open) && Number(candles[i - 1].close) <= v * 1.008) {
-          rejectSignals[i] = true;
-        }
+      // Update causal anchor state on bar i close for future bars
+      if (hi >= causalHiVal || !causalHiState) {
+        causalHiVal = hi;
+        causalHiState = { cumV: 0, mean: 0 };
+        causalStep(causalHiState, c);
+        barsSinceHi = 0;
+      } else {
+        barsSinceHi++;
+      }
+      if (lo <= causalLoVal || !causalLoState) {
+        causalLoVal = lo;
+        causalLoState = { cumV: 0, mean: 0 };
+        causalStep(causalLoState, c);
+        barsSinceLo = 0;
+      } else {
+        barsSinceLo++;
       }
     }
 
@@ -6162,8 +6456,8 @@ const IndicatorsEngine = (function () {
     const wtChannelLen = Math.max(3, Number(params.wtChannelLen || 9));
     const wtAvgLen = Math.max(3, Number(params.wtAvgLen || 12));
     const wtMaLen = Math.max(2, Number(params.wtMaLen || 4));
-    const obLevel = Number(params.obLevel || 53);
-    const osLevel = Number(params.osLevel || -53);
+    const obLevel = params.obLevel !== undefined && params.obLevel !== null ? Number(params.obLevel) : 53;
+    const osLevel = params.osLevel !== undefined && params.osLevel !== null ? Number(params.osLevel) : -53;
     const mfiLen = Math.max(10, Number(params.mfiLen || 60));
     const showOnMainChart = params.showOnMainChart !== false;
 
@@ -6231,7 +6525,7 @@ const IndicatorsEngine = (function () {
           if (lastWtLow && (p - lastWtLow.bar) >= 5 && (p - lastWtLow.bar) <= 55) {
             if (candles[p].low < lastWtLow.priceLow && wt2[p] > lastWtLow.wtVal) {
               divergences.push({ side: 'BULL', barA: lastWtLow.bar, valA: lastWtLow.wtVal, barB: p, valB: wt2[p], confirmBar: i });
-              if (greenDot[i] || wt1[i] > wt2[i]) goldDot[i] = true;
+              if (greenDot[i] || (wt1[i] !== null && wt2[i] !== null && wt1[i] > wt2[i])) goldDot[i] = true;
             }
           }
           lastWtLow = { bar: p, wtVal: wt2[p], priceLow: candles[p].low };
@@ -6660,10 +6954,10 @@ const IndicatorsEngine = (function () {
       90: { total: 0, survived: 0 }
     };
 
-    let rngState = Math.max(1, Math.abs(Math.floor(seed)));
+    let rngState = Math.max(1, Math.abs(Math.floor(seed))) >>> 0;
     function nextRand() {
-      rngState = Math.abs((rngState * 1103515245 + 12345) % 2147483647);
-      return rngState / 2147483647;
+      rngState = (Math.imul(rngState, 1664525) + 1013904223) >>> 0;
+      return rngState / 4294967296;
     }
 
     function simTrade(indices, posInDay, dir, slPrice) {
@@ -7032,7 +7326,7 @@ const IndicatorsEngine = (function () {
     let losses = 0;
 
     const recordClose = (exitBar, rawExitPrice, reason) => {
-      if (!pos) return;
+      if (!pos || !(pos.entryPrice > 0)) { pos = null; return; }
       const isLong = pos.side === 1;
       const exitFill = isLong ? rawExitPrice * (1 - slipRate) : rawExitPrice * (1 + slipRate);
       const rawRet = isLong
@@ -7147,7 +7441,7 @@ const IndicatorsEngine = (function () {
     const profitFactor = grossLoss > 0 ? Math.round((grossWin / grossLoss) * 100) / 100 : (grossWin > 0 ? 99.9 : 0);
 
     let openTrade = null;
-    if (pos) {
+    if (pos && pos.entryPrice > 0) {
       const curPx = closes[n - 1];
       const isLong = pos.side === 1;
       const unrealRet = isLong
@@ -7230,7 +7524,7 @@ const IndicatorsEngine = (function () {
       params: Object.assign({ fast, slow, signal, trailPct, feePct, slippagePct, showHud: true, showTradeLines: true, showTrail: true }, params),
       macd: m.macd,
       signalLine: m.signal,
-      histogram: m.histogram,
+      histogram: m.hist,
       rawBuy,
       rawSell,
       ...sim
@@ -7546,13 +7840,20 @@ const IndicatorsEngine = (function () {
     if (!pt && !curSummary) {
       return { intrinsic: null, graham: null, dcf: null, histPeFair: null };
     }
-    const eps = (pt && pt.epsTtm !== null && pt.epsTtm !== undefined) ? Number(pt.epsTtm) : Number(curSummary?.epsTtm);
-    const bvps = (pt && pt.bvps !== null && pt.bvps !== undefined) ? Number(pt.bvps) : Number(curSummary?.bvps);
-    const fcfPs = (pt && pt.fcfPerShareTtm !== null && pt.fcfPerShareTtm !== undefined) ? Number(pt.fcfPerShareTtm) : Number(curSummary?.fcfPerShareTtm);
-    const epsG = (pt && pt.epsGrowthPct !== null && pt.epsGrowthPct !== undefined)
-      ? Number(pt.epsGrowthPct)
-      : Number(curSummary?.epsGrowthPct ?? 7.0);
-    const histMeanPe = Number(curSummary?.histMeanPe ?? 18.0);
+    const useCurFallback = !pt;
+    const epsRaw = pt ? pt.epsTtm : curSummary?.epsTtm;
+    const bvpsRaw = pt ? pt.bvps : curSummary?.bvps;
+    const fcfRaw = pt ? pt.fcfPerShareTtm : curSummary?.fcfPerShareTtm;
+    const epsGRaw = pt ? pt.epsGrowthPct : curSummary?.epsGrowthPct;
+    const histMeanRaw = (pt && pt.histMeanPe !== undefined && pt.histMeanPe !== null)
+      ? pt.histMeanPe
+      : (useCurFallback ? curSummary?.histMeanPe : 18.0);
+
+    const eps = (epsRaw !== null && epsRaw !== undefined) ? Number(epsRaw) : NaN;
+    const bvps = (bvpsRaw !== null && bvpsRaw !== undefined) ? Number(bvpsRaw) : NaN;
+    const fcfPs = (fcfRaw !== null && fcfRaw !== undefined) ? Number(fcfRaw) : NaN;
+    const epsG = (epsGRaw !== null && epsGRaw !== undefined) ? Number(epsGRaw) : 7.0;
+    const histMeanPe = Number(histMeanRaw ?? 18.0);
 
     const graham = (Number.isFinite(eps) && eps > 0 && Number.isFinite(bvps) && bvps > 0)
       ? Math.sqrt(22.5 * eps * bvps)
@@ -7689,7 +7990,7 @@ const IndicatorsEngine = (function () {
         pt = curSummary;
       }
 
-      const vals = _computeIntrinsicValueFromSnapshot(pt, curSummary, model, isFinancial);
+      const vals = _computeIntrinsicValueFromSnapshot(m > 0 ? pt : null, curSummary, model, isFinancial);
       if (vals.intrinsic !== null && Number.isFinite(vals.intrinsic) && vals.intrinsic > 0) {
         const iv = vals.intrinsic;
         const mos = iv * (1 - marginOfSafetyPct / 100);
@@ -7706,11 +8007,11 @@ const IndicatorsEngine = (function () {
         else if (c >= ov) regime[i] = -1; // Overvalued
         else regime[i] = 0; // Fair Value Zone
 
-        const ptEps = pt?.epsTtm ?? curSummary?.epsTtm;
-        const ptFcf = pt?.fcfPerShareTtm ?? curSummary?.fcfPerShareTtm;
-        const ptMoat = pt?.moatScore ?? curSummary?.moatScore ?? 50;
+        const ptEps = m > 0 ? pt?.epsTtm : curSummary?.epsTtm;
+        const ptFcf = m > 0 ? pt?.fcfPerShareTtm : curSummary?.fcfPerShareTtm;
+        const ptMoat = (m > 0 ? pt?.moatScore : curSummary?.moatScore) ?? 50;
         moatAligned[i] = ptMoat;
-        const hasEarningsOrCash = (ptEps !== null && ptEps > 0) || (ptFcf !== null && ptFcf > 0);
+        const hasEarningsOrCash = (ptEps !== null && ptEps !== undefined && ptEps > 0) || (ptFcf !== null && ptFcf !== undefined && ptFcf > 0);
         qualityOkSeries[i] = hasEarningsOrCash && ptMoat >= 40;
       }
     }
@@ -7880,9 +8181,9 @@ const IndicatorsEngine = (function () {
       }
 
       const c = closes[i];
-      const eps = pt?.epsTtm ?? curSummary?.epsTtm;
-      const bvps = pt?.bvps ?? curSummary?.bvps;
-      const fcfPs = pt?.fcfPerShareTtm ?? curSummary?.fcfPerShareTtm;
+      const eps = m > 0 ? pt?.epsTtm : curSummary?.epsTtm;
+      const bvps = m > 0 ? pt?.bvps : curSummary?.bvps;
+      const fcfPs = m > 0 ? pt?.fcfPerShareTtm : curSummary?.fcfPerShareTtm;
 
       if (eps !== null && eps !== undefined && eps > 0) {
         peSeries[i] = Math.min(250, c / eps);
@@ -7951,13 +8252,14 @@ const IndicatorsEngine = (function () {
       const hi1 = upper1Sigma[i];
       if (cur === null || prev === null) continue;
 
+      const prev2 = primarySeries[i - 2];
       const cheapThresh = primaryMetric === 'PB' ? 1.5 : (primaryMetric === 'GRAHAM_PRODUCT' ? 22.5 : 15);
       const expThresh = primaryMetric === 'PB' ? 8.0 : (primaryMetric === 'GRAHAM_PRODUCT' ? 90 : 35);
 
-      if ((lo1 !== null && prev <= lo1 && cur > prev) || (prev <= cheapThresh && cur > prev && i > 5 && primarySeries[i - 2] > primarySeries[i - 1])) {
+      if ((lo1 !== null && prev <= lo1 && cur > prev) || (prev2 !== null && prev <= cheapThresh && cur > prev && i > 5 && prev2 > prev)) {
         buySignals[i] = true;
       }
-      if ((hi1 !== null && cur >= hi1 && cur < prev && prev >= primarySeries[i - 2]) || (cur >= expThresh && cur < prev && prev >= (upper2Sigma[i] || expThresh))) {
+      if ((hi1 !== null && prev2 !== null && cur >= hi1 && cur < prev && prev >= prev2) || (cur >= expThresh && cur < prev && prev >= (upper2Sigma[i] || expThresh))) {
         sellSignals[i] = true;
       }
     }
@@ -8084,11 +8386,11 @@ const IndicatorsEngine = (function () {
         pt = curSummary;
       }
 
-      const moat = pt?.moatScore ?? curSummary?.moatScore;
-      const fSc = pt?.piotroskiFScore ?? curSummary?.piotroskiFScore;
-      const roe = pt?.roePct ?? curSummary?.roePct;
-      const fcfPs = pt?.fcfPerShareTtm ?? curSummary?.fcfPerShareTtm;
-      const de = pt?.debtToEquity ?? curSummary?.debtToEquity;
+      const moat = m > 0 ? pt?.moatScore : curSummary?.moatScore;
+      const fSc = m > 0 ? pt?.piotroskiFScore : curSummary?.piotroskiFScore;
+      const roe = m > 0 ? pt?.roePct : curSummary?.roePct;
+      const fcfPs = m > 0 ? pt?.fcfPerShareTtm : curSummary?.fcfPerShareTtm;
+      const de = m > 0 ? pt?.debtToEquity : curSummary?.debtToEquity;
 
       moatScoreSeries[i] = (moat !== null && moat !== undefined) ? Number(moat) : null;
       piotroskiSeries[i] = (fSc !== null && fSc !== undefined) ? Number(fSc) : null;

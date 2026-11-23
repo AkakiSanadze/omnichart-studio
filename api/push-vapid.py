@@ -34,7 +34,8 @@ def app(environ, start_response):
     return wsgi_json_response(
         start_response,
         status,
-        data if method == "GET" else b"",
+        data,
         cors_headers=cors_headers,
         extra_headers=[("Cache-Control", "no-store")],
+        head_only=(method == "HEAD"),
     )

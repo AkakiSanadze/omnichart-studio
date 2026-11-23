@@ -22,6 +22,17 @@ def _get_status_payload():
         "platform": "vercel",
         "timestamp": int(time.time()),
         "yahoo_proxy": "/api/yahoo",
+        "endpoints": {
+            "yahoo": "/api/yahoo",
+            "fundamentals": "/api/fundamentals",
+            "macro_buffett": "/api/macro/buffett",
+            "predictions": "/api/predictions",
+            "onchain": "/api/onchain/btc-lth-inflation",
+            "calendar": "/api/calendar",
+            "sync": "/api/sync",
+            "push_vapid": "/api/push-vapid",
+            "push_send": "/api/push-send",
+        },
     }
 
 
@@ -38,7 +49,8 @@ def app(environ, start_response):
     return wsgi_json_response(
         start_response,
         200,
-        _get_status_payload() if method == "GET" else b"",
+        _get_status_payload(),
         cors_headers=cors_headers,
         extra_headers=[("Cache-Control", "no-store")],
+        head_only=(method == "HEAD"),
     )

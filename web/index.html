@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=64">
+  <link rel="stylesheet" href="styles.css?v=68">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -130,6 +130,12 @@
           <line x1="3" y1="21" x2="10" y2="14"/>
         </svg>
       </button>
+      <button id="btn-toggle-sidebar" class="btn btn-icon active" title="მარჯვენა პანელის დამალვა / ჩვენება (Alt+B)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="2"/>
+          <line x1="15" y1="3" x2="15" y2="21"/>
+        </svg>
+      </button>
       <button id="btn-fullscreen" class="btn btn-icon" title="Toggle Fullscreen">⛶</button>
     </div>
   </header>
@@ -142,27 +148,27 @@
       <button class="tool-btn active" data-tool="cursor" title="Pointer / Crosshair (Esc)">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/><path d="m13 13 6 6"/></svg>
       </button>
-      <button class="tool-btn" id="btn-magnet-toggle" title="Magnet Mode — Snap to Candle OHLC (M)">
+      <button class="tool-btn" id="btn-magnet-toggle" title="Magnet Mode — Snap to Candle OHLC (Alt+M)">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 22l-4-4 6.39-6.36a2.14 2.14 0 0 0-3-3L6 15"/><path d="m5 8 4 4"/><path d="m12 15 4 4"/></svg>
       </button>
       <div class="tool-divider"></div>
-      <button class="tool-btn" data-tool="trendline" title="Trend Line (T)">
+      <button class="tool-btn" data-tool="trendline" title="Trend Line (Alt+T)">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="19" x2="19" y2="5"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg>
       </button>
       <button class="tool-btn" data-tool="ray" title="Trend Ray">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="20" x2="20" y2="4"/><polyline points="14 4 20 4 20 10"/><circle cx="4" cy="20" r="2"/></svg>
       </button>
-      <button class="tool-btn" data-tool="horizontal" title="Horizontal S/R Line (H)">
+      <button class="tool-btn" data-tool="horizontal" title="Horizontal S/R Line (Alt+H)">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="12" x2="21" y2="12"/><circle cx="12" cy="12" r="2"/></svg>
       </button>
-      <button class="tool-btn" data-tool="vertical" title="Vertical Time Line (V)">
+      <button class="tool-btn" data-tool="vertical" title="Vertical Time Line (Alt+V)">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="3" x2="12" y2="21"/><circle cx="12" cy="12" r="2"/></svg>
       </button>
       <button class="tool-btn" data-tool="channel" title="Parallel Channel">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="15" x2="16" y2="5"/><line x1="8" y1="19" x2="20" y2="9"/></svg>
       </button>
       <div class="tool-divider"></div>
-      <button class="tool-btn" data-tool="fib" title="Fibonacci Retracement (F)">
+      <button class="tool-btn" data-tool="fib" title="Fibonacci Retracement (Alt+G)">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12" stroke-dasharray="3 3"/><line x1="3" y1="18" x2="21" y2="18"/><circle cx="6" cy="6" r="1.5"/><circle cx="18" cy="18" r="1.5"/></svg>
       </button>
       <button class="tool-btn" data-tool="fibext" title="Trend-Based Fib Extension (3-Point)">
@@ -171,17 +177,17 @@
       <button class="tool-btn" data-tool="avwap" title="Anchored VWAP">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2"/><line x1="12" y1="7" x2="12" y2="19"/><path d="M5 13a7 7 0 0 0 14 0"/></svg>
       </button>
-      <button class="tool-btn" data-tool="rect" title="Supply / Demand Zone Rectangle">
+      <button class="tool-btn" data-tool="rect" title="Supply / Demand Zone Rectangle (Alt+R)">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="6" width="16" height="12" rx="1.5"/></svg>
       </button>
-      <button class="tool-btn tool-btn-bull" data-tool="long" title="Long Position Risk/Reward Tool">
+      <button class="tool-btn tool-btn-bull" data-tool="long" title="Long Position Risk/Reward Tool (Alt+L)">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="8" rx="1" stroke="#10b981"/><rect x="4" y="12" width="16" height="8" rx="1" stroke="#ef4444"/><polyline points="8 9 12 6 16 9" stroke="#10b981"/></svg>
       </button>
-      <button class="tool-btn tool-btn-bear" data-tool="short" title="Short Position Risk/Reward Tool">
+      <button class="tool-btn tool-btn-bear" data-tool="short" title="Short Position Risk/Reward Tool (Alt+K)">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="8" rx="1" stroke="#ef4444"/><rect x="4" y="12" width="16" height="8" rx="1" stroke="#10b981"/><polyline points="8 15 12 18 16 15" stroke="#ef4444"/></svg>
       </button>
       <div class="tool-divider"></div>
-      <button class="tool-btn" data-tool="ruler" title="Price & Time Measure Ruler">
+      <button class="tool-btn" data-tool="ruler" title="Price & Time Measure Ruler (Alt+U)">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/><path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/></svg>
       </button>
       <button class="tool-btn" data-tool="brush" title="Freehand Brush">
@@ -1038,7 +1044,7 @@
                     <span>🔒 Venice.ai API Key</span>
                     <span id="venice-key-status" class="subtext">შემოწმება...</span>
                   </div>
-                  <form id="form-venice-key" onsubmit="event.preventDefault();" class="ai-input-group" style="display: flex; gap: 6px;">
+                  <form id="form-venice-key" class="ai-input-group" style="display: flex; gap: 6px;">
                     <input type="password" id="venice-api-key-input" name="venice_api_key" class="form-input" placeholder="vapi_... (Venice Key)" autocomplete="off" style="flex: 1;">
                     <button type="button" class="btn btn-toolbar btn-xs" id="btn-toggle-venice-key" title="გასაღების ჩვენება/დამალვა">👁</button>
                     <button type="submit" class="btn btn-primary btn-xs" id="btn-save-venice-key" title="შენახვა">💾</button>
@@ -2482,7 +2488,7 @@
     <div class="modal-box cmd-palette-box">
       <div class="cmd-palette-header">
         <span class="cmd-palette-icon">⌘</span>
-        <input type="text" id="cmd-palette-input" placeholder="Type a symbol, command, indicator, or timeframe..." autocomplete="off" />
+        <input type="text" id="cmd-palette-input" placeholder="Type a symbol, command, indicator, or timeframe..." autocomplete="off">
         <span class="cmd-palette-esc">ESC</span>
       </div>
       <div id="cmd-palette-results" class="cmd-palette-results"></div>
@@ -2504,7 +2510,7 @@
         <button type="button" class="btn-close-dialog" data-close="dialog-sync" title="დახურვა">✕</button>
       </div>
       <div class="modal-body" style="padding: 1rem; display: flex; flex-direction: column; gap: 0.75rem;">
-        <form id="form-sync-token" onsubmit="event.preventDefault();" class="field" style="display: flex; flex-direction: column; gap: 4px;">
+        <form id="form-sync-token" class="field" style="display: flex; flex-direction: column; gap: 4px;">
           <label for="sync-token-input" style="font-size: 0.8rem; font-weight: 600;">GitHub Personal Access Token</label>
           <input type="password" id="sync-token-input" name="github_token" class="form-input" placeholder="ghp_... (settings/tokens)" autocomplete="off">
           <span style="font-size: 0.72rem; color: var(--text-muted);">ტოკენი ინახება მხოლოდ ამ მოწყობილობაზე</span>
@@ -2521,6 +2527,10 @@
           <label class="sync-check" style="display: flex; align-items: center; gap: 6px; font-size: 0.8rem; cursor: pointer; user-select: none;">
             <input type="checkbox" id="sync-include-ai-history">
             <span>AI ჩატის ისტორიის სინქრონიზაცია</span>
+          </label>
+          <label class="sync-check" style="display: flex; align-items: center; gap: 6px; font-size: 0.8rem; cursor: pointer; user-select: none;">
+            <input type="checkbox" id="sync-session-only">
+            <span>PAT-ის შენახვა მხოლოდ ამ სესიაში (sessionStorage)</span>
           </label>
         </div>
         <div id="sync-status" style="font-size: 0.75rem; color: var(--text-muted); min-height: 1.2em; word-break: break-word;"></div>
@@ -2601,7 +2611,7 @@
             </div>
             <div class="ws-list drawer-ws-list" id="ws-menu-list"></div>
             <div class="ws-menu-create">
-              <input type="text" id="input-new-ws-name" class="form-input ws-name-input" placeholder="ახალი სესიის სახელი..." maxlength="40" />
+              <input type="text" id="input-new-ws-name" class="form-input ws-name-input" placeholder="ახალი სესიის სახელი..." maxlength="40">
               <button class="btn btn-xs btn-primary" id="btn-ws-create-new" type="button">+ ახალი</button>
             </div>
             <label class="drawer-autosave-row" for="toggle-ws-autosave">
@@ -2805,7 +2815,7 @@
             <div class="drawer-tool-grid">
               <button class="btn btn-toolbar drawer-tool-btn" id="btn-export-backup" type="button" title="Export Full Backup">📦 Backup JSON</button>
               <button class="btn btn-toolbar drawer-tool-btn" id="btn-import-backup" type="button" title="Restore Full Backup">📥 Restore JSON</button>
-              <input type="file" id="input-restore-backup" accept=".json" style="display:none;" />
+              <input type="file" id="input-restore-backup" accept=".json" style="display:none;">
             </div>
             <button class="btn btn-toolbar drawer-full-btn" id="btn-open-sync" type="button">☁️ ღრუბლოვანი სინქრონი (GitHub Gist)…</button>
           </section>
@@ -2918,7 +2928,7 @@
           <label for="input-reset-confirm" class="reset-confirm-label">
             სრული რესეტის ან გასაღებების წაშლის დასადასტურებლად ჩაწერეთ <code>RESET</code>:
           </label>
-          <input type="text" id="input-reset-confirm" class="form-input" placeholder="RESET" autocomplete="off" spellcheck="false" />
+          <input type="text" id="input-reset-confirm" class="form-input" placeholder="RESET" autocomplete="off" spellcheck="false">
         </div>
       </div>
       <div class="modal-footer reset-modal-footer">
@@ -2959,12 +2969,12 @@
   </dialog>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicator_guides.js?v=67"></script>
-  <script src="indicators_engine.js?v=67"></script>
-  <script src="strategy_tester.js?v=67"></script>
-  <script src="chart_engine.js?v=67"></script>
-  <script src="app.js?v=67"></script>
-  <script src="pro_features.js?v=67"></script>
-  <script src="venice_ai.js?v=67"></script>
+  <script src="indicator_guides.js?v=68"></script>
+  <script src="indicators_engine.js?v=68"></script>
+  <script src="strategy_tester.js?v=68"></script>
+  <script src="chart_engine.js?v=68"></script>
+  <script src="app.js?v=68"></script>
+  <script src="pro_features.js?v=68"></script>
+  <script src="venice_ai.js?v=68"></script>
 </body>
 </html>

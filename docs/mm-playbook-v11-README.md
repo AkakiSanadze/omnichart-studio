@@ -74,7 +74,7 @@ Enable **🔒 MM Playbook #11 — Session & Locked Extremes** in the Indicators 
 ## 4. Technical Limitations & Safeguards
 
 1. **TradingView Bar Limit on 15m:** Three years of 24/7 `15m` crypto data equals **~105,120 bars**. Standard TradingView chart buffers load only `5,000` (Free) to `20,000` (Premium) bars (~52–208 days on `15m`). Consequently, an `indicator()` table in TradingView cannot compute a 3-year 15m sample; use the Python validator (or Strategy Deep Backtesting for trade PnL) for full 3-year validation.
-2. **Zero Repaint & Zero Lookahead:** Lock detection requires `N` *subsequent closed bars* (`barstate.isconfirmed` in Pine; causal index iteration in Python/JS) not exceeding the running extreme. Entry occurs strictly at the close of the `N`-th confirming bar.
+2. **Zero Repaint & Zero Lookahead:** Lock detection requires `N` *subsequent closed bars* (`barstate.isconfirmed` in Pine; causal index iteration in Python/JS) not exceeding the running extreme. Entry occurs strictly at the close of the `N`-th confirming bar, while DST-safe `17:00 NY` context (`f_nyDayContext`) handles session rollover fallbacks and dynamic window share (`f_inWindow`).
 3. **Intrabar Tie-Breaking:** When a single candle touches both SL and TP, all engines resolve **conservatively as Stop Loss first** (`SL` before `TP`).
 4. **Hedging vs. Netting in `strategy()`:** Rarely, both a Locked High (Short) and Locked Low (Long) occur before the first trade closes. The Pine `indicator()`, Python validator, and OmniChart HUD track Long and Short fades independently, whereas TradingView `strategy()` (`pyramiding=0`) skips a counter-signal while a position is open.
 

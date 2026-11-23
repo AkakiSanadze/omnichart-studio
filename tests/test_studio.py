@@ -856,7 +856,7 @@ class TestOmniChartStudio(unittest.TestCase):
         hdrs_local = dict(build_cors_headers({"HTTP_ORIGIN": "http://127.0.0.1:8788"}, "POST, OPTIONS", restricted=True))
         self.assertEqual(hdrs_local["Access-Control-Allow-Origin"], "http://127.0.0.1:8788")
         hdrs_evil = dict(build_cors_headers({"HTTP_ORIGIN": "https://evil.example.com"}, "POST, OPTIONS", restricted=True))
-        self.assertNotEqual(hdrs_evil["Access-Control-Allow-Origin"], "https://evil.example.com")
+        self.assertNotIn("Access-Control-Allow-Origin", hdrs_evil)
 
         # Push endpoint SSRF allowlist
         self.assertTrue(is_allowed_push_endpoint("https://fcm.googleapis.com/fcm/send/abc"))

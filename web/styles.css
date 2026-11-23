@@ -807,7 +807,7 @@ body.dark-terminal {
   pointer-events: none;
   user-select: none;
   z-index: 5;
-  max-width: 90%;
+  max-width: calc(100% - 84px);
 }
 
 .chart-legend button,
@@ -817,8 +817,7 @@ body.dark-terminal {
 .legend-main-row,
 .legend-ind-row,
 .legend-ind-actions,
-.legend-ind-actions button,
-.legend-row-clickable {
+.legend-ind-actions button {
   pointer-events: auto;
 }
 
@@ -1567,6 +1566,20 @@ body.dark-terminal {
   position: relative;
 }
 
+@media (min-width: 901px) {
+  .studio-sidebar {
+    transition: width 0.18s ease, opacity 0.15s ease;
+  }
+
+  .studio-sidebar.collapsed {
+    width: 0 !important;
+    min-width: 0 !important;
+    border-left-width: 0 !important;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
 .studio-sidebar.is-resizing {
   user-select: none !important;
   transition: none !important;
@@ -2073,12 +2086,6 @@ dialog.native-modal[open] .modal-box {
   outline-offset: 1px;
 }
 
-
-.modal-box.modal-lg {
-  width: 760px;
-  max-width: 94vw;
-}
-
 .modal-header {
   padding: 0.85rem 1.1rem;
   border-bottom: 1px solid var(--border-color);
@@ -2092,26 +2099,6 @@ dialog.native-modal[open] .modal-box {
   font-size: 1rem;
   font-weight: 700;
   color: var(--text-main);
-}
-
-.modal-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-}
-
-.modal-title-icon {
-  font-size: 1.1rem;
-  font-weight: 800;
-  color: var(--color-accent);
-  background: var(--color-accent-soft);
-  width: 32px;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-sm);
-  flex-shrink: 0;
 }
 
 .modal-subtitle {
@@ -2937,26 +2924,6 @@ body:not([data-theme="light"]) .tag-mtf {
   margin: 0;
 }
 
-/* Theme Switcher Dropdown Menu */
-.theme-menu {
-  width: 280px;
-  max-width: calc(100vw - 16px);
-  max-height: calc(100vh - 60px);
-  overflow-y: auto;
-  padding: 0.45rem;
-}
-
-.theme-menu-header {
-  font-size: 0.72rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  padding: 0.35rem 0.55rem 0.45rem;
-  border-bottom: 1px solid var(--border-color);
-  margin-bottom: 0.35rem;
-  letter-spacing: 0.04em;
-}
-
 .theme-option {
   width: 100%;
   display: flex;
@@ -3484,16 +3451,12 @@ body:not([data-theme="light"]) .tag-mtf {
     justify-content: center;
     font-size: 1rem;
   }
-  .workspaces-dropdown-menu {
-    max-height: 70dvh;
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-  }
   .ws-list {
     max-height: 38dvh;
   }
 
   .sync-group,
+  #btn-toggle-sidebar,
   #btn-fullscreen {
     display: none !important;
   }
@@ -3767,9 +3730,6 @@ body:not([data-theme="light"]) .tag-mtf {
     touch-action: manipulation;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
-  }
-  .modal-box.modal-lg {
-    width: 95vw;
   }
   .ind-card {
     padding: 0.5rem 0.65rem;
@@ -4113,27 +4073,6 @@ html, body {
   -webkit-overflow-scrolling: touch;
 }
 
-/* ==========================================================================
-   Sessions / Workspaces Dropdown
-   ========================================================================== */
-.workspaces-dropdown-menu {
-  position: fixed;
-  min-width: 280px;
-  max-width: 340px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(14px);
-  z-index: 9999;
-  padding: 8px;
-  touch-action: manipulation;
-  pointer-events: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .ws-menu-header {
   display: flex;
   justify-content: space-between;
@@ -4255,32 +4194,6 @@ html, body {
     display: none !important;
   }
 }
-
-.header-tz-select {
-  background: var(--bg-card);
-  border: 1px solid var(--border-color);
-  color: var(--text-muted);
-  font-family: var(--font-sans);
-  font-size: 0.72rem;
-  font-weight: 500;
-  padding: 0.25rem 0.5rem;
-  border-radius: var(--radius-sm);
-  outline: none;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  height: 28px;
-}
-
-.header-tz-select:hover {
-  background: var(--bg-card-hover);
-  border-color: var(--border-highlight);
-  color: var(--text-main);
-}
-
-.header-tz-select:focus {
-  border-color: var(--color-accent);
-}
-
 
 /* ==========================================================================
    Upgraded Pro Order Book
@@ -4523,12 +4436,6 @@ html, body {
 .ob-hover-hud.active-ask {
   background: var(--color-bearish-soft);
   color: #fecaca;
-}
-body[data-theme="light"] .ob-hover-hud.active-bid {
-  color: #047857;
-}
-body[data-theme="light"] .ob-hover-hud.active-ask {
-  color: #b91c1c;
 }
 .ob-hover-hint {
   opacity: 0.78;

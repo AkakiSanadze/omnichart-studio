@@ -14,12 +14,16 @@
   'use strict';
 
   function safeSetItem(key, val) {
-    try {
-      localStorage.setItem(key, val);
-    } catch (_) {}
+    if (OmniProFeatures.app && typeof OmniProFeatures.app.safeSetItem === 'function') {
+      return OmniProFeatures.app.safeSetItem(key, val);
+    }
+    try { localStorage.setItem(key, val); } catch (_) {}
   }
 
   function safeGetJSON(key, fallback) {
+    if (OmniProFeatures.app && typeof OmniProFeatures.app.safeGetJSON === 'function') {
+      return OmniProFeatures.app.safeGetJSON(key, fallback);
+    }
     try {
       const raw = localStorage.getItem(key);
       return raw ? JSON.parse(raw) : fallback;
@@ -54,7 +58,29 @@
       if (abs >= 1000) return n.toFixed(2);
       if (abs >= 1) return n.toFixed(3);
       if (abs >= 0.01) return n.toFixed(4);
-      return n.toFixed(6);
+      if (abs >= 0.0001) return n.toFixed(5);
+      if (abs >= 1e-5) return n.toFixed(8);
+      return n.toFixed(10);
+    },
+
+    formatSymbolPrice(sym, val) {
+      const s = String(sym || '').toUpperCase();
+      if (/^(POLY|PM|KALSHI|KL):/.test(s)) {
+        const n = Number(val);
+        return Number.isFinite(n) ? `${n.toFixed(1)}%` : '--';
+      }
+      const pStr = this.formatPx(val);
+      if (pStr === '--') return '--';
+      if (s.endsWith('.L')) return `${pStr}p`;
+      if (s.endsWith('=X')) {
+        const quote = s.slice(3, 6);
+        if (quote === 'GEL') return `₾${pStr}`;
+        if (quote === 'EUR') return `€${pStr}`;
+        if (quote === 'GBP') return `£${pStr}`;
+        if (quote === 'JPY') return `¥${pStr}`;
+        return pStr;
+      }
+      return `$${pStr}`;
     },
 
     init(app) {
@@ -116,6 +142,15 @@
           const file = e.target.files && e.target.files[0];
           if (!file) return;
 
+          if (file.size > 25 * 1024 * 1024) {
+            this.app?.showToast?.('Backup file is too large (max 25MB)', 'error');
+            return;
+          }
+
+          if (!confirm('აღვადგინოთ სარეზერვო ასლი? მიმდინარე Workspaces, Drawings, Trades და პარამეტრები ჩანაცვლდება.')) {
+            return;
+          }
+
           try {
             btnImportTrigger.disabled = true;
             btnImportTrigger.textContent = '⏳ Restoring...';
@@ -127,12 +162,8 @@
               throw new Error('Invalid JSON file format');
             }
 
-            if (!parsed || typeof parsed !== 'object') {
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
               throw new Error('Backup file must contain a JSON object');
-            }
-
-            if (!confirm('აღვადგინოთ სარეზერვო ასლი? მიმდინარე Workspaces, Drawings, Trades და პარამეტრები ჩანაცვლდება.')) {
-              return;
             }
 
             const resp = await this.app.apiFetch('/api/restore', {
@@ -355,7 +386,7 @@
           container.innerHTML = '<div style="padding: 0.75rem 1rem; color: var(--text-muted); font-size: 0.75rem; text-align: center;">No triggered alerts yet.</div>';
           return;
         }
-        const esc = this.app ? this.app.escapeHtml : (s => String(s));
+        const esc = this.esc.bind(this);
         container.innerHTML = history.slice(0, 20).map(h => `
           <div class="wl-item" style="padding: 6px 8px; font-size: 0.75rem; border-left: 2px solid #f59e0b; margin-bottom: 4px; background: var(--bg-card);">
             <div style="flex: 1; overflow: hidden; text-overflow: ellipsis;">
@@ -485,7 +516,7 @@
           return `
             <tr style="cursor: pointer; border-bottom: 1px solid var(--border-color);" data-sym="${esc(d.symbol)}">
               <td style="font-weight: 700; color: var(--text-main);">${esc(d.symbol)}</td>
-              <td style="font-family: monospace;">$${this.formatPx(d.price)}</td>
+              <td style="font-family: monospace;">${esc(this.formatSymbolPrice(d.symbol, d.price))}</td>
               <td style="color: ${chgColor}; font-weight: 600;" title="Bar change (${esc(tfSelect ? tfSelect.value : '1D')}): ${d.barChg >= 0 ? '+' : ''}${d.barChg.toFixed(2)}%${d.chgIsApprox ? ' (Approx 24h)' : ''}">${chgSign}${d.chg24h.toFixed(2)}%</td>
               <td style="color: ${rsiBadgeColor}; font-weight: 600;">${d.rsi !== null ? d.rsi.toFixed(1) : '--'}</td>
               <td>${emaHtml}</td>
@@ -526,7 +557,7 @@
 
         btnScan.disabled = true;
         btnScan.textContent = '⏳ Scanning...';
-        statusText.textContent = `Scanning ${symbols.length} symbols on ${tf}...`;
+        if (statusText) statusText.textContent = `Scanning ${symbols.length} symbols on ${tf}...`;
         tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">Scanning ${symbols.length} market assets...</td></tr>`;
 
         try {
@@ -558,6 +589,10 @@
                 const data = await resp.json();
                 candles = data.candles;
                 if (Array.isArray(candles) && candles.length >= 15) {
+                  if (screenerCache.size >= 120) {
+                    const oldestKey = screenerCache.keys().next().value;
+                    if (oldestKey !== undefined) screenerCache.delete(oldestKey);
+                  }
                   screenerCache.set(cacheKey, { ts: Date.now(), candles });
                 }
               }
@@ -697,7 +732,7 @@
           lastScannedData = scanned;
 
           renderTable();
-          statusText.textContent = `Scanned ${scanned.length} assets on ${tf}.`;
+          if (statusText) statusText.textContent = `Scanned ${scanned.length} assets on ${tf}.`;
           this.app.playAudioPing('order');
         } finally {
           if (mySeq === scanSeq) {
@@ -822,7 +857,8 @@
         const row = e.target.closest('tr[data-pred-symbol]');
         if (!row) return;
         const sym = row.dataset.predSymbol;
-        const meta = (this._predictionMarkets || []).find(m => m.symbol === sym) || window.OmniPredictionMeta?.[sym];
+        const symUpper = (sym || '').toUpperCase();
+        const meta = (this._predictionMarkets || []).find(m => (m.symbol || '').toUpperCase() === symUpper) || window.OmniPredictionMeta?.[symUpper];
         if (!sym) return;
 
         const action = btn ? btn.dataset.predAction : 'chart';
@@ -835,13 +871,14 @@
           this.updatePredictionControlsState();
           this.app?.showToast?.(`🎲 ჩარტზე გახსნილია: ${meta?.question || sym}`, 'success', 2500);
         } else if (action === 'watch') {
-          const already = (this.app?.state?.watchlist || []).some(w => w.symbol.toUpperCase() === sym.toUpperCase());
+          const already = (this.app?.state?.watchlist || []).some(w => w.symbol.toUpperCase() === symUpper);
           try {
             if (already) {
-              await this.app.apiFetch(`/api/watchlist?symbol=${encodeURIComponent(sym)}`, { method: 'DELETE' });
+              const delResp = await this.app.apiFetch(`/api/watchlist?symbol=${encodeURIComponent(sym)}`, { method: 'DELETE' });
+              if (!delResp.ok) throw new Error(`HTTP ${delResp.status}`);
               this.app.showToast?.(`წაშლილია Watchlist-იდან: ${sym}`, 'info', 1800);
             } else {
-              await this.app.apiFetch('/api/watchlist', {
+              const postResp = await this.app.apiFetch('/api/watchlist', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -851,6 +888,7 @@
                   source: meta?.provider || 'POLYMARKET'
                 })
               });
+              if (!postResp.ok) throw new Error(`HTTP ${postResp.status}`);
               this.app.showToast?.(`⭐ დამატებულია Watchlist-ში: ${sym}`, 'success', 2200);
             }
             await this.app?.loadWatchlist?.();
@@ -890,6 +928,7 @@
         return;
       }
 
+      const mySeq = (this._predReqSeq = (this._predReqSeq || 0) + 1);
       if (btnRefresh) {
         btnRefresh.disabled = true;
         btnRefresh.textContent = '⏳ Loading...';
@@ -904,6 +943,7 @@
         const resp = await this.app.apiFetch(url);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
+        if (mySeq !== this._predReqSeq) return;
         const markets = Array.isArray(data?.markets) ? data.markets : [];
 
         this._predictionMarkets = markets;
@@ -921,11 +961,12 @@
           statusEl.textContent = `ნაპოვნია ${markets.length} / ${total} კონტრაქტი • შკალა: 0–100%`;
         }
       } catch (err) {
+        if (mySeq !== this._predReqSeq) return;
         console.error('Prediction markets load error:', err);
         tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 1.5rem;">⚠️ მონაცემების ჩატვირთვა ვერ მოხერხდა: ${this.esc(err.message)}</td></tr>`;
         if (statusEl) statusEl.textContent = 'ჩატვირთვის შეცდომა';
       } finally {
-        if (btnRefresh) {
+        if (mySeq === this._predReqSeq && btnRefresh) {
           btnRefresh.disabled = false;
           btnRefresh.textContent = '🔄 Refresh';
         }
@@ -1107,9 +1148,11 @@
           for (let i = 27; i >= 0; i--) {
             const d = new Date(now.getTime() - i * 86400000);
             const key = formatTzDate(d);
+            const effOffsetMs = (tzOffsetHours !== null ? tzOffsetHours : (-d.getTimezoneOffset() / 60)) * 3600000;
+            const shiftedDay = new Date(d.getTime() + effOffsetMs);
             days.push({
               date: key,
-              dayName: d.toLocaleDateString(undefined, { weekday: 'short' }),
+              dayName: shiftedDay.toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' }),
               dayNum: Number(key.slice(8, 10)),
               pnl: dailyPnl[key] !== undefined ? dailyPnl[key] : null
             });
@@ -1209,12 +1252,24 @@
 
           const DEFAULT_TAGS = ['Breakout', 'Pullback', 'MeanReversion', 'Scalp', 'Other'];
           const getTradePnl = (t) => Number(t.realized_pnl ?? t.realizedPnl ?? 0);
+          const tzOff = Number.isFinite(Number(window.OmniTimezoneOffsetHours)) ? Number(window.OmniTimezoneOffsetHours) : null;
+          const formatTradeDate = (rawTs) => {
+            if (!rawTs) return '';
+            const dt = new Date(rawTs);
+            if (!isNaN(dt.getTime())) {
+              if (tzOff !== null) {
+                return new Date(dt.getTime() + tzOff * 3600000).toISOString().slice(0, 16).replace('T', ' ');
+              }
+              return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+            }
+            return String(rawTs).slice(0, 16).replace('T', ' ');
+          };
 
           tbody.innerHTML = closedTrades.map(t => {
             const isLong = (t.side || '').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
             const pnl = getTradePnl(t);
             const pnlColor = pnl >= 0 ? '#10b981' : '#ef4444';
-            const dateStr = (t.closed_at || t.closedAt || t.opened_at || t.openedAt || '').slice(0, 16).replace('T', ' ');
+            const dateStr = formatTradeDate(t.closed_at || t.closedAt || t.opened_at || t.openedAt);
             const currentTag = t.setup_tag || t.setupTag || '';
             const currentNotes = t.notes || '';
             const entryP = Number(t.entry_price ?? t.entryPrice);
@@ -1229,8 +1284,8 @@
                 <td style="font-size: 0.72rem; color: var(--text-muted);">${esc(dateStr)}</td>
                 <td style="font-weight: 700; color: var(--text-main);">${esc(t.symbol)}</td>
                 <td><span style="color: ${isLong ? '#10b981' : '#ef4444'}; font-weight: 700;">${isLong ? 'LONG' : 'SHORT'}</span></td>
-                <td style="font-family: monospace;">${Number.isFinite(entryP) ? '$' + this.formatPx(entryP) : '--'}</td>
-                <td style="font-family: monospace;">${Number.isFinite(exitP) ? '$' + this.formatPx(exitP) : '--'}</td>
+                <td style="font-family: monospace;">${Number.isFinite(entryP) ? esc(this.formatSymbolPrice(t.symbol, entryP)) : '--'}</td>
+                <td style="font-family: monospace;">${Number.isFinite(exitP) ? esc(this.formatSymbolPrice(t.symbol, exitP)) : '--'}</td>
                 <td style="color: ${pnlColor}; font-weight: 700; font-family: monospace;">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</td>
                 <td>
                   <select class="form-select journal-tag-select" style="font-size: 0.72rem; padding: 2px 4px; min-width: 105px;">
@@ -1305,10 +1360,10 @@
 
         // Drawing Tools
         { title: 'Tool: Pointer / Pan (Esc)', category: 'Tool', icon: '↖', action: () => this.selectTool('cursor') },
-        { title: 'Tool: Trend Line (T)', category: 'Tool', icon: '╱', action: () => this.selectTool('trendline') },
-        { title: 'Tool: Horizontal Line (H)', category: 'Tool', icon: '―', action: () => this.selectTool('horizontal') },
+        { title: 'Tool: Trend Line (Alt+T)', category: 'Tool', icon: '╱', action: () => this.selectTool('trendline') },
+        { title: 'Tool: Horizontal Line (Alt+H)', category: 'Tool', icon: '―', action: () => this.selectTool('horizontal') },
         { title: 'Tool: Parallel Channel', category: 'Tool', icon: '⫽', action: () => this.selectTool('channel') },
-        { title: 'Tool: Fib Retracement (F)', category: 'Tool', icon: '≡', action: () => this.selectTool('fib') },
+        { title: 'Tool: Fib Retracement (Alt+G)', category: 'Tool', icon: '≡', action: () => this.selectTool('fib') },
         { title: 'Tool: Trend-Based Fib Extension', category: 'Tool', icon: '⇲', action: () => this.selectTool('fibext') },
         { title: 'Tool: Anchored VWAP', category: 'Tool', icon: '⚓', action: () => this.selectTool('avwap') },
         { title: '🩸 Toggle Bloodbath & Tattoo Sentiment Index', category: 'Indicator', icon: '🩸', action: () => document.getElementById('ind-sentiment-extreme')?.click() },
@@ -1473,7 +1528,12 @@
     selectTool(tool) {
       const activePane = this.app.state?.panes[this.app.state.activeSlotIndex];
       if (activePane) {
+        activePane.currentDrawing = null;
+        activePane.waitingForSecondClick = false;
+        activePane.waitingForThirdClick = false;
+        activePane.isSelectingReplayCut = false;
         activePane.activeTool = tool;
+        activePane.render();
         document.querySelectorAll('#drawing-toolbar .tool-btn[data-tool]').forEach(b => {
           b.classList.toggle('active', b.dataset.tool === tool);
         });
@@ -1580,6 +1640,7 @@
           if (this.app.state?.panes) {
             this.app.state.panes.forEach(p => p && p.render());
           }
+          this.renderJournal?.();
           this.app.showToast(`Timezone offset set to UTC${val >= 0 ? '+' : ''}${val}`, 'info');
         });
       }

@@ -22,9 +22,11 @@ from api._common import (
 )
 
 CACHE_TTL = 12 * 3600  # 12h in-memory TTL -> stays well under BGeometrics 15/day limit
+REFRESH_COOLDOWN = 60.0  # minimum seconds between ?refresh=1 upstream hits
 _CACHE_LOCK = threading.Lock()
 _CACHE_DATA = None
 _CACHE_TS = 0.0
+_LAST_REFRESH_TS = 0.0
 
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SNAPSHOT_PATH = os.path.join(_BASE_DIR, "web", "data", "btc_lth_daily.json")
@@ -111,43 +113,163 @@ def _load_snapshot_payload():
     return None
 
 
-def _get_onchain_payload(force_refresh: bool = False):
-    global _CACHE_DATA, _CACHE_TS
+def compute_btc_lth_inflation_metrics(points: list, smooth_days: int = 365, nominal_sma_days: int = 7) -> dict:
+    """Compute Nominal Inflation, inverted LTH Accumulation Rate, and LTH Market Inflation Rate (%)."""
+    if not points:
+        return {"points": [], "summary": None}
+
+    smooth_w = max(7, min(730, int(smooth_days or 365)))
+    nom_w = max(1, min(90, int(nominal_sma_days or 7)))
+    target_sec = smooth_w * 86400
+    min_dt_days = smooth_w * 0.8
+
+    out_points = []
+    issued_buf = []
+    issued_sum = 0.0
+    k_ptr = 0
+
+    for j, pt in enumerate(points):
+        t = int(pt["time"])
+        lth = float(pt["lthSupply"])
+        sup = float(pt["supplyCurrent"])
+        issued = float(pt["btcIssued"])
+
+        issued_buf.append(issued)
+        issued_sum += issued
+        if len(issued_buf) > nom_w:
+            issued_sum -= issued_buf.pop(0)
+        issued_avg = issued_sum / len(issued_buf)
+
+        nominal_pct = (issued_avg * 365.0 / sup) * 100.0 if sup > 0 else None
+
+        target_t = t - target_sec
+        while k_ptr + 1 < j and points[k_ptr + 1]["time"] <= target_t:
+            k_ptr += 1
+
+        lth_accum_pct = None
+        market_inf_pct = None
+        if j > 0 and points[k_ptr]["time"] <= target_t + 2 * 86400:
+            dt_days = (t - points[k_ptr]["time"]) / 86400.0
+            if dt_days >= min_dt_days and sup > 0:
+                ann_delta_lth = ((lth - float(points[k_ptr]["lthSupply"])) / dt_days) * 365.0
+                lth_accum_pct = -(ann_delta_lth / sup) * 100.0
+                if nominal_pct is not None:
+                    market_inf_pct = nominal_pct + lth_accum_pct
+
+        out_points.append({
+            "time": t,
+            "date": pt.get("date", ""),
+            "lthSupply": round(lth, 2),
+            "supplyCurrent": round(sup, 2),
+            "btcIssued": round(issued, 2),
+            "nominalInflationPct": round(nominal_pct, 4) if nominal_pct is not None else None,
+            "lthAccumRatePct": round(lth_accum_pct, 4) if lth_accum_pct is not None else None,
+            "lthMarketInflationPct": round(market_inf_pct, 4) if market_inf_pct is not None else None,
+        })
+
+    latest_valid = next((p for p in reversed(out_points) if p["lthMarketInflationPct"] is not None), out_points[-1])
+    summary = {
+        "date": latest_valid["date"],
+        "lthSupply": latest_valid["lthSupply"],
+        "supplyCurrent": latest_valid["supplyCurrent"],
+        "nominalInflationPct": latest_valid["nominalInflationPct"],
+        "lthAccumRatePct": latest_valid["lthAccumRatePct"],
+        "lthMarketInflationPct": latest_valid["lthMarketInflationPct"],
+        "regime": (
+            "NET_DEFLATION_ACCUMULATION"
+            if (latest_valid["lthMarketInflationPct"] or 0.0) < 0.0
+            else (
+                "LTH_DISTRIBUTION"
+                if (latest_valid["lthMarketInflationPct"] or 0.0) > (latest_valid["nominalInflationPct"] or 0.0)
+                else "NEUTRAL_ABSORPTION"
+            )
+        ),
+    }
+    return {"points": out_points, "summary": summary}
+
+
+def _build_onchain_response(raw_pts: list, source: str, stale: bool, updated_at: int, smooth_days: int, warning: str = None) -> dict:
+    smooth_w = max(7, min(730, int(smooth_days or 365)))
+    computed = compute_btc_lth_inflation_metrics(raw_pts, smooth_days=smooth_w)
+    payload = {
+        "ok": True,
+        "symbol": "BTC",
+        "source": source,
+        "stale": stale,
+        "updatedAt": int(updated_at),
+        "smoothDays": smooth_w,
+        "count": len(computed["points"]),
+        "summary": computed["summary"],
+        "points": computed["points"],
+    }
+    if warning:
+        payload["warning"] = warning
+    return payload
+
+
+def _get_onchain_payload(force_refresh: bool = False, smooth_days: int = 365):
+    global _CACHE_DATA, _CACHE_TS, _LAST_REFRESH_TS
     now = time.time()
+    smooth_w = max(7, min(730, int(smooth_days or 365)))
     with _CACHE_LOCK:
-        if not force_refresh and _CACHE_DATA is not None and (now - _CACHE_TS) < CACHE_TTL:
-            return _CACHE_DATA, 200, "public, max-age=3600, s-maxage=43200, stale-while-revalidate=86400"
+        can_refresh = force_refresh and (now - _LAST_REFRESH_TS) >= REFRESH_COOLDOWN
+        if not can_refresh and _CACHE_DATA is not None and (now - _CACHE_TS) < CACHE_TTL:
+            raw_pts = _CACHE_DATA.get("points") or []
+            if raw_pts:
+                payload = _build_onchain_response(
+                    raw_pts,
+                    _CACHE_DATA.get("source", "BGEOMETRICS"),
+                    bool(_CACHE_DATA.get("stale", False)),
+                    _CACHE_DATA.get("updatedAt", int(now)),
+                    smooth_w,
+                )
+                return payload, 200, "public, max-age=3600, s-maxage=43200, stale-while-revalidate=86400"
+        if can_refresh:
+            _LAST_REFRESH_TS = now
 
     try:
         pts = _fetch_live_bgeometrics()
-        payload = {
-            "ok": True,
-            "symbol": "BTC",
-            "source": "BGEOMETRICS",
-            "stale": False,
-            "updatedAt": int(time.time()),
-            "count": len(pts),
-            "points": pts,
-        }
+        now_int = int(time.time())
         with _CACHE_LOCK:
-            _CACHE_DATA = payload
+            _CACHE_DATA = {"points": pts, "source": "BGEOMETRICS", "stale": False, "updatedAt": now_int}
             _CACHE_TS = time.time()
+        payload = _build_onchain_response(pts, "BGEOMETRICS", False, now_int, smooth_w)
         return payload, 200, "public, max-age=3600, s-maxage=43200, stale-while-revalidate=86400"
     except Exception as exc:
         with _CACHE_LOCK:
-            if _CACHE_DATA is not None:
-                stale_payload = dict(_CACHE_DATA)
-                stale_payload["stale"] = True
-                stale_payload["source"] = "BGEOMETRICS_STALE_CACHE"
-                stale_payload["warning"] = str(exc)
-                return stale_payload, 200, "public, max-age=300, s-maxage=600"
+            if _CACHE_DATA is not None and _CACHE_DATA.get("points"):
+                payload = _build_onchain_response(
+                    _CACHE_DATA["points"],
+                    "BGEOMETRICS_STALE_CACHE",
+                    True,
+                    _CACHE_DATA.get("updatedAt", int(time.time())),
+                    smooth_w,
+                    warning=str(exc),
+                )
+                return payload, 200, "public, max-age=300, s-maxage=600"
 
         snap = _load_snapshot_payload()
-        if snap is not None:
-            snap["warning"] = str(exc)
-            return snap, 200, "public, max-age=300, s-maxage=600"
+        if snap is not None and snap.get("points"):
+            payload = _build_onchain_response(
+                snap["points"],
+                "BGEOMETRICS_SNAPSHOT",
+                True,
+                snap.get("updatedAt", int(time.time())),
+                smooth_w,
+                warning=str(exc),
+            )
+            return payload, 200, "public, max-age=300, s-maxage=600"
 
-        return {"ok": False, "symbol": "BTC", "source": "UNAVAILABLE", "points": [], "error": str(exc)}, 502, "no-store"
+        return {
+            "ok": False,
+            "symbol": "BTC",
+            "source": "UNAVAILABLE",
+            "smoothDays": smooth_w,
+            "count": 0,
+            "summary": None,
+            "points": [],
+            "error": str(exc),
+        }, 502, "no-store"
 
 
 def app(environ, start_response):
@@ -162,7 +284,18 @@ def app(environ, start_response):
 
     qs = urllib.parse.parse_qs(environ.get("QUERY_STRING", ""))
     refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
-    payload, status, cache_ctrl = _get_onchain_payload(force_refresh=refresh)
+    try:
+        smooth_days = int(qs.get("smoothDays", ["365"])[0])
+    except (TypeError, ValueError):
+        return wsgi_json_response(
+            start_response,
+            400,
+            {"ok": False, "error": "Invalid smoothDays parameter"},
+            cors_headers=cors_headers,
+            extra_headers=[("Cache-Control", "no-store")],
+            head_only=(method == "HEAD"),
+        )
+    payload, status, cache_ctrl = _get_onchain_payload(force_refresh=refresh, smooth_days=smooth_days)
 
     return wsgi_json_response(
         start_response,
@@ -170,4 +303,5 @@ def app(environ, start_response):
         payload,
         cors_headers=cors_headers,
         extra_headers=[("Cache-Control", cache_ctrl)],
+        head_only=(method == "HEAD"),
     )

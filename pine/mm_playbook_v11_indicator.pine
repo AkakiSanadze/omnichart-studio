@@ -95,16 +95,17 @@ f_nyDayContext(string tz, int rollHr) =>
     int nyDow = dayofweek(time, tz)
     int hhmm  = nyHr * 100 + nyMin
 
-    // Base timestamp of current NY calendar date at rollHr:00
     int todayRollTs = timestamp(tz, nyYr, nyMo, nyDy, rollHr, 0)
-    int dayStartTs  = nyHr >= rollHr ? todayRollTs : todayRollTs - 86400000
-    // Shift by 12h after dayStartTs to resolve exact trading-day calendar date safely across DST
-    int midTs       = dayStartTs + 43200000
-    int tdYr        = year(midTs, tz)
-    int tdMo        = month(midTs, tz)
-    int tdDy        = dayofmonth(midTs, tz)
-    int dayKey      = tdYr * 10000 + tdMo * 100 + tdDy
-    int dayEndTs    = timestamp(tz, tdYr, tdMo, tdDy, rollHr, 0)
+    int dayStartTs  = todayRollTs
+    if nyHr < rollHr
+        int prevMid = timestamp(tz, nyYr, nyMo, nyDy, 12, 0) - 86400000
+        dayStartTs := timestamp(tz, year(prevMid, tz), month(prevMid, tz), dayofmonth(prevMid, tz), rollHr, 0)
+    int nextMid = timestamp(tz, year(dayStartTs, tz), month(dayStartTs, tz), dayofmonth(dayStartTs, tz), 12, 0) + 86400000
+    int tdYr    = year(nextMid, tz)
+    int tdMo    = month(nextMid, tz)
+    int tdDy    = dayofmonth(nextMid, tz)
+    int dayKey  = tdYr * 10000 + tdMo * 100 + tdDy
+    int dayEndTs = timestamp(tz, tdYr, tdMo, tdDy, rollHr, 0)
 
     // Trading day date == Saturday (Fri 17:00->Sat 17:00) or Sunday (Sat 17:00->Sun 17:00)
     bool isWkndExact = nyHr >= rollHr ? (nyDow == dayofweek.friday or nyDow == dayofweek.saturday) : (nyDow == dayofweek.saturday or nyDow == dayofweek.sunday)
@@ -149,7 +150,7 @@ f_stepTrade(ActiveTrade tr, float barHigh, float barLow, float barClose, bool dr
                 if not na(tr.entryLine)
                     line.set_x2(tr.entryLine, bar_index)
             if drawMarkers
-                string txt = outcome == "TP" ? ("+1R") : ("-1R")
+                string txt = outcome == "TP" ? ("+" + str.tostring(i_targetR, "#.##") + "R") : ("-1R")
                 color col  = outcome == "TP" ? color.new(#10b981, 0) : color.new(#ef4444, 0)
                 float yPos = outcome == "TP" ? tr.tpPrice : tr.slPrice
                 string sty = (tr.dir == -1 and outcome == "SL") or (tr.dir == 1 and outcome == "TP") ? label.style_label_down : label.style_label_up
@@ -289,6 +290,15 @@ bool evTpHit    = false
 bool evSessOpen = false
 bool evSessClose = false
 
+// Per-day buffered trade records (committed only if dayComplete)
+var string[] dayLockOut  = array.new_string(0)
+var float[]  dayLockR    = array.new_float(0)
+var bool[]   dayLockInW  = array.new_bool(0)
+var string[] dayNwOut    = array.new_string(0)
+var float[]  dayNwR      = array.new_float(0)
+var string[] dayRandOut  = array.new_string(0)
+var float[]  dayRandR    = array.new_float(0)
+
 if barstate.isconfirmed
     // --- A. Trading Day Rollover (17:00 NY) ---
     if dayKey != curDayKey
@@ -297,29 +307,47 @@ if barstate.isconfirmed
             // Close any open trades at previous bar close (17:00 NY exit)
             [cS, oS, rS] = f_closeTradeAtRollover(trShort, close[1], bar_index - 1, i_showLines, i_showMarks)
             if cS
-                f_recordTrade(stLocked, oS, rS)
-                f_recordTrade(trShort.inWindow ? stInside : stOutside, oS, rS)
-                array.push(allTradeR, rS)
+                array.push(dayLockOut, oS)
+                array.push(dayLockR, rS)
+                array.push(dayLockInW, trShort.inWindow)
             [cL, oL, rL] = f_closeTradeAtRollover(trLong, close[1], bar_index - 1, i_showLines, i_showMarks)
             if cL
-                f_recordTrade(stLocked, oL, rL)
-                f_recordTrade(trLong.inWindow ? stInside : stOutside, oL, rL)
-                array.push(allTradeR, rL)
+                array.push(dayLockOut, oL)
+                array.push(dayLockR, rL)
+                array.push(dayLockInW, trLong.inWindow)
             [cNWS, oNWS, rNWS] = f_closeTradeAtRollover(trNWShort, close[1], bar_index - 1, false, false)
             if cNWS
-                f_recordTrade(stNoWait, oNWS, rNWS)
+                array.push(dayNwOut, oNWS)
+                array.push(dayNwR, rNWS)
             [cNWL, oNWL, rNWL] = f_closeTradeAtRollover(trNWLong, close[1], bar_index - 1, false, false)
             if cNWL
-                f_recordTrade(stNoWait, oNWL, rNWL)
+                array.push(dayNwOut, oNWL)
+                array.push(dayNwR, rNWL)
             [cR, oR, rR] = f_closeTradeAtRollover(trRand, close[1], bar_index - 1, false, false)
             if cR
-                f_recordTrade(stRandom, oR, rR)
+                array.push(dayRandOut, oR)
+                array.push(dayRandR, rR)
 
             bool dayComplete = not i_exclPart or (curDayBarCount >= curDayExpBars)
             if dayComplete
                 totValidDays += 1
                 cumTotalVol  += curDayVol
                 cumWinVol    += curDayWinVol
+                // Commit buffered day trades only for complete trading days
+                if array.size(dayLockOut) > 0
+                    for ti = 0 to array.size(dayLockOut) - 1
+                        string lo = array.get(dayLockOut, ti)
+                        float  lr = array.get(dayLockR, ti)
+                        bool   lw = array.get(dayLockInW, ti)
+                        f_recordTrade(stLocked, lo, lr)
+                        f_recordTrade(lw ? stInside : stOutside, lo, lr)
+                        array.push(allTradeR, lr)
+                if array.size(dayNwOut) > 0
+                    for ti = 0 to array.size(dayNwOut) - 1
+                        f_recordTrade(stNoWait, array.get(dayNwOut, ti), array.get(dayNwR, ti))
+                if array.size(dayRandOut) > 0
+                    for ti = 0 to array.size(dayRandOut) - 1
+                        f_recordTrade(stRandom, array.get(dayRandOut, ti), array.get(dayRandR, ti))
                 // Record daily extremes
                 array.set(hourlyExtCounts, curDayHighHr, array.get(hourlyExtCounts, curDayHighHr) + 1)
                 array.set(hourlyExtCounts, curDayLowHr,  array.get(hourlyExtCounts, curDayLowHr)  + 1)
@@ -363,6 +391,13 @@ if barstate.isconfirmed
                 totExclDays += 1
 
         // Reset state for new trading day
+        array.clear(dayLockOut)
+        array.clear(dayLockR)
+        array.clear(dayLockInW)
+        array.clear(dayNwOut)
+        array.clear(dayNwR)
+        array.clear(dayRandOut)
+        array.clear(dayRandR)
         curDayKey      := dayKey
         curDayValid    := not (i_exclWknd and isWknd)
         curDayExpBars  := math.max(1, int(math.round((dayEndTs - dayStartTs) / (tfSec * 1000.0))))
@@ -436,29 +471,32 @@ if barstate.isconfirmed
         // Step active trades first (bars strictly after entry)
         [clS, outS, rValS] = f_stepTrade(trShort, high, low, close, i_showLines, i_showMarks)
         if clS
-            f_recordTrade(stLocked, outS, rValS)
-            f_recordTrade(trShort.inWindow ? stInside : stOutside, outS, rValS)
-            array.push(allTradeR, rValS)
+            array.push(dayLockOut, outS)
+            array.push(dayLockR, rValS)
+            array.push(dayLockInW, trShort.inWindow)
             evSlHit := evSlHit or (outS == "SL")
             evTpHit := evTpHit or (outS == "TP")
 
         [clL, outL, rValL] = f_stepTrade(trLong, high, low, close, i_showLines, i_showMarks)
         if clL
-            f_recordTrade(stLocked, outL, rValL)
-            f_recordTrade(trLong.inWindow ? stInside : stOutside, outL, rValL)
-            array.push(allTradeR, rValL)
+            array.push(dayLockOut, outL)
+            array.push(dayLockR, rValL)
+            array.push(dayLockInW, trLong.inWindow)
             evSlHit := evSlHit or (outL == "SL")
             evTpHit := evTpHit or (outL == "TP")
 
         [clNWS, outNWS, rNWS] = f_stepTrade(trNWShort, high, low, close, false, false)
         if clNWS
-            f_recordTrade(stNoWait, outNWS, rNWS)
+            array.push(dayNwOut, outNWS)
+            array.push(dayNwR, rNWS)
         [clNWL, outNWL, rNWL] = f_stepTrade(trNWLong, high, low, close, false, false)
         if clNWL
-            f_recordTrade(stNoWait, outNWL, rNWL)
+            array.push(dayNwOut, outNWL)
+            array.push(dayNwR, rNWL)
         [clR, outR, rRand] = f_stepTrade(trRand, high, low, close, false, false)
         if clR
-            f_recordTrade(stRandom, outR, rRand)
+            array.push(dayRandOut, outR)
+            array.push(dayRandR, rRand)
 
         // Survival breach check for already-locked extremes today
         if s30HiDone and high > s30HiPx
@@ -613,19 +651,26 @@ if barstate.islast
                 else if k >= halfN and rv > 0
                     w2 += 1
 
-        // Average rank of 9 window hours out of 24
-        int[] winHrs = array.from(20, 21, 22, 2, 3, 4, 8, 9, 10)
+        // Average rank of active session window hours out of 24
+        int[] winHrs = array.new_int(0)
+        for h = 0 to 23
+            int hHHMM = h * 100
+            if f_inWindow(hHHMM, i_asiaS, i_asiaE) or f_inWindow(hHHMM, i_lonS, i_lonE) or f_inWindow(hHHMM, i_nyS, i_nyE)
+                array.push(winHrs, h)
         float sumRank = 0.0
-        for wi = 0 to array.size(winHrs) - 1
-            int hTarget = array.get(winHrs, wi)
-            int cTarget = array.get(hourlyExtCounts, hTarget)
-            int rnk = 1
-            for hOther = 0 to 23
-                int cOther = array.get(hourlyExtCounts, hOther)
-                if cOther > cTarget or (cOther == cTarget and hOther < hTarget)
-                    rnk += 1
-            sumRank += rnk
-        float avgRank24 = sumRank / 9.0
+        int winHrCount = math.max(1, array.size(winHrs))
+        if array.size(winHrs) > 0
+            for wi = 0 to array.size(winHrs) - 1
+                int hTarget = array.get(winHrs, wi)
+                int cTarget = array.get(hourlyExtCounts, hTarget)
+                int rnk = 1
+                for hOther = 0 to 23
+                    int cOther = array.get(hourlyExtCounts, hOther)
+                    if cOther > cTarget or (cOther == cTarget and hOther < hTarget)
+                        rnk += 1
+                sumRank += rnk
+        float avgRank24 = sumRank / winHrCount
+        float timeSharePct = winHrCount * 100.0 / 24.0
 
         table.cell(tbl, 0, 0, "MM Playbook #11 (" + str.tostring(i_lockMin) + "m)", text_color=color.white, text_size=size.small, bgcolor=color.new(#1e293b, 0))
         table.cell(tbl, 1, 0, "Value", text_color=color.new(#94a3b8, 0), text_size=size.small, bgcolor=color.new(#1e293b, 0))
@@ -637,7 +682,7 @@ if barstate.islast
 
         table.cell(tbl, 0, 2, "Extremes in Windows", text_color=color.white, text_size=size.tiny)
         table.cell(tbl, 1, 2, str.tostring(extInWinTot) + " (" + f_fmtPct(extInWinTot, totExt) + ")", text_color=color.new(#f59e0b, 0), text_size=size.tiny)
-        table.cell(tbl, 2, 2, "Time share: 37.5%", text_color=color.new(#94a3b8, 0), text_size=size.tiny)
+        table.cell(tbl, 2, 2, "Time share: " + str.tostring(timeSharePct, "#.1") + "%", text_color=color.new(#94a3b8, 0), text_size=size.tiny)
 
         table.cell(tbl, 0, 3, "Asia / London / NY", text_color=color.white, text_size=size.tiny)
         table.cell(tbl, 1, 3, str.tostring(asiaExt) + " / " + str.tostring(lonExt) + " / " + str.tostring(nyExt), text_color=color.white, text_size=size.tiny)
@@ -693,7 +738,7 @@ if barstate.islast
 
         for h = 0 to 23
             int cnt = array.get(hourlyExtCounts, h)
-            bool isWinHr = (h >= 20 and h <= 22) or (h >= 2 and h <= 4) or (h >= 8 and h <= 10)
+            bool isWinHr = f_inWindow(h * 100, i_asiaS, i_asiaE) or f_inWindow(h * 100, i_lonS, i_lonE) or f_inWindow(h * 100, i_nyS, i_nyE)
             int barsLen = int(math.round(cnt * 8.0 / maxH))
             string barStr = ""
             if barsLen > 0

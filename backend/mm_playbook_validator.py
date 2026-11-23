@@ -13,8 +13,6 @@ Strictly causal (bar-close only, zero lookahead) and DST-aware via zoneinfo
 ("America/New_York"). Intended strictly as a statistical measurement tool.
 """
 
-from __future__ import annotations
-
 import argparse
 import concurrent.futures
 import datetime as dt
@@ -80,7 +78,9 @@ def _http_get_json(url: str, timeout: float = 10.0):
 
 
 def _init_cache_db(db_path: str) -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    db_dir = os.path.dirname(db_path)
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
     conn = sqlite3.connect(db_path)
     conn.execute(
         """
@@ -94,18 +94,6 @@ def _init_cache_db(db_path: str) -> sqlite3.Connection:
             close REAL NOT NULL,
             volume REAL NOT NULL,
             PRIMARY KEY (symbol, tf, open_time)
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS fetch_ranges (
-            symbol TEXT NOT NULL,
-            tf TEXT NOT NULL,
-            start_ts INTEGER NOT NULL,
-            end_ts INTEGER NOT NULL,
-            fetched_at INTEGER NOT NULL,
-            PRIMARY KEY (symbol, tf, start_ts, end_ts)
         )
         """
     )
@@ -149,7 +137,7 @@ def _fetch_binance_chunk(symbol: str, tf: str, start_ms: int, end_ms: int) -> li
         f"&start={start_ms}&end={end_ms}&limit=1000"
     )
     res = _http_get_json(b_url, timeout=12.0)
-    rows = res.get("result", {}).get("list", [])
+    rows = ((res or {}).get("result") or {}).get("list") or []
     out = []
     for k in reversed(rows):
         out.append((
@@ -216,43 +204,42 @@ def fetch_historical_klines(
                 need_fetch = True
 
         if need_fetch:
-            # Chunk into 1000-candle windows
+            # Chunk into 1000-candle windows, skipping windows already cached unless refresh=True
             chunk_span = 1000 * step
             windows = []
             cur = start_ts
             while cur <= end_ts:
                 w_end = min(end_ts, cur + chunk_span - step)
+                if not refresh:
+                    w_cnt = conn.execute(
+                        "SELECT COUNT(*) FROM klines_cache WHERE symbol = ? AND tf = ? AND open_time >= ? AND open_time <= ?",
+                        (sym, tf, cur, w_end),
+                    ).fetchone()[0]
+                    expected_w = max(1, (w_end - cur) // step + 1)
+                    if w_cnt >= expected_w * 0.98:
+                        cur += chunk_span
+                        continue
                 windows.append((cur * 1000, w_end * 1000 + (step * 1000 - 1)))
                 cur += chunk_span
 
-            rows_to_insert: list[tuple] = []
-            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-                futures = [
-                    pool.submit(_fetch_binance_chunk, sym, tf, w_s, w_e)
-                    for (w_s, w_e) in windows
-                ]
-                for fut in concurrent.futures.as_completed(futures):
-                    chunk_rows = fut.result()
-                    if chunk_rows:
-                        rows_to_insert.extend(chunk_rows)
-
-            if rows_to_insert:
-                conn.executemany(
-                    """
-                    INSERT OR REPLACE INTO klines_cache
-                    (symbol, tf, open_time, open, high, low, close, volume)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    rows_to_insert,
-                )
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO fetch_ranges (symbol, tf, start_ts, end_ts, fetched_at)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (sym, tf, start_ts, end_ts, int(time.time())),
-                )
-                conn.commit()
+            if windows:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                    futures = [
+                        pool.submit(_fetch_binance_chunk, sym, tf, w_s, w_e)
+                        for (w_s, w_e) in windows
+                    ]
+                    for fut in concurrent.futures.as_completed(futures):
+                        chunk_rows = fut.result()
+                        if chunk_rows:
+                            conn.executemany(
+                                """
+                                INSERT OR REPLACE INTO klines_cache
+                                (symbol, tf, open_time, open, high, low, close, volume)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                chunk_rows,
+                            )
+                            conn.commit()
 
         cursor = conn.execute(
             """
@@ -515,7 +502,7 @@ def analyze_mm_playbook(
     # 3. Lock Detection, Trade Simulation, Benchmarks & Survival
     lock_bars = max(1, round(lock_minutes / tf_min))
     survival_horizons = [30, 60, 90]
-    survival_bars = {m: max(1, round(m / tf_min)) for m in survival_horizons}
+    survival_bars = {m: (m // tf_min if (m >= tf_min and m % tf_min == 0) else None) for m in survival_horizons}
     survival_stats = {m: {"total": 0, "survived": 0} for m in survival_horizons}
 
     locked_trades: list[dict] = []
@@ -628,6 +615,8 @@ def analyze_mm_playbook(
             # Check survival lock emission for 30/60/90
             for m in survival_horizons:
                 lb = survival_bars[m]
+                if lb is None:
+                    continue
                 st = surv_done[m]
                 if not st["hi_done"] and bars_since_high == lb:
                     elig = b["in_lock_window"] if lock_window_mode == "confirm_bar" else day_bars[run_high_idx]["in_lock_window"]
@@ -682,6 +671,8 @@ def analyze_mm_playbook(
 
         # Record survival to 17:00 NY
         for m in survival_horizons:
+            if survival_bars[m] is None:
+                continue
             st = surv_done[m]
             if st["hi_done"]:
                 survival_stats[m]["total"] += 1
@@ -744,6 +735,14 @@ def analyze_mm_playbook(
 
     survival_out = {}
     for m in survival_horizons:
+        if survival_bars[m] is None:
+            survival_out[str(m)] = {
+                "total": 0,
+                "survived": 0,
+                "rate_pct": None,
+                "note": f"not_supported_on_{tf}",
+            }
+            continue
         tot = survival_stats[m]["total"]
         sur = survival_stats[m]["survived"]
         survival_out[str(m)] = {
@@ -931,24 +930,13 @@ def _parse_date_to_ts(date_str: str | None) -> int | None:
     return int(d.timestamp())
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Market Maker Playbook #11 — 3-Year Statistical Validator")
-    parser.add_argument("--symbols", default="BTCUSDT,ETHUSDT", help="Comma-separated symbols (default: BTCUSDT,ETHUSDT)")
-    parser.add_argument("--tf", default="15m", choices=["15m", "1h"], help="Timeframe (default: 15m)")
-    parser.add_argument("--years", type=float, default=3.0, help="Rolling years when --start is omitted (default: 3.0)")
-    parser.add_argument("--start", default=None, help="Optional UTC start date YYYY-MM-DD")
-    parser.add_argument("--end", default=None, help="Optional UTC end date YYYY-MM-DD")
-    parser.add_argument("--lock-minutes", type=int, default=60, choices=[30, 60, 90], help="Lock duration in minutes")
-    parser.add_argument("--target-r", type=float, default=1.0, help="Target R multiple (default: 1.0)")
-    parser.add_argument("--lock-window-mode", default="confirm_bar", choices=["confirm_bar", "extreme_bar"])
-    parser.add_argument("--seed", type=int, default=42, help="PRNG seed for random benchmark")
-    parser.add_argument("--refresh", action="store_true", help="Force re-fetch from Binance API")
-    parser.add_argument("--json", action="store_true", help="Print JSON output")
-    args = parser.parse_args()
-
+def run_mm_playbook_cli(args: argparse.Namespace) -> None:
     start_ts = _parse_date_to_ts(args.start)
     end_ts = _parse_date_to_ts(args.end)
-    symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
+    symbols = [s.strip().upper() for s in (args.symbols or "").split(",") if s.strip()]
+    if not symbols:
+        print("Error: --symbols must contain at least one symbol (e.g. BTCUSDT)", file=sys.stderr)
+        sys.exit(2)
 
     results = {}
     for sym in symbols:
@@ -978,6 +966,23 @@ def main():
         print(json.dumps({"results": results, "validation_comparison": comparison}, indent=2))
     else:
         print(format_markdown_report(results, comparison))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Market Maker Playbook #11 — 3-Year Statistical Validator")
+    parser.add_argument("--symbols", default="BTCUSDT,ETHUSDT", help="Comma-separated symbols (default: BTCUSDT,ETHUSDT)")
+    parser.add_argument("--tf", default="15m", choices=["15m", "1h"], help="Timeframe (default: 15m)")
+    parser.add_argument("--years", type=float, default=3.0, help="Rolling years when --start is omitted (default: 3.0)")
+    parser.add_argument("--start", default=None, help="Optional UTC start date YYYY-MM-DD")
+    parser.add_argument("--end", default=None, help="Optional UTC end date YYYY-MM-DD")
+    parser.add_argument("--lock-minutes", type=int, default=60, choices=[30, 60, 90], help="Lock duration in minutes")
+    parser.add_argument("--target-r", type=float, default=1.0, help="Target R multiple (default: 1.0)")
+    parser.add_argument("--lock-window-mode", default="confirm_bar", choices=["confirm_bar", "extreme_bar"])
+    parser.add_argument("--seed", type=int, default=42, help="PRNG seed for random benchmark")
+    parser.add_argument("--refresh", action="store_true", help="Force re-fetch from Binance API")
+    parser.add_argument("--json", action="store_true", help="Print JSON output")
+    args = parser.parse_args()
+    run_mm_playbook_cli(args)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
 
@@ -49,7 +50,8 @@ from api.predictions import (
     get_prediction_confluence,
 )
 
-SERVER_BASE_URL = (os.environ.get("OMNICHART_SERVER_URL") or "http://127.0.0.1:8788").rstrip("/")
+_DEFAULT_PORT = os.environ.get("OMNICHART_PORT") or "8788"
+SERVER_BASE_URL = (os.environ.get("OMNICHART_SERVER_URL") or f"http://127.0.0.1:{_DEFAULT_PORT}").rstrip("/")
 
 BUILTIN_AI_PROMPTS = {
     "full_setup": "Perform a comprehensive technical analysis with key support/resistance levels, market structure, and a structured trade setup.",
@@ -95,6 +97,13 @@ def server_request(path: str, method: str = "GET", data: Optional[Dict[str, Any]
             kwargs["context"] = _get_ssl_context()
         with urllib.request.urlopen(req, **kwargs) as resp:
             return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            err_body = json.loads(e.read().decode("utf-8"))
+            err_msg = err_body.get("error") or str(e)
+        except Exception:
+            err_msg = str(e)
+        return {"_http_error": e.code, "error": err_msg}
     except Exception:
         return None
 
@@ -441,7 +450,7 @@ def cmd_market(args: argparse.Namespace):
                 print(f"  O={c['open']:<10} H={c['high']:<10} L={c['low']:<10} C={c['close']:<10} V={c.get('volume', 0):<10}")
 
     elif action == "orderbook":
-        ob_limit = max(1, min(1000, int(args.limit if args.limit is not None else 20)))
+        ob_limit = max(1, min(1000, int(args.limit)))
         res = get_orderbook_walls(symbol=symbol, limit=ob_limit)
         if args.json:
             print(json.dumps(res, indent=2, ensure_ascii=False))
@@ -587,16 +596,30 @@ def cmd_market(args: argparse.Namespace):
             meta = res.get("meta") or {}
             cur = res.get("current") or {}
             cur_code = res.get("currency") or "USD"
+            comp_name = meta.get("shortName") or meta.get("name") or symbol
+            dcf_val = cur.get("dcfFairValue") if cur.get("dcfFairValue") is not None else cur.get("dcfValue", "--")
+            px = cur.get("price")
+            fair = cur.get("compositeFairValue")
+            verdict = cur.get("verdict")
+            if verdict is None and isinstance(px, (int, float)) and isinstance(fair, (int, float)) and fair > 0:
+                mos_pct = ((fair - px) / fair) * 100.0
+                verdict = "UNDERVALUED" if mos_pct >= 15.0 else ("OVERVALUED" if mos_pct <= -15.0 else "FAIR")
+            graham_prod = cur.get("grahamProduct")
+            if graham_prod is None and isinstance(cur.get("pe"), (int, float)) and isinstance(cur.get("pb"), (int, float)):
+                graham_prod = round(cur["pe"] * cur["pb"], 2)
+            fcf_yield = cur.get("fcfYieldPct")
+            if fcf_yield is None and isinstance(cur.get("fcfPerShareTtm"), (int, float)) and isinstance(px, (int, float)) and px > 0:
+                fcf_yield = round((cur["fcfPerShareTtm"] / px) * 100.0, 2)
             print(f"\n=======================================================")
-            print(f"🏛️ Warren Buffett Fundamentals: {symbol} ({meta.get('name', symbol)})")
+            print(f"🏛️ Warren Buffett Fundamentals: {symbol} ({comp_name})")
             print(f"   Sector: {meta.get('sector', '--')} | Currency: {cur_code} | Source: {res.get('source')}")
             print("=======================================================")
             print(f"Price            : {cur.get('price', '--')} {cur_code}")
-            print(f"Intrinsic Value  : {cur.get('compositeFairValue', '--')} {cur_code} (Verdict: {cur.get('verdict', '--')})")
-            print(f"Graham Number    : {cur.get('grahamNumber', '--')} {cur_code} | DCF: {cur.get('dcfValue', '--')} {cur_code}")
-            print(f"Valuation Multiples: P/E={cur.get('pe', '--')} | P/B={cur.get('pb', '--')} | P/FCF={cur.get('pfcf', '--')} | Graham(PE×PB)={cur.get('grahamProduct', '--')}")
+            print(f"Intrinsic Value  : {cur.get('compositeFairValue', '--')} {cur_code} (Verdict: {verdict or '--'})")
+            print(f"Graham Number    : {cur.get('grahamNumber', '--')} {cur_code} | DCF: {dcf_val} {cur_code}")
+            print(f"Valuation Multiples: P/E={cur.get('pe', '--')} | P/B={cur.get('pb', '--')} | P/FCF={cur.get('pfcf', '--')} | Graham(PE×PB)={graham_prod if graham_prod is not None else '--'}")
             print(f"Quality & Moat   : Moat={cur.get('moatScore', '--')}/100 | Piotroski F-Score={cur.get('piotroskiFScore', '--')}/9")
-            print(f"Profitability    : ROE={cur.get('roePct', '--')}% | FCF Yield={cur.get('fcfYieldPct', '--')}% | D/E={cur.get('debtToEquity', '--')}")
+            print(f"Profitability    : ROE={cur.get('roePct', '--')}% | FCF Yield={fcf_yield if fcf_yield is not None else '--'}% | D/E={cur.get('debtToEquity', '--')}")
             print("=======================================================\n")
 
     elif action == "macro-buffett":
@@ -627,6 +650,9 @@ def cmd_chart(args: argparse.Namespace):
         sym = (args.symbol or "BTCUSDT").upper().strip()
         tf = args.tf or "1h"
         pane = args.pane if args.pane is not None else 0
+        if pane < 0 or pane > 3:
+            print(f"Error: --pane must be between 0 and 3 (got {pane})", file=sys.stderr)
+            sys.exit(2)
 
         # 1. Update in SQLite workspace
         workspaces = get_workspaces()
@@ -657,6 +683,9 @@ def cmd_chart(args: argparse.Namespace):
     elif action == "style":
         ct = args.style_type
         pane_target = getattr(args, "pane", None)
+        if pane_target is not None and (pane_target < 0 or pane_target > 3):
+            print(f"Error: --pane must be between 0 and 3 (got {pane_target})", file=sys.stderr)
+            sys.exit(2)
         workspaces = get_workspaces()
         if workspaces:
             active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0])
@@ -665,9 +694,7 @@ def cmd_chart(args: argparse.Namespace):
                 if pane_target is None or p.get("paneIndex") == pane_target:
                     p["chartType"] = ct
             save_workspace(active_ws)
-        cmd_params = {"chartType": ct}
-        if pane_target is not None:
-            cmd_params["pane"] = pane_target
+        cmd_params = {"chartType": ct, "pane": pane_target if pane_target is not None else "all"}
         sent = send_browser_command("SET_CHART_TYPE", cmd_params)
         print(f"Set chart style to {ct} -> {'Live browser updated ✅' if sent else 'Saved to DB'}")
 
@@ -675,6 +702,9 @@ def cmd_chart(args: argparse.Namespace):
         ind_type = args.indicator_type.upper().strip()
         enable = not args.off
         pane_idx = args.pane if args.pane is not None else 0
+        if pane_idx < 0 or pane_idx > 3:
+            print(f"Error: --pane must be between 0 and 3 (got {pane_idx})", file=sys.stderr)
+            sys.exit(2)
         subpane_types = {
             "RSI", "STOCH", "STOCH_RSI", "KDJ", "MACD", "CCI", "WILLIAMS_R", "ADX",
             "ATR", "MFI", "AO", "CMF", "OBV", "SENTIMENT_EXTREME", "ADAPT_EFV",
@@ -722,7 +752,16 @@ def cmd_chart(args: argparse.Namespace):
             },
             "BTC_LTH_INFLATION": {
                 "smoothDays": 365, "nominalSmaDays": 7, "showNominal": True, "showAccum": False,
+                "color": "#f7931a",
             },
+            "APEX_CYCLE": {
+                "cycleLen": 14, "smoothLen": 5, "showZones": True, "showStatsHud": True,
+            },
+            "BTC_MACD_TRAIL": {"fast": 12, "slow": 26, "signal": 9, "trailPct": 3.0},
+            "BTC_OBV_TREND": {"emaLen": 18, "trailPct": 3.0},
+            "BTC_SMA50_CROSS": {"smaLen": 50, "trailPct": 3.0},
+            "SENTIMENT_EXTREME": {"period": 14, "overbought": 80, "oversold": 20},
+            "HALVING_PROFIT": {"showZones": True, "showLabels": True},
             "BUFFETT_VALUE": {
                 "model": "adaptive", "marginOfSafetyPct": 25, "overvaluedPct": 35,
                 "requireQualityGuard": True, "requireTechConfirm": True,
@@ -780,6 +819,14 @@ def cmd_chart(args: argparse.Namespace):
         sym = (args.symbol or "BTCUSDT").upper().strip()
         drw_type = args.draw_type.lower()
         p1 = float(args.price)
+        if not math.isfinite(p1) or p1 <= 0:
+            print(f"Error: --price must be a finite positive number (got {args.price})", file=sys.stderr)
+            sys.exit(2)
+        if args.price2 is not None:
+            p2 = float(args.price2)
+            if not math.isfinite(p2) or p2 <= 0:
+                print(f"Error: --price2 must be a finite positive number (got {args.price2})", file=sys.stderr)
+                sys.exit(2)
         label = args.label or f"Level @ {p1}"
         color = args.color or "#38bdf8"
 
@@ -867,14 +914,18 @@ def cmd_trade(args: argparse.Namespace):
             "tpPrice": float(args.tp) if args.tp is not None else None,
             "sizeUsd": float(args.size) if args.size is not None else 1000.0
         }
-        res = open_paper_trade(payload)
+        try:
+            res = open_paper_trade(payload)
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(2)
         send_browser_command("RELOAD_ALL")
         ep_val = res.get('entryPrice') if res.get('entryPrice') is not None else res.get('entry_price', entry_p)
         print(f"Opened paper trade #{res.get('id')} on {payload['symbol']} ({payload['side']} @ ${ep_val})")
 
     elif action == "close":
-        exit_p = float(args.exit_price) if args.exit_price else 0.0
-        if not exit_p:
+        exit_p = float(args.exit_price) if args.exit_price is not None else None
+        if exit_p is None:
             try:
                 all_t = get_paper_trades()
                 matched = next((t for t in all_t if t["id"] == int(args.id)), None)
@@ -886,9 +937,15 @@ def cmd_trade(args: argparse.Namespace):
                         exit_p = float(c[-1]["close"])
             except Exception:
                 exit_p = 0.0
+        if exit_p is None:
+            exit_p = 0.0
 
         reason = args.reason or "CLI Close"
-        res = close_paper_trade(int(args.id), exit_price=exit_p, reason=reason)
+        try:
+            res = close_paper_trade(int(args.id), exit_price=exit_p, reason=reason)
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(2)
         send_browser_command("RELOAD_ALL")
         pnl = res.get('realizedPnl') if res.get('realizedPnl') is not None else res.get('realized_pnl', 0.0)
         pnl_pct = res.get('realizedPnlPct') if res.get('realizedPnlPct') is not None else res.get('realized_pnl_pct', 0.0)
@@ -897,18 +954,26 @@ def cmd_trade(args: argparse.Namespace):
     elif action == "update":
         sl_val = float(args.sl) if args.sl is not None else _UNSET
         tp_val = float(args.tp) if args.tp is not None else _UNSET
-        ok = update_paper_trade_levels(
-            int(args.id),
-            sl_price=sl_val,
-            tp_price=tp_val
-        )
+        try:
+            ok = update_paper_trade_levels(
+                int(args.id),
+                sl_price=sl_val,
+                tp_price=tp_val
+            )
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(2)
         send_browser_command("RELOAD_ALL")
         print(f"Updated trade #{args.id} levels (success={ok})")
 
     elif action == "journal":
         tag_arg = _UNSET if args.tag is None else args.tag
         notes_arg = _UNSET if args.notes is None else args.notes
-        res = update_paper_trade_journal(int(args.id), setup_tag=tag_arg, notes=notes_arg)
+        try:
+            res = update_paper_trade_journal(int(args.id), setup_tag=tag_arg, notes=notes_arg)
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(2)
         send_browser_command("RELOAD_ALL")
         print(f"Updated journal notes for trade #{args.id}")
 
@@ -929,7 +994,7 @@ def cmd_alert(args: argparse.Namespace):
 
     elif action == "add":
         cond = (args.condition or "PRICE_CROSS").strip().upper()
-        is_indicator = cond.startswith(("APEX_", "RSI_", "EMA_", "MACD_", "SUPERTREND_", "BLOODBATH_", "TATTOO_", "BUFFETT_", "MOAT_"))
+        is_indicator = cond.startswith(("APEX_", "RSI_", "EMA_", "MACD_", "SUPERTREND_", "BLOODBATH_", "TATTOO_", "BUFFETT_", "MOAT_", "MM_"))
         is_apex = cond.startswith("APEX_")
         if not is_indicator and args.price is None:
             print("Error: --price is required for price-based alert conditions", file=sys.stderr)
@@ -1003,6 +1068,8 @@ def cmd_ai(args: argparse.Namespace):
                 "prompt": args.prompt,
                 "symbol": sym,
                 "timeframe": tf,
+                "interval": tf,
+                "tf": tf,
                 "model": model
             })
             print(f"Dispatched AI analysis to live browser ({sym}) -> {'Success ✅' if sent else 'Failed'}")
@@ -1075,7 +1142,8 @@ def cmd_ai(args: argparse.Namespace):
         try:
             with urllib.request.urlopen(req, timeout=30.0, context=_get_ssl_context()) as resp:
                 resp_json = json.loads(resp.read().decode("utf-8"))
-                reply = resp_json.get("choices", [{}])[0].get("message", {}).get("content", "")
+                choices = resp_json.get("choices") or []
+                reply = (choices[0].get("message") or {}).get("content", "") if choices else ""
                 print(reply)
         except Exception as e:
             print(f"Error querying Venice AI: {e}", file=sys.stderr)
@@ -1092,9 +1160,17 @@ def cmd_ai(args: argparse.Namespace):
                 except Exception as parse_err:
                     print(f"Warning: Could not parse <omnichart-actions> JSON: {parse_err}", file=sys.stderr)
                     return
+                if not isinstance(actions, dict):
+                    print("Warning: <omnichart-actions> JSON must be an object", file=sys.stderr)
+                    return
+                raw_levels = actions.get("levels")
+                if not isinstance(raw_levels, list):
+                    raw_levels = []
                 now_ts = int(time.time())
                 drawn_count = 0
-                for idx, lvl in enumerate(actions.get("levels", []) or []):
+                for idx, lvl in enumerate(raw_levels):
+                    if not isinstance(lvl, dict):
+                        continue
                     try:
                         p = float(lvl["price"])
                     except (KeyError, TypeError, ValueError):
@@ -1185,34 +1261,8 @@ def cmd_predictions(args: argparse.Namespace):
 
 def cmd_research(args: argparse.Namespace):
     if args.research_action == "mm-playbook":
-        from backend.mm_playbook_validator import (
-            fetch_historical_klines,
-            analyze_mm_playbook,
-            build_validation_comparison,
-            format_markdown_report,
-            _parse_date_to_ts,
-        )
-        start_ts = _parse_date_to_ts(args.start)
-        end_ts = _parse_date_to_ts(args.end)
-        symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
-        results = {}
-        for sym in symbols:
-            candles = fetch_historical_klines(
-                sym, tf=args.tf, start_ts=start_ts, end_ts=end_ts,
-                years=args.years, refresh=args.refresh,
-            )
-            results[sym] = analyze_mm_playbook(
-                candles, symbol=sym, tf=args.tf, lock_minutes=args.lock_minutes,
-                target_r=args.target_r, lock_window_mode=args.lock_window_mode,
-                seed=args.seed,
-            )
-        btc_res = results.get("BTCUSDT") or next(iter(results.values()))
-        eth_res = results.get("ETHUSDT")
-        comparison = build_validation_comparison(btc_res, eth_res) if "BTCUSDT" in results else []
-        if args.json:
-            print(json.dumps({"results": results, "validation_comparison": comparison}, indent=2))
-        else:
-            print(format_markdown_report(results, comparison))
+        from backend.mm_playbook_validator import run_mm_playbook_cli
+        run_mm_playbook_cli(args)
 
 
 def cmd_reset(args: argparse.Namespace):
@@ -1240,8 +1290,13 @@ def cmd_reset(args: argparse.Namespace):
         sys.exit(2)
 
     res = server_request("/api/reset", method="POST", data={"categories": categories, "confirm": True})
+    if isinstance(res, dict) and res.get("_http_error"):
+        print(f"Error: Server rejected reset ({res['_http_error']}): {res.get('error', '')}", file=sys.stderr)
+        sys.exit(1)
     if res is None:
         res = reset_studio_data(categories)
+    else:
+        send_browser_command("RELOAD_ALL")
 
     if args.json:
         print(json.dumps(res, indent=2))
@@ -1321,7 +1376,7 @@ def main():
     p_t_open.add_argument("--symbol", default="BTCUSDT")
     p_t_open.add_argument("--side", choices=["BUY", "SELL", "LONG", "SHORT"], default="BUY")
     p_t_open.add_argument("--size", type=float, default=1000.0)
-    p_t_open.add_argument("--order-type", choices=["MARKET", "LIMIT"], default="MARKET")
+    p_t_open.add_argument("--order-type", choices=["MARKET", "LIMIT", "STOP", "STOP_LIMIT"], default="MARKET")
     p_t_open.add_argument("--entry", type=float)
     p_t_open.add_argument("--sl", type=float)
     p_t_open.add_argument("--tp", type=float)

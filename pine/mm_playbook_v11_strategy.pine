@@ -68,13 +68,16 @@ f_nyDayContext(string tz, int rollHr) =>
     int hhmm  = nyHr * 100 + nyMin
 
     int todayRollTs = timestamp(tz, nyYr, nyMo, nyDy, rollHr, 0)
-    int dayStartTs  = nyHr >= rollHr ? todayRollTs : todayRollTs - 86400000
-    int midTs       = dayStartTs + 43200000
-    int tdYr        = year(midTs, tz)
-    int tdMo        = month(midTs, tz)
-    int tdDy        = dayofmonth(midTs, tz)
-    int dayKey      = tdYr * 10000 + tdMo * 100 + tdDy
-    int dayEndTs    = timestamp(tz, tdYr, tdMo, tdDy, rollHr, 0)
+    int dayStartTs  = todayRollTs
+    if nyHr < rollHr
+        int prevMid = timestamp(tz, nyYr, nyMo, nyDy, 12, 0) - 86400000
+        dayStartTs := timestamp(tz, year(prevMid, tz), month(prevMid, tz), dayofmonth(prevMid, tz), rollHr, 0)
+    int nextMid = timestamp(tz, year(dayStartTs, tz), month(dayStartTs, tz), dayofmonth(dayStartTs, tz), 12, 0) + 86400000
+    int tdYr    = year(nextMid, tz)
+    int tdMo    = month(nextMid, tz)
+    int tdDy    = dayofmonth(nextMid, tz)
+    int dayKey  = tdYr * 10000 + tdMo * 100 + tdDy
+    int dayEndTs = timestamp(tz, tdYr, tdMo, tdDy, rollHr, 0)
 
     bool isWkndExact = nyHr >= rollHr ? (nyDow == dayofweek.friday or nyDow == dayofweek.saturday) : (nyDow == dayofweek.saturday or nyDow == dayofweek.sunday)
     [dayKey, isWkndExact, nyHr, hhmm, dayStartTs, dayEndTs]
@@ -179,13 +182,16 @@ if barstate.isconfirmed
 
             bool hiElig = i_lockMode == "confirm_bar" ? inLockWin : curDayHighElig
             bool loElig = i_lockMode == "confirm_bar" ? inLockWin : curDayLowElig
+            bool enteredThisBar = false
+            bool atRollEnd = (time + tfSec * 1000) >= dayEndTs
 
-            // First Locked High -> Short Entry (1-tick SL above high, 1R TP)
-            if not highLockDone and barsSinceHigh == lockBars and hiElig
+            // First Locked High -> Short Entry (1-tick SL above high, N-R TP)
+            if not highLockDone and barsSinceHigh == lockBars and hiElig and not atRollEnd and not enteredThisBar
                 highLockDone := true
                 float slH = curDayHigh + tickBuf
                 float rkH = slH - close
                 if rkH > 0 and strategy.position_size == 0
+                    enteredThisBar := true
                     totLockSignals += 1
                     float tpH = close - rkH * i_targetR
                     float qtyH = i_riskUsd / (rkH * syminfo.pointvalue)
@@ -195,12 +201,13 @@ if barstate.isconfirmed
                     strategy.exit("ExitShort", from_entry="LockShort", stop=slH, limit=tpH, comment_loss="SL", comment_profit="TP " + str.tostring(i_targetR) + "R")
                     alert("MM Lock High Short @ " + str.tostring(close), alert.freq_once_per_bar_close)
 
-            // First Locked Low -> Long Entry (1-tick SL below low, 1R TP)
-            if not lowLockDone and barsSinceLow == lockBars and loElig
+            // First Locked Low -> Long Entry (1-tick SL below low, N-R TP)
+            if not lowLockDone and barsSinceLow == lockBars and loElig and not atRollEnd and not enteredThisBar
                 lowLockDone := true
                 float slL = curDayLow - tickBuf
                 float rkL = close - slL
                 if rkL > 0 and strategy.position_size == 0
+                    enteredThisBar := true
                     totLockSignals += 1
                     float tpL = close + rkL * i_targetR
                     float qtyL = i_riskUsd / (rkL * syminfo.pointvalue)
@@ -209,6 +216,10 @@ if barstate.isconfirmed
                     strategy.entry("LockLong", strategy.long, qty=qtyL, comment="Lock L (" + str.tostring(i_lockMin) + "m)")
                     strategy.exit("ExitLong", from_entry="LockLong", stop=slL, limit=tpL, comment_loss="SL", comment_profit="TP " + str.tostring(i_targetR) + "R")
                     alert("MM Lock Low Long @ " + str.tostring(close), alert.freq_once_per_bar_close)
+
+        // Submit 17:00 NY Exit on the final bar closing at the roll boundary so fill occurs on 17:00 open
+        if ((time + tfSec * 1000) >= dayEndTs) and strategy.position_size != 0
+            strategy.close_all(comment="17:00 NY Exit")
 
 // ============================================================================
 // 5. DIAGNOSTIC SUMMARY TABLE
@@ -223,7 +234,7 @@ if barstate.islast and i_showStats
     table.cell(sTbl, 0, 2, "Closed Trades", text_color=color.white, text_size=size.tiny)
     table.cell(sTbl, 1, 2, str.tostring(strategy.closedtrades), text_color=color.white, text_size=size.tiny)
     table.cell(sTbl, 0, 3, "Strategy Win Rate", text_color=color.white, text_size=size.tiny)
-    table.cell(sTbl, 1, 3, str.tostring(wr, "#.2") + "%", text_color=color.new(#10b981, 0), text_size=size.tiny)
+    table.cell(sTbl, 1, 3, str.tostring(wr, "#.##") + "%", text_color=color.new(#10b981, 0), text_size=size.tiny)
     table.cell(sTbl, 0, 4, "Net Profit (USD)", text_color=color.white, text_size=size.tiny)
     table.cell(sTbl, 1, 4, str.tostring(strategy.netprofit, "#.##"), text_color=strategy.netprofit >= 0 ? color.new(#10b981, 0) : color.new(#ef4444, 0), text_size=size.tiny)
     table.cell(sTbl, 0, 5, "Note: Netting Mode", text_color=color.new(#f59e0b, 0), text_size=size.tiny)

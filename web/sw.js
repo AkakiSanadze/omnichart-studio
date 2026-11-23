@@ -2,20 +2,20 @@
  * OmniChart Studio - Service Worker for PWA (Offline & Fast App Shell Loading)
  */
 
-const CACHE_NAME = 'omnichart-pwa-v67';
-const API_CACHE_NAME = 'omnichart-api-v67';
+const CACHE_NAME = 'omnichart-pwa-v68';
+const API_CACHE_NAME = 'omnichart-api-v68';
 const API_CACHE_MAX_ENTRIES = 80;
 const STATIC_ASSETS = [
   '/',
   '/index.html',
-  '/styles.css?v=64',
-  '/indicator_guides.js?v=67',
-  '/app.js?v=67',
-  '/chart_engine.js?v=67',
-  '/indicators_engine.js?v=67',
-  '/strategy_tester.js?v=67',
-  '/pro_features.js?v=67',
-  '/venice_ai.js?v=67',
+  '/styles.css?v=68',
+  '/indicator_guides.js?v=68',
+  '/app.js?v=68',
+  '/chart_engine.js?v=68',
+  '/indicators_engine.js?v=68',
+  '/strategy_tester.js?v=68',
+  '/pro_features.js?v=68',
+  '/venice_ai.js?v=68',
   '/manifest.json',
   '/icons/icon.svg',
   '/icons/icon-192.png',
@@ -29,11 +29,9 @@ const NO_CACHE_API_PREFIXES = [
   '/api/agent/',
   '/api/orderbook',
   '/api/status',
-  '/api/push-vapid',
   '/api/backup',
   '/api/restore',
   '/api/reset',
-  '/api/push-send',
   '/api/sync',
   '/api/yahoo',
   '/api/fundamentals',
@@ -60,12 +58,12 @@ async function trimCache(cache, maxEntries) {
 async function invalidateApiCacheForMutation(pathname) {
   try {
     const cache = await caches.open(API_CACHE_NAME);
-    const isFullRestore = pathname.startsWith('/api/restore');
+    const isFullClear = pathname.startsWith('/api/restore') || pathname.startsWith('/api/reset');
     const keys = await cache.keys();
     for (const k of keys) {
       const kPath = new URL(k.url).pathname;
       if (
-        (isFullRestore && kPath.startsWith('/api/')) ||
+        (isFullClear && kPath.startsWith('/api/')) ||
         kPath === pathname ||
         (pathname.startsWith('/api/trades') && kPath.startsWith('/api/trades')) ||
         (pathname.startsWith('/api/watchlist') && (kPath.startsWith('/api/watchlist') || kPath.startsWith('/api/tickers'))) ||
@@ -90,12 +88,23 @@ function offlineJsonResponse(message = 'Offline') {
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
+      const coreAssets = ['/', '/index.html'];
+      await Promise.all(
+        coreAssets.map(async (asset) => {
+          const res = await fetch(asset, { cache: 'no-cache' });
+          if (!res || res.status !== 200) {
+            throw new Error(`Core app shell precache failed for ${asset}`);
+          }
+          await cache.put(asset, res);
+        })
+      );
       await Promise.allSettled(
-        STATIC_ASSETS.map((asset) =>
-          fetch(asset, { cache: 'no-cache' }).then((res) => {
-            if (res && res.ok) return cache.put(asset, res);
-          })
-        )
+        STATIC_ASSETS.filter(a => !coreAssets.includes(a)).map(async (asset) => {
+          const res = await fetch(asset, { cache: 'no-cache' });
+          if (res && res.status === 200) {
+            await cache.put(asset, res);
+          }
+        })
       );
     }).then(() => self.skipWaiting())
   );
@@ -141,7 +150,7 @@ self.addEventListener('fetch', (event) => {
   if (req.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html')) {
     event.respondWith(
       fetch(req).then((networkRes) => {
-        if (networkRes && networkRes.ok) {
+        if (networkRes && networkRes.status === 200) {
           const clone = networkRes.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
         }
@@ -156,31 +165,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Static Assets (Network First, fallback to Cache with ignoreSearch)
-  if (
-    url.pathname.endsWith('.css') ||
-    url.pathname.endsWith('.js') ||
-    url.pathname.endsWith('.json') ||
-    url.pathname.endsWith('.png') ||
-    url.pathname.endsWith('.svg') ||
-    url.pathname.includes('/icons/')
-  ) {
-    event.respondWith(
-      fetch(req).then((networkRes) => {
-        if (networkRes && networkRes.ok) {
-          const clone = networkRes.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-        }
-        return networkRes;
-      }).catch(async () => {
-        const hit = await caches.match(req, { ignoreSearch: true });
-        return hit || new Response('', { status: 504 });
-      })
-    );
-    return;
-  }
-
-  // 3. Market Data & API Endpoints (Bounded cache; exclude sensitive/volatile/proxy endpoints)
+  // 2. Market Data & API Endpoints (check BEFORE static extensions like .json)
   if (url.pathname.startsWith('/api/')) {
     if (shouldBypassApiCache(url.pathname)) {
       event.respondWith(
@@ -190,7 +175,7 @@ self.addEventListener('fetch', (event) => {
     }
     event.respondWith(
       fetch(req).then((networkRes) => {
-        if (networkRes && networkRes.ok) {
+        if (networkRes && networkRes.status === 200) {
           const clone = networkRes.clone();
           caches.open(API_CACHE_NAME).then(async (cache) => {
             await cache.put(req, clone);
@@ -202,6 +187,30 @@ self.addEventListener('fetch', (event) => {
         const apiCache = await caches.open(API_CACHE_NAME);
         const hit = await apiCache.match(req);
         return hit || offlineJsonResponse('Offline cached data unavailable');
+      })
+    );
+    return;
+  }
+
+  // 3. Static Assets (Network First, fallback to Cache with ignoreSearch)
+  if (
+    url.pathname.endsWith('.css') ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.json') ||
+    url.pathname.endsWith('.png') ||
+    url.pathname.endsWith('.svg') ||
+    url.pathname.includes('/icons/')
+  ) {
+    event.respondWith(
+      fetch(req).then((networkRes) => {
+        if (networkRes && networkRes.status === 200) {
+          const clone = networkRes.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+        }
+        return networkRes;
+      }).catch(async () => {
+        const hit = await caches.match(req, { ignoreSearch: true });
+        return hit || new Response('', { status: 504 });
       })
     );
     return;
@@ -251,7 +260,8 @@ self.addEventListener('notificationclick', (event) => {
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (cs) => {
       for (const c of cs) {
         if ('focus' in c) {
-          if (typeof c.navigate === 'function') {
+          const sameUrl = c.url === targetUrl || (targetUrl === self.location.origin + '/' && c.url.startsWith(self.location.origin + '/') && !c.url.slice(self.location.origin.length + 1));
+          if (!sameUrl && typeof c.navigate === 'function') {
             try { await c.navigate(targetUrl); } catch (_) {}
           }
           return c.focus();

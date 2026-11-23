@@ -125,9 +125,10 @@ plotShape(sellSignal, { location: 'abovebar', color: '#ef4444', text: 'SELL', sh
   - დახურული პოზიციების ანალიტიკური ტეგირება (`Breakout`, `Pullback`, `MeanReversion`, `Scalp`).
   - Win Rate და PnL ანალიტიკა ტეგების მიხედვით.
   - 28-დღიანი PnL კალენდარული Heatmap ბადე (მწვანე/წითელი დღეებით).
-- **🌐 დროის სარტყელი & ⌘K Command Palette**:
+- **🌐 დროის სარტყელი, ⌘K Palette & ცხელი კლავიშები**:
   - Timezone Selector: UTC, New York (-5), London (0), Tbilisi (+4), Tokyo (+9).
   - Quick Command Palette (`Ctrl+K` ან `Cmd+K`): მომენტალური გადართვა სიმბოლოებზე, ტაიმფრეიმებზე, ინდიკატორებსა და ხელსაწყოებზე.
+  - UI & Drawing Shortcuts: `Alt+B` (მარჯვენა საიდბარის ჩაკეცვა/გახსნა), `Alt+F` (მთავარი გრაფიკის მაქსიმიზაცია), `Alt+S` (სიმბოლოს ძიება), `Alt+A` (Venice AI Studio), ხოლო ხატვის ხელსაწყოები გადატანილია `Alt+T/H/V/G/R/L/K/U/M`-ზე, რათა ჩარტზე თავისუფალი ტექსტის აკრეფა (`Type-on-Chart`) შეუფერხებლად მუშაობდეს.
 
 ---
 
@@ -159,34 +160,47 @@ Tradingview Copy/
 ├── api/
 │   ├── _common.py        # საერთო Vercel WSGI დამხმარე ფუნქციები, CORS და SSRF ფილტრები
 │   ├── calendar.py       # Vercel Serverless ეკონომიკური კალენდარი (ForexFactory / stdlib)
+│   ├── onchain.py        # BTC LTH On-Chain ინფლაციისა და MVRV/Supply მეტრიკები
+│   ├── predictions.py    # Polymarket & Kalshi Prediction Markets პროქსი (0–100% შკალა)
 │   ├── push-send.py      # Vercel Web Push შეტყობინებების გაგზავნა (ავტორიზებული + host allowlist)
 │   ├── push-vapid.py     # Vercel Web Push VAPID გასაღების ენდპოინტი
 │   ├── status.py         # Vercel ჯანმრთელობისა და გარემოს სტატუსის შემოწმება
 │   ├── sync.py           # Vercel Cloud Sync ენდპოინტი (პერსონალური Gist ბექაპი)
-│   └── yahoo.py          # Vercel Serverless პროქსი აქციებისა და ფორექსისთვის (Python stdlib)
+│   └── yahoo.py          # Vercel Serverless პროქსი აქციებისა, ფორექსისა და ფუნდამენტალებისთვის
 ├── backend/
-│   ├── cli.py            # CLI Runner & ავტონომიური აგენტის ბრძანებების ხიდი
-│   ├── database.py       # SQLite მოდული (Workspaces, Drawings, Scripts, Trades, Alerts)
-│   ├── market_data.py    # Multi-asset მონაცემთა აგრეგატორი (Crypto, Stocks, Forex, Orderbook)
-│   └── server.py         # Multi-threaded HTTP & REST API სერვერი (:8788)
+│   ├── cli.py                   # CLI Runner & ავტონომიური აგენტის ბრძანებების ხიდი
+│   ├── database.py              # SQLite მოდული (Workspaces, Drawings, Scripts, Trades, Alerts)
+│   ├── market_data.py           # Multi-asset მონაცემთა აგრეგატორი (Crypto, Stocks, Forex, Orderbook)
+│   ├── mm_playbook_validator.py # MM Playbook #11 ისტორიული სტატისტიკური ვალიდატორი
+│   └── server.py                # Multi-threaded HTTP & REST API სერვერი (:8788)
 ├── web/
-│   ├── index.html        # სრული სამუშაო გარემო Native Dialog მოდალებით & დოკ-პანელებით
-│   ├── styles.css        # Dark & Light თემების სრული სტილები და კომპონენტები
-│   ├── app.js            # Workspace კოორდინატორი, ცენტრალური API ადაპტერი & WebSocket ნაკადები
-│   ├── chart_engine.js   # Canvas ჩარტ-ძრავა (VPVR, Walls, Drawings, Subpanes, Replay)
-│   ├── indicators_engine.js # O(N) ინდიკატორები და Worker-სენდბოქსიანი Script Studio
-│   ├── pro_features.js   # Backup, Smart Alerts 2.0, Screener, Journal, Palette & Calendar
-│   ├── venice_ai.js      # Venice.ai ინტეგრაცია (AI Studio, Reasoning, Auto-draw)
-│   ├── sw.js             # PWA Service Worker (Offline, Bounded API Cache & ინვალიდაცია)
-│   ├── manifest.json     # PWA Web App Manifest
-│   └── icons/            # აპლიკაციის SVG, maskable & Apple Touch PNG იკონები
+│   ├── index.html               # სრული სამუშაო გარემო Native Dialog მოდალებით & დოკ-პანელებით
+│   ├── styles.css               # Dark & Light თემების სრული სტილები და კომპონენტები
+│   ├── app.js                   # Workspace კოორდინატორი, ცენტრალური API ადაპტერი & WebSocket ნაკადები
+│   ├── chart_engine.js          # Canvas ჩარტ-ძრავა (VPVR, Walls, HUD Stacker, Drawings, Subpanes)
+│   ├── indicators_engine.js     # O(N) კაუზალური ინდიკატორები და Worker-სენდბოქსიანი Script Studio
+│   ├── indicator_guides.js      # 72 ინდიკატორის ინტერაქტიული გზამკვლევები და დიაგრამები
+│   ├── strategy_tester.js       # Strategy Tester (72 ინდიკატორი, 150 სიგნალის რეჟიმი, ოპტიმიზაცია)
+│   ├── pro_features.js          # Backup, Smart Alerts 2.0, Screener, Predictions, Journal, Palette
+│   ├── venice_ai.js             # Venice.ai ინტეგრაცია (AI Studio, Reasoning, Vision, Auto-draw)
+│   ├── data/
+│   │   └── stock_fundamentals_snapshot.json # ოფლაინ ფუნდამენტური მონაცემების სნეპშოტი (Buffett Suite)
+│   ├── sw.js                    # PWA Service Worker (Offline, Bounded API Cache & ინვალიდაცია)
+│   ├── manifest.json            # PWA Web App Manifest
+│   └── icons/                   # აპლიკაციის SVG, maskable & Apple Touch PNG იკონები
 ├── tests/
-│   ├── test_studio.py          # ბექენდისა და API-ის ძირითადი ტესტები
-│   ├── test_new_features.py    # მონაცემთა ბაზისა და სერვერის ახალი ფუნქციების ტესტები
-│   ├── test_venice_and_cli.py  # CLI-ისა და Venice.ai ბრიჯის ტესტები
-│   ├── test_indicators_engine.js # ინდიკატორების მათემატიკური ტესტები
-│   ├── test_auto_theme.js      # ავტო-თემის დეტექციის ტესტები
-│   └── test_orderbook_alerts.js # ორდერბუკისა და ალერტების ვალიდაცია
+│   ├── test_studio.py               # ბექენდისა და API-ის ძირითადი ტესტები
+│   ├── test_new_features.py         # მონაცემთა ბაზისა და სერვერის ახალი ფუნქციების ტესტები
+│   ├── test_venice_and_cli.py       # CLI-ისა და Venice.ai ბრიჯის ტესტები
+│   ├── test_buffett_suite.py        # ბაფეტის ფუნდამენტური ბექენდ-სუიტის ტესტები
+│   ├── test_btc_lth_inflation.py    # BTC LTH ონჩეინ-ინფლაციის ტესტები
+│   ├── test_mm_playbook_validator.py # MM Playbook #11 DST და ვალიდატორის ტესტები
+│   ├── test_indicators_engine.js    # ინდიკატორების მათემატიკური ტესტები
+│   ├── test_buffett_indicators.js   # ბაფეტის კაუზალობისა და ინდიკატორების ტესტები
+│   ├── test_strategy_tester.js      # Strategy Tester (150 რეჟიმი, ლიკვიდაცია, Sharpe N/A)
+│   ├── test_workspaces_sessions.js  # სესიებისა და 72 ინდიკატორის პარიტეტის ტესტები
+│   ├── test_auto_theme.js           # ავტო-თემის დეტექციის ტესტები
+│   └── test_orderbook_alerts.js     # ორდერბუკისა და ალერტების ვალიდაცია (+ test_orderbook_alerts.py)
 ├── data/
 │   └── tradingview_studio.db # ლოკალური მონაცემთა ბაზა (WAL რეჟიმი)
 ├── start_server.sh       # 1-კლიკიანი გამშვები სკრიპტი

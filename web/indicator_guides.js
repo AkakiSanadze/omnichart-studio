@@ -1394,7 +1394,6 @@
       const idLow = input.id ? String(input.id).toLowerCase() : '';
       if (idLow && BY_ID.has(idLow)) return BY_ID.get(idLow);
       const tUp = input.type ? String(input.type).toUpperCase() : '';
-      if (tUp && BY_TYPE.has(tUp)) return BY_TYPE.get(tUp);
       if (tUp === 'EMA' && input.params?.length) {
         const cand = BY_ID.get(`ind-ema-${input.params.length}`);
         if (cand) return cand;
@@ -1403,6 +1402,7 @@
         const cand = BY_ID.get(`ind-sma-${input.params.length}`);
         if (cand) return cand;
       }
+      if (tUp && BY_TYPE.has(tUp)) return BY_TYPE.get(tUp);
       return BY_TYPE.get('CUSTOM');
     }
     const s = String(input).trim();

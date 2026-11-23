@@ -80,7 +80,8 @@ def app(environ, start_response):
     return wsgi_json_response(
         start_response,
         status,
-        body if method == "GET" else b"",
+        body,
         cors_headers=cors_headers,
         extra_headers=[("Cache-Control", cache_ctrl)],
+        head_only=(method == "HEAD"),
     )

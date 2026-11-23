@@ -200,6 +200,7 @@ class ChartPane {
     this.scrollOffset = 0;     // horizontal bar shift
     this.priceScaleY = 1.0;    // manual vertical zoom
     this.priceOffsetY = 0.0;   // manual vertical shift
+    this.priceLogOffsetY = 0.0; // log-scale vertical shift
     this.autoScale = true;
     this._lockedAutoMin = null;
     this._lockedAutoMax = null;
@@ -249,6 +250,15 @@ class ChartPane {
     this._renderPending = false;
     this._indCache = { key: '', closes: null, overlays: new Map(), subpanes: new Map(), heikin: null, renko: null, linebreak: null, vpvr: null, vpvrKey: '' };
     this._customScriptPending = new Map();
+    this._lastCustomSubpaneResults = new Map();
+    this._lastCustomOverlayResults = new Map();
+    this._customOverlayPending = new Map();
+    this._orderbookVersion = 0;
+    this._obWallsCacheKey = '';
+    this._obWallsCached = null;
+    this._legendBounds = null;
+    this._floatingToolbarW = 260;
+    this._hudFrame = null;
     this._replaySliceCache = null;
     this._replaySliceRef = null;
     this._replaySliceEnd = -1;
@@ -273,11 +283,9 @@ class ChartPane {
     this.maximizedSubpaneId = null;
     this.mainPaneMaximized = false;
     this._lastSubpaneLayouts = [];
-    this._lastSubpaneH = 0;
     this._lastMainAreaH = 0;
     this._lastSubpanes = [];
     this._touchLoupe = { active: false, x: 0, y: 0 };
-    this._lastLegendHtml = '';
     this._lastLegendStructKey = '';
     this._lastSubStructKey = '';
     this._isTouchingLegend = false;
@@ -426,10 +434,72 @@ class ChartPane {
 
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.ctx.scale(dpr, dpr);
+    this._legendBounds = null;
     this.render();
   }
 
-  invalidateIndicatorCache() {
+  _isPredictionMarket() {
+    const s = String(this.options?.symbol || '').toUpperCase();
+    return s.startsWith('POLY:') || s.startsWith('KALSHI:') || s.startsWith('PM:') || s.startsWith('MANIFOLD:');
+  }
+
+  _getIndParamKey(ind) {
+    if (!ind) return '';
+    const idPart = ind.id || ind.type || '';
+    const p = ind.params;
+    if (!p || typeof p !== 'object') return idPart;
+    const keys = Object.keys(p);
+    if (keys.length === 0) return idPart;
+    if (ind._paramKeyRef === p) {
+      let matches = ind._paramKeyLen === keys.length;
+      if (matches) {
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          if (ind._paramSnap[k] !== p[k]) {
+            matches = false;
+            break;
+          }
+        }
+      }
+      if (matches) return `${idPart}_${ind._paramKeyStr}`;
+    }
+    const str = JSON.stringify(p);
+    const snap = {};
+    for (let i = 0; i < keys.length; i++) snap[keys[i]] = p[keys[i]];
+    ind._paramKeyRef = p;
+    ind._paramKeyLen = keys.length;
+    ind._paramSnap = snap;
+    ind._paramKeyStr = str;
+    return `${idPart}_${str}`;
+  }
+
+  _allocateHudRect(desiredW, desiredH, opts = {}) {
+    if (!this._hudFrame) this._hudFrame = { nextY: 12 };
+    const rightInset = opts.rightInset || 0;
+    const plotW = opts.plotW || this.getChartArea().w;
+    const areaH = opts.areaH || this._lastMainAreaH || this.getChartArea().h;
+    const minPlotW = opts.minPlotW || 300;
+    const minAreaH = opts.minAreaH || 140;
+
+    if (plotW < Math.min(minPlotW, 250) || areaH < minAreaH) return null;
+
+    const availW = Math.max(180, plotW - rightInset - 20);
+    const hudW = Math.min(desiredW, availW);
+    const hudX = Math.max(10, plotW - hudW - rightInset - 12);
+
+    // Prevent HUD panels from colliding with the top-left .chart-legend pill on narrow split panes
+    if (this._legendBounds && this._legendBounds.bottom > 0 && hudX < (this._legendBounds.right + 10)) {
+      this._hudFrame.nextY = Math.max(this._hudFrame.nextY, this._legendBounds.bottom + 8);
+    }
+
+    const hudY = this._hudFrame.nextY;
+    if (hudY < 8 || hudY + desiredH > areaH - 6) return null;
+
+    this._hudFrame.nextY = hudY + desiredH + 8;
+    return { x: hudX, y: hudY, w: hudW, h: desiredH };
+  }
+
+  invalidateIndicatorCache(clearCustom = false) {
     this._indCache = {
       key: '',
       closes: null,
@@ -441,6 +511,10 @@ class ChartPane {
       vpvr: null,
       vpvrKey: ''
     };
+    if (clearCustom) {
+      if (this._lastCustomSubpaneResults) this._lastCustomSubpaneResults.clear();
+      if (this._lastCustomOverlayResults) this._lastCustomOverlayResults.clear();
+    }
     this._replaySliceCache = null;
     this._replaySliceRef = null;
     this._replaySliceEnd = -1;
@@ -514,7 +588,7 @@ class ChartPane {
     const isFirstLoad = !this.candles || this.candles.length === 0;
     this.candles = Array.isArray(candles) ? candles : [];
     this.noMoreHistory = false;
-    this.invalidateIndicatorCache();
+    this.invalidateIndicatorCache(!!resetView);
     if (this.replayMode && this.replayIndex < 0) {
       this.replayIndex = this.candles.length - 1;
     }
@@ -541,6 +615,7 @@ class ChartPane {
     this.autoScale = true;
     this.priceScaleY = 1.0;
     this.priceOffsetY = 0.0;
+    this.priceLogOffsetY = 0.0;
     this.scrollOffset = 0;
     this._lockedAutoMin = null;
     this._lockedAutoMax = null;
@@ -572,6 +647,7 @@ class ChartPane {
     if (this.autoScale) {
       this.priceScaleY = 1.0;
       this.priceOffsetY = 0.0;
+      this.priceLogOffsetY = 0.0;
       this._lockedAutoMin = null;
       this._lockedAutoMax = null;
     } else {
@@ -696,13 +772,18 @@ class ChartPane {
   }
 
   setDrawings(drawings) {
-    this.drawings = Array.isArray(drawings) ? drawings.map(d => {
+    this.drawings = Array.isArray(drawings) ? drawings.map(orig => {
+      const d = {
+        ...orig,
+        style: orig.style ? { ...orig.style } : undefined,
+        points: Array.isArray(orig.points) ? orig.points.map(p => ({ ...p })) : []
+      };
       d.locked = d.locked ?? d.style?.locked ?? false;
       d.text = d.text ?? d.style?.text ?? '';
       d.label = d.label ?? d.style?.label ?? '';
       d.toolType = d.toolType || d.type;
       d.type = d.type || d.toolType;
-      if ((d.toolType === 'long' || d.toolType === 'short') && Array.isArray(d.points) && d.points.length === 2) {
+      if ((d.toolType === 'long' || d.toolType === 'short') && d.points.length === 2) {
         const isLong = d.toolType === 'long';
         const p0 = d.points[0];
         const p1 = d.points[1];
@@ -717,16 +798,12 @@ class ChartPane {
     this.render();
   }
 
-  setIndicators(indicators) {
-    this.indicators = Array.isArray(indicators) ? indicators : [];
-    this.render();
-  }
-
   setMainPaneMaximized(enabled) {
     const next = !!enabled;
     if (this.mainPaneMaximized === next) return;
     this.mainPaneMaximized = next;
     if (next) this.maximizedSubpaneId = null;
+    this._legendBounds = null;
     this.render();
   }
 
@@ -735,12 +812,15 @@ class ChartPane {
   }
 
   setCustomScriptResults(res) {
+    if (this._destroyed) return;
     this.customScriptResults = res;
     this.render();
   }
 
   setOrderbook(ob) {
     this.orderbook = ob;
+    this._orderbookVersion = (this._orderbookVersion || 0) + 1;
+    this._obWallsCached = null;
     const hasLiqMap = (this.indicators || []).some(i => i && i.enabled && !i.hidden && i.type === 'LIQUIDITY_MAP');
     if (this.options.showOrderbookWalls || hasLiqMap) {
       this.render();
@@ -843,9 +923,22 @@ class ChartPane {
     const totalBars = this.getActiveCandleCount();
     if (totalBars === 0) return { start: 0, end: 0, count: 0 };
 
+    let minBarIdx = 0;
+    const chartType = this.options.chartType;
+    if (chartType === 'renko' || chartType === 'linebreak') {
+      const candles = this.getActiveCandles();
+      const cache = this._ensureIndicatorCache(candles);
+      const renderBars = chartType === 'renko'
+        ? (cache.renko || (cache.renko = this._computeRenko(candles, this.options.renkoBoxSize)))
+        : (cache.linebreak || (cache.linebreak = this._computeLineBreak(candles)));
+      if (renderBars.length > candles.length) {
+        minBarIdx = candles.length - renderBars.length;
+      }
+    }
+
     const rightBarIdx = totalBars - 1 + this.rightOffset - this.scrollOffset;
     const visibleCount = Math.ceil(chartW / this.barSpacing) + 2;
-    const leftBarIdx = Math.max(0, Math.floor(rightBarIdx - visibleCount));
+    const leftBarIdx = Math.max(minBarIdx, Math.floor(rightBarIdx - visibleCount));
     const rightClamped = Math.min(totalBars - 1, Math.ceil(rightBarIdx));
 
     return {
@@ -869,14 +962,6 @@ class ChartPane {
     const rightBarIdx = totalBars - 1 + this.rightOffset - this.scrollOffset;
     const diff = (chartW - x) / this.barSpacing;
     return Math.round(rightBarIdx - diff);
-  }
-
-  xToBarIndexFloat(x) {
-    const chartW = this.getChartArea().w;
-    const totalBars = this.getActiveCandleCount();
-    const rightBarIdx = totalBars - 1 + this.rightOffset - this.scrollOffset;
-    const diff = (chartW - x) / this.barSpacing;
-    return rightBarIdx - diff;
   }
 
   getPriceRange(visRange) {
@@ -907,6 +992,16 @@ class ChartPane {
         if (b.low < min) min = b.low;
         if (b.high > max) max = b.high;
       }
+    } else if (chartType === 'heikin') {
+      const cache = this._ensureIndicatorCache(candles);
+      if (!cache.heikin) cache.heikin = this._computeHeikinAshi(candles);
+      const haBars = cache.heikin;
+      for (let i = visRange.start; i <= visRange.end; i++) {
+        const c = haBars[i];
+        if (!c) continue;
+        if (c.low < min) min = c.low;
+        if (c.high > max) max = c.high;
+      }
     } else {
       for (let i = visRange.start; i <= visRange.end; i++) {
         const c = candles[i];
@@ -923,7 +1018,7 @@ class ChartPane {
       for (const ind of this.indicators) {
         if (!ind.enabled || ind.overlay === false || ind.hidden) continue;
         const params = ind.params || {};
-        const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}`;
+        const indKey = this._getIndParamKey(ind);
 
         if (ind.type === 'GAUSSIAN') {
           let gc = cache.overlays.get(indKey);
@@ -1078,15 +1173,26 @@ class ChartPane {
       }
     }
 
+    const isPred = this._isPredictionMarket();
     if (min === Infinity || max === -Infinity || min === max) {
-      const last = candles[candles.length - 1]?.close || 100;
-      min = last * 0.98;
-      max = last * 1.02;
+      const last = candles[candles.length - 1]?.close ?? (isPred ? 50 : 100);
+      if (last === 0) {
+        min = 0;
+        max = isPred ? 5 : 1;
+      } else {
+        min = isPred ? Math.max(0, last - 2) : last * 0.98;
+        max = isPred ? Math.min(100, last + 2) : last * 1.02;
+      }
     }
 
     const padding = (max - min) * 0.08;
     min -= padding;
     max += padding;
+    if (isPred) {
+      min = Math.max(0, min);
+      max = Math.min(100, max);
+      if (max <= min) max = Math.min(100, min + 2);
+    }
 
     if (this.autoScale) {
       this._lastAutoMin = min;
@@ -1096,29 +1202,40 @@ class ChartPane {
     } else {
       const baseMin = Number.isFinite(this._lockedAutoMin) ? this._lockedAutoMin : min;
       const baseMax = Number.isFinite(this._lockedAutoMax) ? this._lockedAutoMax : max;
-      const center = (baseMin + baseMax) / 2 + this.priceOffsetY;
-      const span = ((baseMax - baseMin) / 2) / this.priceScaleY;
-      min = center - span;
-      max = center + span;
+      if (this.options.scaleMode === 'log') {
+        const safeBaseMin = Math.max(1e-12, baseMin);
+        const safeBaseMax = Math.max(safeBaseMin * 1.001, baseMax);
+        const logMin = Math.log(safeBaseMin);
+        const logMax = Math.log(safeBaseMax);
+        const logCenter = (logMin + logMax) / 2 + (this.priceLogOffsetY || 0);
+        const logSpan = ((logMax - logMin) / 2) / this.priceScaleY;
+        min = Math.exp(logCenter - logSpan);
+        max = Math.exp(logCenter + logSpan);
+      } else {
+        const center = (baseMin + baseMax) / 2 + this.priceOffsetY;
+        const span = ((baseMax - baseMin) / 2) / this.priceScaleY;
+        min = center - span;
+        max = center + span;
+      }
     }
 
     // Guard against non-positive price scales only in logarithmic mode
     if (this.options.scaleMode === 'log') {
-      if (min <= 0) min = 0.000001;
+      if (min <= 0) min = 1e-12;
       if (max <= min) max = min * 1.02;
     }
 
-    return { min, max, range: Math.max(0.000001, max - min) };
+    return { min, max, range: Math.max(1e-12, max - min) };
   }
 
   priceToY(price, priceRange, areaH) {
     const safeH = Math.max(20, areaH);
-    const safeRange = Math.max(0.000001, priceRange.range);
+    const safeRange = Math.max(1e-12, priceRange.range);
     if (this.options.scaleMode === 'log') {
-      const minLog = Math.log(Math.max(0.000001, priceRange.min));
-      const maxLog = Math.log(Math.max(0.000001, priceRange.max));
-      const curLog = Math.log(Math.max(0.000001, price));
-      const denom = Math.max(0.000001, maxLog - minLog);
+      const minLog = Math.log(Math.max(1e-12, priceRange.min));
+      const maxLog = Math.log(Math.max(1e-12, priceRange.max));
+      const curLog = Math.log(Math.max(1e-12, price));
+      const denom = Math.max(1e-12, maxLog - minLog);
       return safeH - ((curLog - minLog) / denom) * safeH;
     }
     return safeH - ((price - priceRange.min) / safeRange) * safeH;
@@ -1128,8 +1245,8 @@ class ChartPane {
     const safeH = Math.max(20, areaH);
     const ratio = Math.max(0, Math.min(1, (safeH - y) / safeH));
     if (this.options.scaleMode === 'log') {
-      const minLog = Math.log(Math.max(0.000001, priceRange.min));
-      const maxLog = Math.log(Math.max(0.000001, priceRange.max));
+      const minLog = Math.log(Math.max(1e-12, priceRange.min));
+      const maxLog = Math.log(Math.max(1e-12, priceRange.max));
       return Math.exp(minLog + ratio * (maxLog - minLog));
     }
     return priceRange.min + ratio * priceRange.range;
@@ -1138,15 +1255,18 @@ class ChartPane {
   formatPrice(val, minDecimals = null) {
     if (val === null || val === undefined || isNaN(val)) return '--';
     const num = Number(val);
+    if (this._isPredictionMarket()) {
+      const dec = minDecimals !== null ? Math.max(1, minDecimals) : 1;
+      return `${num.toFixed(dec)}%`;
+    }
     const abs = Math.abs(num);
     let dec = 2;
     if (abs === 0) dec = 2;
-    else if (abs >= 100) dec = 2;
     else if (abs >= 10) dec = 2;
-    else if (abs >= 1) dec = 4;
     else if (abs >= 0.01) dec = 4;
     else if (abs >= 0.0001) dec = 5;
-    else dec = 8;
+    else if (abs >= 1e-5) dec = 8;
+    else dec = 10;
     if (minDecimals !== null) dec = Math.max(dec, minDecimals);
     return num.toFixed(dec);
   }
@@ -1345,7 +1465,7 @@ class ChartPane {
       }
 
       // Check lines / bodies
-      if (toolType === 'trendline' || toolType === 'ray' || toolType === 'ruler') {
+      if (toolType === 'trendline' || toolType === 'ray') {
         if (pts.length >= 2) {
           if (this._distanceToSegment(x, y, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= threshold) {
             return { drawing: d, handleIndex: -1 };
@@ -1380,9 +1500,14 @@ class ChartPane {
         if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
           return { drawing: d, handleIndex: -1 };
         }
-      } else if ((toolType === 'rect' || toolType === 'long' || toolType === 'short') && pts.length >= 2) {
+      } else if ((toolType === 'rect' || toolType === 'ruler' || toolType === 'long' || toolType === 'short') && pts.length >= 2) {
         const minX = Math.min(...pts.map(pt => pt.x)) - 6;
-        const maxX = Math.max(...pts.map(pt => pt.x)) + 6;
+        let maxX = Math.max(...pts.map(pt => pt.x)) + 6;
+        if (toolType === 'long' || toolType === 'short') {
+          const x1 = Math.min(pts[0].x, pts[1].x);
+          const x2 = Math.max(...pts.map(pt => pt.x)) + 36;
+          maxX = Math.max(x1 + Math.max(45, x2 - x1), maxX) + 6;
+        }
         const minY = Math.min(...pts.map(pt => pt.y)) - 6;
         const maxY = Math.max(...pts.map(pt => pt.y)) + 6;
         if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
@@ -1501,9 +1626,9 @@ class ChartPane {
     // Determine sub-pane allocations (e.g. RSI, MACD, and custom oscillator scripts)
     const { mainAreaH, layouts, subpanes } = this._computeSubpaneLayouts();
     this._lastSubpaneLayouts = layouts;
-    this._lastSubpaneH = layouts.length > 0 ? layouts[0].h : 0;
     this._lastMainAreaH = mainAreaH;
     this._lastSubpanes = subpanes;
+    this._hudFrame = { nextY: 12 };
 
     const visRange = this.getVisibleRange();
     const priceRange = this.getPriceRange(visRange);
@@ -1615,7 +1740,7 @@ class ChartPane {
     const dpr = window.devicePixelRatio || 1;
     const r = 46;
     const loupeX = Math.max(r + 10, Math.min(this.width - r - 10, lx));
-    const loupeY = Math.max(r + 10, ly - 75);
+    const loupeY = Math.max(r + 10, Math.min(this.height - r - 10, ly - 75));
 
     ctx.save();
     ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
@@ -1662,6 +1787,13 @@ class ChartPane {
   }
 
   _renderEmptyState() {
+    if (this.legendEl) this.legendEl.innerHTML = '';
+    this._lastLegendStructKey = '';
+    this._legendBounds = null;
+    if (this.subpaneHeadersContainer) this.subpaneHeadersContainer.innerHTML = '';
+    this._lastSubpaneHeadersHtml = '';
+    this._lastSubStructKey = '';
+    if (this.floatingToolbar) this.floatingToolbar.classList.add('hidden');
     const ctx = this.ctx;
     const theme = this.options.theme || {};
     ctx.fillStyle = theme.textColor || '#64748b';
@@ -1807,7 +1939,7 @@ class ChartPane {
 
   _ensureIndicatorCache(candles) {
     const last = candles[candles.length - 1];
-    const key = `${this.options.symbol}_${this.options.interval}_${candles.length}_${last?.time}_${last?.close}`;
+    const key = `${this.options.symbol}_${this.options.interval}_${candles.length}_${last?.time}_${last?.high}_${last?.low}_${last?.close}_${last?.volume}_${this.options.renkoBoxSize || ''}`;
     if (this._indCache.key !== key) {
       this._indCache = {
         key,
@@ -1830,7 +1962,7 @@ class ChartPane {
   _getMtfCandles(symbol, higherTF) {
     if (typeof window !== 'undefined' && typeof window.getHigherTfCandlesSync === 'function') {
       return window.getHigherTfCandlesSync(symbol, higherTF, () => {
-        this.render();
+        if (!this._destroyed) this.scheduleRender();
       });
     }
     return null;
@@ -1943,87 +2075,97 @@ class ChartPane {
     // Cluster deep spot + futures levels into visible vertical pixel bands (~14px each)
     const bandPx = 14;
     const numBands = Math.max(6, Math.floor(areaH / bandPx));
-    const bucketPrice = span / numBands;
-    const buckets = new Map();
+    const obCacheKey = `${this._orderbookVersion || 0}_${priceRange.min.toPrecision(7)}_${priceRange.max.toPrecision(7)}_${numBands}`;
+    let cachedOb = this._obWallsCacheKey === obCacheKey ? this._obWallsCached : null;
+    if (!cachedOb) {
+      const bucketPrice = span / numBands;
+      const buckets = new Map();
 
-    const addLevel = (price, qty, type) => {
-      if (!Number.isFinite(price) || !Number.isFinite(qty) || qty <= 0) return;
-      if (price < priceRange.min || price > priceRange.max) return;
-      const usd = price * qty;
-      if (usd <= 0) return;
-      const bandIdx = Math.min(numBands - 1, Math.max(0, Math.floor((price - priceRange.min) / bucketPrice)));
-      const key = `${type}:${bandIdx}`;
-      let entry = buckets.get(key);
-      if (!entry) {
-        entry = {
-          type,
-          usd: 0,
-          bestLevelUsd: 0,
-          price,
-          color: type === 'BID' ? '#10b981' : '#ef4444',
-          bg: type === 'BID' ? 'rgba(16, 185, 129, 0.30)' : 'rgba(239, 68, 68, 0.30)'
-        };
-        buckets.set(key, entry);
-      }
-      entry.usd += usd;
-      if (usd > entry.bestLevelUsd) {
-        entry.bestLevelUsd = usd;
-        entry.price = price;
-      }
-    };
-
-    const spotBids = this.orderbook.bids || [];
-    const spotAsks = this.orderbook.asks || [];
-    const spotBestBid = spotBids.length > 0 ? spotBids[0][0] : 0;
-    const spotBestAsk = spotAsks.length > 0 ? spotAsks[0][0] : 0;
-    const spotMid = (spotBestBid > 0 && spotBestAsk > 0)
-      ? (spotBestBid + spotBestAsk) / 2
-      : (spotBestBid || spotBestAsk || this.orderbook.midPrice || 0);
-
-    if (spotBids.length > 0 || spotAsks.length > 0) {
-      for (const b of spotBids) addLevel(b[0], b[1], 'BID');
-      for (const a of spotAsks) addLevel(a[0], a[1], 'ASK');
-    } else {
-      for (const w of (this.orderbook.bidWalls || [])) addLevel(w.price, w.qty || (w.usd / Math.max(1e-8, w.price)), 'BID');
-      for (const w of (this.orderbook.askWalls || [])) addLevel(w.price, w.qty || (w.usd / Math.max(1e-8, w.price)), 'ASK');
-    }
-
-    const fut = this.orderbook.futuresWalls;
-    if (fut) {
-      const fBids = fut.bids || [];
-      const fAsks = fut.asks || [];
-      const futBestBid = fBids.length > 0 ? fBids[0][0] : 0;
-      const futBestAsk = fAsks.length > 0 ? fAsks[0][0] : 0;
-      const futMid = (futBestBid > 0 && futBestAsk > 0) ? (futBestBid + futBestAsk) / 2 : (futBestBid || futBestAsk || 0);
-      const basis = (spotMid > 0 && futMid > 0) ? (spotMid - futMid) : 0;
-
-      if (fBids.length > 0 || fAsks.length > 0) {
-        for (const b of fBids) {
-          let p = b[0] + basis;
-          if (spotBestAsk > 0 && p >= spotBestAsk) p = spotBestBid > 0 ? spotBestBid : spotBestAsk * 0.9999;
-          addLevel(p, b[1], 'BID');
+      const addLevel = (price, qty, type) => {
+        if (!Number.isFinite(price) || !Number.isFinite(qty) || qty <= 0) return;
+        if (price < priceRange.min || price > priceRange.max) return;
+        const usd = price * qty;
+        if (usd <= 0) return;
+        const bandIdx = Math.min(numBands - 1, Math.max(0, Math.floor((price - priceRange.min) / bucketPrice)));
+        const key = `${type}:${bandIdx}`;
+        let entry = buckets.get(key);
+        if (!entry) {
+          entry = {
+            type,
+            usd: 0,
+            bestLevelUsd: 0,
+            price,
+            color: type === 'BID' ? '#10b981' : '#ef4444',
+            bg: type === 'BID' ? 'rgba(16, 185, 129, 0.30)' : 'rgba(239, 68, 68, 0.30)'
+          };
+          buckets.set(key, entry);
         }
-        for (const a of fAsks) {
-          let p = a[0] + basis;
-          if (spotBestBid > 0 && p <= spotBestBid) p = spotBestAsk > 0 ? spotBestAsk : spotBestBid * 1.0001;
-          addLevel(p, a[1], 'ASK');
+        entry.usd += usd;
+        if (usd > entry.bestLevelUsd) {
+          entry.bestLevelUsd = usd;
+          entry.price = price;
         }
+      };
+
+      const spotBids = this.orderbook.bids || [];
+      const spotAsks = this.orderbook.asks || [];
+      const spotBestBid = spotBids.length > 0 ? spotBids[0][0] : 0;
+      const spotBestAsk = spotAsks.length > 0 ? spotAsks[0][0] : 0;
+      const spotMid = (spotBestBid > 0 && spotBestAsk > 0)
+        ? (spotBestBid + spotBestAsk) / 2
+        : (spotBestBid || spotBestAsk || this.orderbook.midPrice || 0);
+
+      if (spotBids.length > 0 || spotAsks.length > 0) {
+        for (const b of spotBids) addLevel(b[0], b[1], 'BID');
+        for (const a of spotAsks) addLevel(a[0], a[1], 'ASK');
       } else {
-        for (const w of (fut.bidWalls || [])) addLevel(w.price + basis, w.qty || (w.usd / Math.max(1e-8, w.price)), 'BID');
-        for (const w of (fut.askWalls || [])) addLevel(w.price + basis, w.qty || (w.usd / Math.max(1e-8, w.price)), 'ASK');
+        for (const w of (this.orderbook.bidWalls || [])) addLevel(w.price, w.qty || (w.usd / Math.max(1e-8, w.price)), 'BID');
+        for (const w of (this.orderbook.askWalls || [])) addLevel(w.price, w.qty || (w.usd / Math.max(1e-8, w.price)), 'ASK');
       }
+
+      const fut = this.orderbook.futuresWalls;
+      if (fut) {
+        const fBids = fut.bids || [];
+        const fAsks = fut.asks || [];
+        const futBestBid = fBids.length > 0 ? fBids[0][0] : 0;
+        const futBestAsk = fAsks.length > 0 ? fAsks[0][0] : 0;
+        const futMid = (futBestBid > 0 && futBestAsk > 0) ? (futBestBid + futBestAsk) / 2 : (futBestBid || futBestAsk || 0);
+        const basis = (spotMid > 0 && futMid > 0) ? (spotMid - futMid) : 0;
+
+        if (fBids.length > 0 || fAsks.length > 0) {
+          for (const b of fBids) {
+            let p = b[0] + basis;
+            if (spotBestAsk > 0 && p >= spotBestAsk) p = spotBestBid > 0 ? spotBestBid : spotBestAsk * 0.9999;
+            addLevel(p, b[1], 'BID');
+          }
+          for (const a of fAsks) {
+            let p = a[0] + basis;
+            if (spotBestBid > 0 && p <= spotBestBid) p = spotBestAsk > 0 ? spotBestAsk : spotBestBid * 1.0001;
+            addLevel(p, a[1], 'ASK');
+          }
+        } else {
+          for (const w of (fut.bidWalls || [])) addLevel(w.price + basis, w.qty || (w.usd / Math.max(1e-8, w.price)), 'BID');
+          for (const w of (fut.askWalls || [])) addLevel(w.price + basis, w.qty || (w.usd / Math.max(1e-8, w.price)), 'ASK');
+        }
+      }
+
+      const candidates = Array.from(buckets.values());
+      candidates.sort((a, b) => b.usd - a.usd);
+      const topWalls = candidates.slice(0, 10);
+      cachedOb = {
+        topWalls,
+        spotMid,
+        maxCandidateUsd: topWalls.length > 0 ? Math.max(1000, ...topWalls.map(w => w.usd)) : 1000
+      };
+      this._obWallsCacheKey = obCacheKey;
+      this._obWallsCached = cachedOb;
     }
 
-    const candidates = Array.from(buckets.values());
-    if (candidates.length === 0) {
+    const { topWalls, spotMid, maxCandidateUsd } = cachedOb;
+    if (!topWalls || topWalls.length === 0) {
       ctx.restore();
       return;
     }
-
-    // Show top 10 largest clustered liquidity zones in view
-    candidates.sort((a, b) => b.usd - a.usd);
-    const topWalls = candidates.slice(0, 10);
-    const maxCandidateUsd = Math.max(1000, ...topWalls.map(w => w.usd));
     const midY = spotMid > 0 ? Math.floor(this.priceToY(spotMid, priceRange, areaH)) : null;
 
     const wallsWithY = topWalls.map(w => {
@@ -2125,7 +2267,7 @@ class ChartPane {
         const candleColor = isBull ? theme.bullCandle : theme.bearCandle;
         const bodyTop = Math.min(yOpen, yClose);
         const bodyHeight = Math.max(2, Math.abs(yClose - yOpen));
-        const halfW = Math.max(2, this.barWidth / 2);
+        const halfW = this.barWidth / 2;
 
         ctx.fillStyle = candleColor;
         ctx.fillRect(x - halfW, bodyTop, this.barWidth, bodyHeight);
@@ -2202,7 +2344,7 @@ class ChartPane {
       // Body
       const bodyTop = Math.min(yOpen, yClose);
       const bodyHeight = Math.max(1.5, Math.abs(yClose - yOpen));
-      const halfW = Math.max(1.5, this.barWidth / 2);
+      const halfW = this.barWidth / 2;
 
       if (type === 'hollow' && isBull) {
         ctx.fillStyle = theme.bgCanvas;
@@ -2412,7 +2554,7 @@ class ChartPane {
         ['SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B'].includes(ind.type);
       if (!isMainOverlayProj) continue;
       const params = ind.params || {};
-      const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}`;
+      const indKey = this._getIndParamKey(ind);
 
       if (ind.type === 'EMA' || ind.type === 'SMA') {
         let line = cache.overlays.get(indKey);
@@ -2669,6 +2811,9 @@ class ChartPane {
         const radarKey = `${indKey}_${mtfSig}`;
         let radar = cache.overlays.get(radarKey);
         if (!radar) {
+          for (const k of Array.from(cache.overlays.keys())) {
+            if (k.startsWith(`${indKey}_`)) cache.overlays.delete(k);
+          }
           const radParams = Object.assign({}, params, { currentInterval: this.options.interval });
           radar = IndicatorsEngine.calculateMtfConfluenceRadar(candles, radParams, mtfMap);
           cache.overlays.set(radarKey, radar);
@@ -2718,6 +2863,40 @@ class ChartPane {
         if (mm && mm.success) {
           this._drawMMSessionLockOverlay(mm, candles, visRange, priceRange, areaH, params);
         }
+      } else if (ind.type === 'CUSTOM' && ind.code) {
+        const customKey = `${indKey}_${ind.code}`;
+        let res = cache.overlays.get(customKey);
+        if (!res) {
+          const canRunAsync = typeof Worker !== 'undefined' && typeof IndicatorsEngine.runCustomScriptAsync === 'function';
+          if (canRunAsync) {
+            const fullKey = `${cache.key}_${customKey}`;
+            if (!this._customOverlayPending.has(fullKey)) {
+              this._customOverlayPending.set(fullKey, true);
+              const targetCacheKey = cache.key;
+              IndicatorsEngine.runCustomScriptAsync(ind.code, candles, params)
+                .then((asyncRes) => {
+                  this._customOverlayPending.delete(fullKey);
+                  if (!this._destroyed && asyncRes) {
+                    this._lastCustomOverlayResults.set(customKey, asyncRes);
+                    if (this._indCache && this._indCache.key === targetCacheKey) {
+                      this._indCache.overlays.set(customKey, asyncRes);
+                    }
+                    this.scheduleRender();
+                  }
+                })
+                .catch(() => {
+                  this._customOverlayPending.delete(fullKey);
+                });
+            }
+            res = this._lastCustomOverlayResults.get(customKey) || null;
+          } else {
+            res = IndicatorsEngine.runCustomScript(ind.code, candles, params);
+            if (res) cache.overlays.set(customKey, res);
+          }
+        }
+        if (res && res.success) {
+          this._renderCustomScriptOverlayData(res, candles, visRange, priceRange, areaH);
+        }
       }
     }
   }
@@ -2725,8 +2904,8 @@ class ChartPane {
   _drawMMSessionLockOverlay(mm, candles, visRange, priceRange, areaH, params = {}) {
     if (!mm || !mm.success || !candles || candles.length === 0) return;
     const ctx = this.ctx;
-    const isLight = this.options.theme === 'light';
-    const chartW = this.width - this.priceAxisWidth;
+    const isLight = this._isLightTheme();
+    const chartW = this.getChartArea().w;
     const showSessions = params.showSessions !== false;
     const showTradeLines = params.showTradeLines !== false;
     const showHud = params.showHud !== false;
@@ -2839,19 +3018,15 @@ class ChartPane {
       }
     }
 
-    // 4. Compact Empirical Measurement HUD (Top-Right, stacked neatly)
-    if (showHud && mm.stats && chartW >= 340 && areaH >= 180) {
+    // 4. Compact Empirical Measurement HUD (Unified non-overlapping HUD layout)
+    if (showHud && mm.stats) {
       const st = mm.stats;
-      const hasApexHud = (this.indicators || []).some(i => i && i.enabled && !i.hidden && i.type === 'APEX_CYCLE' && i.params?.showStatsHud !== false);
       const hasLiqHud = (this.indicators || []).some(i => i && i.enabled && !i.hidden && i.type === 'LIQUIDITY_MAP' && i.params?.showHud !== false);
-      const topOffset = 12 + (hasApexHud ? 104 : 0) + (hasLiqHud ? 110 : 0);
-      const hudW = 304;
-      const hudH = 152;
       const maxProfW = hasLiqHud ? Math.min(68, Math.max(46, Math.round(chartW * 0.08))) : 0;
-      const hudX = Math.max(10, chartW - hudW - maxProfW - 14);
-      const hudY = Math.min(areaH - hudH - 10, topOffset);
+      const hudRect = this._allocateHudRect(304, 152, { rightInset: maxProfW + 2, plotW: chartW, areaH, minPlotW: 320, minAreaH: 180 });
 
-      if (hudY >= 8) {
+      if (hudRect) {
+        const { x: hudX, y: hudY, w: hudW, h: hudH } = hudRect;
         ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.93)' : 'rgba(11, 15, 25, 0.90)';
         ctx.strokeStyle = isLight ? 'rgba(56, 189, 248, 0.45)' : 'rgba(56, 189, 248, 0.35)';
         ctx.lineWidth = 1.1;
@@ -3442,10 +3617,13 @@ class ChartPane {
       );
     }
 
-    // 4. Compact Performance Stats HUD (Top-Right inside Plot Area)
+    // 4. Compact Performance Stats HUD (Unified non-overlapping HUD layout)
     const st = apex.stats;
     const plotW = this.getChartArea().w;
-    if (st && apex.params?.showStatsHud !== false && plotW >= 320 && areaH >= 160) {
+    const hudRect = (st && apex.params?.showStatsHud !== false)
+      ? this._allocateHudRect(284, st.openTrade ? 96 : 78, { plotW, areaH, minPlotW: 320, minAreaH: 160 })
+      : null;
+    if (hudRect) {
       let visMult = 1.0;
       let visWins = 0;
       let visLosses = 0;
@@ -3467,10 +3645,7 @@ class ChartPane {
       const posCol = isLight ? '#059669' : '#34d399';
       const negCol = isLight ? '#dc2626' : '#f87171';
 
-      const hudW = 284;
-      const hudH = st.openTrade ? 96 : 78;
-      const hudX = plotW - hudW - 12;
-      const hudY = 12;
+      const { x: hudX, y: hudY, w: hudW, h: hudH } = hudRect;
 
       ctx.fillStyle = hudBg;
       ctx.strokeStyle = hudBorder;
@@ -3747,10 +3922,13 @@ class ChartPane {
       }
     }
 
-    // 6. Compact Performance Stats HUD (Top-Right, stacked cleanly by hudSlot)
+    // 6. Compact Performance Stats HUD (Unified non-overlapping HUD layout)
     const st = strat.stats;
     const plotW = this.getChartArea().w;
-    if (st && strat.params?.showHud !== false && plotW >= 320 && areaH >= 150) {
+    const hudRect = (st && strat.params?.showHud !== false)
+      ? this._allocateHudRect(284, st.openTrade ? 74 : 58, { plotW, areaH, minPlotW: 320, minAreaH: 150 })
+      : null;
+    if (hudRect) {
       const isLight = this._isLightTheme();
       const hudBg = isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(11, 15, 25, 0.88)';
       const accent = strat.kind === 'BTC_MACD_TRAIL' ? '#22d3ee' : (strat.kind === 'BTC_OBV_TREND' ? '#10b981' : '#ec4899');
@@ -3760,12 +3938,8 @@ class ChartPane {
       const posCol = isLight ? '#059669' : '#34d399';
       const negCol = isLight ? '#dc2626' : '#f87171';
 
-      const hudW = 284;
-      const hudH = st.openTrade ? 74 : 58;
-      const hudX = plotW - hudW - 12;
-      const hudY = 12 + hudSlot * 82;
-      if (hudY + hudH < areaH - 12) {
-        ctx.fillStyle = hudBg;
+      const { x: hudX, y: hudY, w: hudW, h: hudH } = hudRect;
+      ctx.fillStyle = hudBg;
         ctx.strokeStyle = hudBorder;
         ctx.lineWidth = 1.1;
         ctx.beginPath();
@@ -3806,7 +3980,6 @@ class ChartPane {
           const tStr = st.openTrade.trailStop ? ` | Trail ${this.formatPrice(st.openTrade.trailStop)}` : '';
           ctx.fillText(`Open ${st.openTrade.side}: ${uSign}${st.openTrade.unrealizedPct.toFixed(1)}%${tStr}`, hudX + 10, hudY + 63);
         }
-      }
     }
 
     ctx.restore();
@@ -3970,7 +4143,10 @@ class ChartPane {
       }
     }
 
-    if (bv.params?.showHud !== false && plotW >= 320 && areaH >= 150) {
+    const hudRect = bv.params?.showHud !== false
+      ? this._allocateHudRect(316, bv.hasData ? 102 : 48, { plotW, areaH, minPlotW: 320, minAreaH: 150 })
+      : null;
+    if (hudRect) {
       const hudBg = isLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(11, 15, 25, 0.90)';
       const hudTitle = isLight ? '#0f172a' : '#f1f5f9';
       const hudMuted = isLight ? '#475569' : '#94a3b8';
@@ -3978,12 +4154,8 @@ class ChartPane {
       const negCol = isLight ? '#dc2626' : '#f87171';
       const warnCol = isLight ? '#d97706' : '#fbbf24';
 
-      const hudW = 316;
-      const hudH = bv.hasData ? 102 : 48;
-      const hudX = plotW - hudW - 12;
-      const hudY = 12 + hudSlot * 82;
-
-      if (hudY + hudH < areaH - 10) {
+      const { x: hudX, y: hudY, w: hudW, h: hudH } = hudRect;
+      {
         const sm = bv.summary || {};
         const verdict = sm.verdict || (bv.isEquity === false ? 'EQUITY ONLY' : 'LOADING…');
         const accent = !bv.hasData ? '#64748b'
@@ -4072,6 +4244,10 @@ class ChartPane {
     const indKey = `${ind.id || ind.type}_${JSON.stringify(params)}_${oiStamp}_${obStamp}`;
     let liq = cache.overlays.get(indKey);
     if (!liq) {
+      const prefix = `${this._getIndParamKey(ind)}_`;
+      for (const k of Array.from(cache.overlays.keys())) {
+        if (k.startsWith(prefix)) cache.overlays.delete(k);
+      }
       liq = IndicatorsEngine.calculateLiquidityHeatmap(candles, params, this._futuresMetrics, this.orderbook);
       cache.overlays.set(indKey, liq);
     }
@@ -4313,16 +4489,13 @@ class ChartPane {
       }
     }
 
-    // 4. Compact Georgian Summary HUD
+    // 4. Compact Georgian Summary HUD (Unified non-overlapping HUD layout)
     const st = liq.summary;
-    if (st && liq.params?.showHud !== false && chartW >= 340 && areaH >= 180) {
-      const hasApexHud = (this.indicators || []).some(
-        i => i && i.enabled && !i.hidden && i.type === 'APEX_CYCLE' && i.params?.showStatsHud !== false
-      );
-      const hudW = 286;
-      const hudH = 98;
-      const hudX = Math.max(10, chartW - hudW - maxProfW - 14);
-      const hudY = hasApexHud ? 116 : 12;
+    const liqHudRect = (st && liq.params?.showHud !== false)
+      ? this._allocateHudRect(286, 98, { rightInset: maxProfW + 2, plotW: chartW, areaH, minPlotW: 340, minAreaH: 180 })
+      : null;
+    if (liqHudRect) {
+      const { x: hudX, y: hudY, w: hudW, h: hudH } = liqHudRect;
 
       const hudBg = isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(11, 15, 25, 0.89)';
       const hudBorder = isLight ? 'rgba(245, 158, 11, 0.48)' : 'rgba(250, 204, 21, 0.38)';
@@ -4698,24 +4871,17 @@ class ChartPane {
       }
     }
 
-    // 5. Compact Georgian HUD (Top-Right, stacked neatly below Apex / Liquidity HUDs if active)
+    // 5. Compact Georgian HUD (Unified non-overlapping HUD layout)
     const st = esd.summary;
-    if (st && params.showHud !== false && chartW >= 320 && areaH >= 150) {
-      const hasApexHud = (this.indicators || []).some(
-        i => i && i.enabled && !i.hidden && i.type === 'APEX_CYCLE' && i.params?.showStatsHud !== false
-      );
+    if (st && params.showHud !== false) {
       const hasLiqHud = (this.indicators || []).some(
         i => i && i.enabled && !i.hidden && i.type === 'LIQUIDITY_MAP' && i.params?.showHud !== false
       );
-      const liqOffset = hasLiqHud ? 110 : 0;
-      const apexOffset = hasApexHud ? 104 : 0;
-      const hudW = 286;
-      const hudH = 92;
       const maxProfW = hasLiqHud ? Math.min(68, Math.max(46, Math.round(chartW * 0.08))) : 0;
-      const hudX = Math.max(10, chartW - hudW - maxProfW - 14);
-      const hudY = Math.min(areaH - hudH - 10, 12 + apexOffset + liqOffset);
+      const esdHudRect = this._allocateHudRect(286, 92, { rightInset: maxProfW + 2, plotW: chartW, areaH, minPlotW: 310, minAreaH: 150 });
 
-      if (hudY >= 8) {
+      if (esdHudRect) {
+        const { x: hudX, y: hudY, w: hudW, h: hudH } = esdHudRect;
         const isDanger = st.statusCode === 'SELL_DIV' || st.statusCode === 'DEVELOPING_DIV';
         const isBuyHot = st.statusCode === 'BUY_DIV' || st.statusCode === 'DEVELOPING_BUY_DIV';
         const isWarn = st.statusCode === 'EXTREME_STRETCH';
@@ -4969,18 +5135,14 @@ class ChartPane {
     if (chartW < 340 || areaH < 170) return;
 
     const isLight = this._isLightTheme();
-    const hasApexHud = (this.indicators || []).some(i => i && i.enabled && !i.hidden && i.type === 'APEX_CYCLE' && i.params?.showStatsHud !== false);
     const hasLiqHud = (this.indicators || []).some(i => i && i.enabled && !i.hidden && i.type === 'LIQUIDITY_MAP' && i.params?.showHud !== false);
-    const hasEmaHud = (this.indicators || []).some(i => i && i.enabled && !i.hidden && i.type === 'EMA21_DIV' && i.params?.showHud !== false);
 
     const rowH = 18;
-    const boxW = 286;
     const boxH = 44 + radar.rows.length * rowH;
     const maxProfW = hasLiqHud ? Math.min(68, Math.max(46, Math.round(chartW * 0.08))) : 0;
-    const topOffset = 12 + (hasApexHud ? 104 : 0) + (hasLiqHud ? 110 : 0) + (hasEmaHud ? 100 : 0);
-    const x = Math.max(10, chartW - boxW - maxProfW - 14);
-    const y = Math.min(areaH - boxH - 10, topOffset);
-    if (y < 8) return;
+    const mtfHudRect = this._allocateHudRect(286, boxH, { rightInset: maxProfW + 2, plotW: chartW, areaH, minPlotW: 320, minAreaH: 170 });
+    if (!mtfHudRect) return;
+    const { x, y, w: boxW } = mtfHudRect;
 
     ctx.save();
     ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.93)' : 'rgba(11, 15, 25, 0.90)';
@@ -5796,7 +5958,7 @@ class ChartPane {
       const w = Math.abs(pts[1].x - pts[0].x);
       const h = Math.abs(pts[1].y - pts[0].y);
 
-      ctx.fillStyle = style.fill || 'rgba(59, 130, 246, 0.12)';
+      ctx.fillStyle = style.fill || this._colorWithAlpha(color, 0.12);
       ctx.fillRect(left, top, w, h);
       ctx.strokeRect(left, top, w, h);
     } else if ((toolType === 'long' || toolType === 'short') && pts.length >= 2) {
@@ -5848,7 +6010,7 @@ class ChartPane {
       ctx.setLineDash([]);
 
       // Fill channel body
-      ctx.fillStyle = style.fill || 'rgba(59, 130, 246, 0.10)';
+      ctx.fillStyle = style.fill || this._colorWithAlpha(color, 0.10);
       ctx.beginPath();
       ctx.moveTo(p0.x, p0.y);
       ctx.lineTo(p1.x, p1.y);
@@ -5891,6 +6053,8 @@ class ChartPane {
       const anchorTime = pts[0].time || (candles[Math.max(0, Math.min(candles.length - 1, pts[0].barIndex || 0))]?.time || 0);
       if (anchorTime <= candles[candles.length - 1].time) {
         const anchorIdx = Math.max(0, Math.min(candles.length - 1, this.timeToBarIndex(anchorTime)));
+        const visRange = this.getVisibleRange();
+        const endIdx = Math.min(candles.length - 1, visRange.end);
         let cumVol = 0;
         let cumTypicalVol = 0;
         ctx.strokeStyle = style.color || '#00e5ff';
@@ -5898,16 +6062,18 @@ class ChartPane {
         ctx.beginPath();
         let started = false;
 
-        for (let i = anchorIdx; i < candles.length; i++) {
+        for (let i = anchorIdx; i <= endIdx; i++) {
           const c = candles[i];
           const vol = c.volume || 1;
           const hlc3 = (c.high + c.low + c.close) / 3;
           cumVol += vol;
           cumTypicalVol += hlc3 * vol;
           const avwapPrice = cumTypicalVol / (cumVol || 1);
-          const x = this.barIndexToX(i);
-          const y = this.priceToY(avwapPrice, priceRange, areaH);
-          if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+          if (i >= visRange.start - 1) {
+            const x = this.barIndexToX(i);
+            const y = this.priceToY(avwapPrice, priceRange, areaH);
+            if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+          }
         }
         if (started) ctx.stroke();
       }
@@ -5957,9 +6123,9 @@ class ChartPane {
     const yStop = this.priceToY(stopP, priceRange, areaH);
 
     const denomP = Math.abs(entryP) > 1e-12 ? entryP : 1;
-    const rewardPct = Math.abs((targetP - entryP) / denomP) * 100;
-    const riskPct = Math.abs((entryP - stopP) / denomP) * 100;
-    const rr = riskPct > 0 ? (rewardPct / riskPct).toFixed(2) : '1.0';
+    const rewardPct = isLong ? ((targetP - entryP) / denomP) * 100 : ((entryP - targetP) / denomP) * 100;
+    const riskPct = isLong ? ((entryP - stopP) / denomP) * 100 : ((stopP - entryP) / denomP) * 100;
+    const rr = riskPct > 0 ? (rewardPct / riskPct).toFixed(2) : '0.00';
 
     // Target Box (Green)
     ctx.fillStyle = 'rgba(16, 185, 129, 0.16)';
@@ -5986,9 +6152,9 @@ class ChartPane {
     // Labels
     ctx.font = 'bold 10px JetBrains Mono, monospace';
     ctx.fillStyle = '#10b981';
-    ctx.fillText(`Target: ${this.formatPrice(targetP)} (+${rewardPct.toFixed(2)}%)`, x1 + 6, yTarget - 4);
+    ctx.fillText(`Target: ${this.formatPrice(targetP)} (${rewardPct >= 0 ? '+' : ''}${rewardPct.toFixed(2)}%)`, x1 + 6, yTarget - 4);
     ctx.fillStyle = '#ef4444';
-    ctx.fillText(`Stop: ${this.formatPrice(stopP)} (-${riskPct.toFixed(2)}%)`, x1 + 6, yStop + 12);
+    ctx.fillText(`Stop: ${this.formatPrice(stopP)} (-${Math.max(0, riskPct).toFixed(2)}%)`, x1 + 6, yStop + 12);
     ctx.fillStyle = '#38bdf8';
     ctx.fillText(`Entry: ${this.formatPrice(entryP)} | R:R ${rr}`, x1 + 6, yEntry - 4);
   }
@@ -7282,7 +7448,7 @@ class ChartPane {
     const cache = this._ensureIndicatorCache(candles);
     const type = ind.type;
     const p = ind.params || {};
-    const cacheKey = `${ind.id || type}_${JSON.stringify(p)}_${type === 'CUSTOM' ? (ind.code || '') : ''}`;
+    const cacheKey = `${this._getIndParamKey(ind)}_${type === 'CUSTOM' ? (ind.code || '') : ''}`;
     let res = cache.subpanes.get(cacheKey);
     if (!res) {
       if (type === 'ADAPT_EFV') res = IndicatorsEngine.calculateAdaptiveEFV(candles, p);
@@ -7314,8 +7480,11 @@ class ChartPane {
             IndicatorsEngine.runCustomScriptAsync(ind.code, candles, p)
               .then((asyncRes) => {
                 this._customScriptPending.delete(fullKey);
-                if (!this._destroyed && this._indCache && this._indCache.key === targetCacheKey && asyncRes) {
-                  this._indCache.subpanes.set(cacheKey, asyncRes);
+                if (!this._destroyed && asyncRes) {
+                  this._lastCustomSubpaneResults.set(cacheKey, asyncRes);
+                  if (this._indCache && this._indCache.key === targetCacheKey) {
+                    this._indCache.subpanes.set(cacheKey, asyncRes);
+                  }
                   this.scheduleRender();
                 }
               })
@@ -7323,7 +7492,7 @@ class ChartPane {
                 this._customScriptPending.delete(fullKey);
               });
           }
-          return null;
+          return this._lastCustomSubpaneResults.get(cacheKey) || null;
         }
         res = IndicatorsEngine.runCustomScript(ind.code, candles, p);
       }
@@ -7736,12 +7905,13 @@ class ChartPane {
 
       // Bar Close Countdown Timer
       const countdownStr = this._getBarCountdownText(last.time);
-      if (countdownStr) {
+      if (countdownStr && mainAreaH >= 48) {
+        const cdY = yLast + 11 + 16 <= mainAreaH - 2 ? yLast + 11 : Math.max(2, yLast - 27);
         ctx.fillStyle = theme.borderScale || theme.gridColor || '#171c26';
-        ctx.fillRect(scaleX, yLast + 11, scaleW, 16);
+        ctx.fillRect(scaleX, cdY, scaleW, 16);
         ctx.fillStyle = theme.textColor || '#94a3b8';
         ctx.font = '9px JetBrains Mono, monospace';
-        ctx.fillText(`⏱ ${countdownStr}`, scaleX + 6, yLast + 23);
+        ctx.fillText(`⏱ ${countdownStr}`, scaleX + 6, cdY + 12);
       }
     }
 
@@ -7930,8 +8100,11 @@ class ChartPane {
 
         const bounds = this._getSubpaneNaturalBounds(subLayout.ind, candles, this.getVisibleRange());
         const curVal = this._getSubpaneYVal(ch.y, bounds.min, bounds.max, subLayout.topY, subLayout.botY, subLayout.h, subLayout.ind);
-        let curValStr = Math.abs(curVal) >= 100 ? curVal.toFixed(1) : curVal.toFixed(2);
-        if (Math.abs(curVal) >= 1000) curValStr = Math.round(curVal).toLocaleString();
+        const isFunding = String(subLayout.ind.type || '').toUpperCase().includes('FUNDING');
+        let curValStr = isFunding
+          ? `${(curVal * 100).toFixed(4)}%`
+          : (Math.abs(curVal) >= 100 ? curVal.toFixed(1) : curVal.toFixed(2));
+        if (!isFunding && Math.abs(curVal) >= 1000) curValStr = Math.round(curVal).toLocaleString();
 
         ctx.fillStyle = theme.crosshairTagBg || '#1e293b';
         ctx.fillRect(chartArea.w, ch.y - 10, chartArea.priceScaleW, 20);
@@ -8495,6 +8668,9 @@ class ChartPane {
           }
         }
       }
+      if (!this._legendBounds && this.legendEl) {
+        this._measureLegendBounds(true);
+      }
       return;
     }
 
@@ -8532,8 +8708,24 @@ class ChartPane {
     }
 
     this.legendEl.innerHTML = html;
-    this._lastLegendHtml = html;
     this._lastLegendStructKey = structKey;
+    this._measureLegendBounds(true);
+  }
+
+  _measureLegendBounds(reRenderIfChanged = false) {
+    if (!this.legendEl || this._destroyed) return;
+    const prev = this._legendBounds;
+    const right = (this.legendEl.offsetLeft || 0) + (this.legendEl.offsetWidth || 0);
+    const bottom = (this.legendEl.offsetTop || 0) + (this.legendEl.offsetHeight || 0);
+    this._legendBounds = {
+      left: this.legendEl.offsetLeft || 0,
+      top: this.legendEl.offsetTop || 0,
+      right,
+      bottom
+    };
+    if (reRenderIfChanged && (!prev || Math.abs(prev.bottom - bottom) > 2 || Math.abs(prev.right - right) > 2)) {
+      this.scheduleRender();
+    }
   }
 
   _getSeparatorAt(x, y) {
@@ -9233,19 +9425,31 @@ class ChartPane {
     }
 
     const centerX = (minX + maxX) / 2;
-    const toolbarW = this.floatingToolbar.offsetWidth || 260;
+    const toolbarW = this._floatingToolbarW || 260;
     const halfW = toolbarW / 2;
     const targetX = Math.max(halfW + 8, Math.min(chartArea.w - halfW - 8, centerX));
     const targetY = Math.max(50, minY - 48);
 
     this.floatingToolbar.style.left = `${targetX}px`;
     this.floatingToolbar.style.top = `${targetY}px`;
+    if (!this._floatingToolbarMeasured && typeof requestAnimationFrame === 'function') {
+      this._floatingToolbarMeasured = true;
+      requestAnimationFrame(() => {
+        if (!this._destroyed && this.floatingToolbar && !this.floatingToolbar.classList.contains('hidden')) {
+          const w = this.floatingToolbar.offsetWidth;
+          if (w > 0 && w !== this._floatingToolbarW) {
+            this._floatingToolbarW = w;
+            this.scheduleRender();
+          }
+        }
+      });
+    }
   }
 
-  pushDrawingSnapshot() {
+  pushDrawingSnapshot(snapshot = null) {
     if (!this._undoStack) this._undoStack = [];
     if (!this._redoStack) this._redoStack = [];
-    this._undoStack.push(JSON.parse(JSON.stringify(this.drawings || [])));
+    this._undoStack.push(snapshot || JSON.parse(JSON.stringify(this.drawings || [])));
     if (this._undoStack.length > 50) this._undoStack.shift();
     this._redoStack = [];
   }
@@ -9279,6 +9483,7 @@ class ChartPane {
     const clone = JSON.parse(JSON.stringify(orig));
     clone.id = `drw_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
     clone.locked = false;
+    if (clone.style) clone.style.locked = false;
     for (const p of clone.points || []) {
       const origBar = this.resolvePointBarIndex(p);
       p.barIndex = origBar + 3;
@@ -9353,6 +9558,7 @@ class ChartPane {
       const price = parseFloat(item.getAttribute('data-price') || '0');
 
       if (action === 'toggle-lock-drawing' && this.selectedDrawing) {
+        this.pushDrawingSnapshot();
         this.selectedDrawing.locked = !this.selectedDrawing.locked;
         if (!this.selectedDrawing.style) this.selectedDrawing.style = {};
         this.selectedDrawing.style.locked = this.selectedDrawing.locked;
@@ -9374,11 +9580,12 @@ class ChartPane {
         this.autoScale = true;
         this.priceScaleY = 1.0;
         this.priceOffsetY = 0.0;
+        this.priceLogOffsetY = 0.0;
         this.scrollOffset = 0;
         this.render();
       } else if (action === 'clear-drawings') {
         this.pushDrawingSnapshot();
-        this.drawings = this.drawings.filter(d => d.symbol !== this.options.symbol);
+        this.drawings = this.drawings.filter(d => d.symbol && d.symbol !== this.options.symbol);
         this.selectedDrawing = null;
         if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'clear', symbol: this.options.symbol });
         this.render();
@@ -9390,7 +9597,18 @@ class ChartPane {
     this._onWinClickBound = () => this._hideContextMenu();
     this._onWinScrollBound = () => this._hideContextMenu();
     this._onWinKeyDownBound = (e) => {
-      if (e.key === 'Escape') this._hideContextMenu();
+      if (e.key === 'Escape') {
+        this._hideContextMenu();
+        if (this.currentDrawing || this.waitingForSecondClick || this.waitingForThirdClick || this.isSelectingReplayCut || this.activeTool !== 'cursor') {
+          this.currentDrawing = null;
+          this.waitingForSecondClick = false;
+          this.waitingForThirdClick = false;
+          this.isSelectingReplayCut = false;
+          this.activeTool = 'cursor';
+          if (this.onToolReset) this.onToolReset();
+          this.render();
+        }
+      }
       const activeTag = document.activeElement?.tagName;
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
       if (document.activeElement?.isContentEditable) return;
@@ -9448,6 +9666,14 @@ class ChartPane {
     window.addEventListener('touchmove', this._onTouchMoveBound, { passive: false });
     window.addEventListener('touchend', this._onTouchEndBound, { passive: false });
     window.addEventListener('touchcancel', this._onTouchCancelBound, { passive: true });
+
+    this._onWinPointerReleaseBound = () => {
+      this._isTouchingLegend = false;
+      this._isTouchingSubpane = false;
+    };
+    window.addEventListener('pointerup', this._onWinPointerReleaseBound, { passive: true });
+    window.addEventListener('pointercancel', this._onWinPointerReleaseBound, { passive: true });
+    window.addEventListener('blur', this._onWinPointerReleaseBound, { passive: true });
   }
 
   destroy() {
@@ -9469,6 +9695,11 @@ class ChartPane {
     if (this._onWinClickBound) window.removeEventListener('click', this._onWinClickBound);
     if (this._onWinScrollBound) window.removeEventListener('scroll', this._onWinScrollBound);
     if (this._onWinKeyDownBound) window.removeEventListener('keydown', this._onWinKeyDownBound);
+    if (this._onWinPointerReleaseBound) {
+      window.removeEventListener('pointerup', this._onWinPointerReleaseBound);
+      window.removeEventListener('pointercancel', this._onWinPointerReleaseBound);
+      window.removeEventListener('blur', this._onWinPointerReleaseBound);
+    }
     if (this._onContextMenuBound) this.canvas.removeEventListener('contextmenu', this._onContextMenuBound);
     if (this._onMouseLeaveBound) this.canvas.removeEventListener('mouseleave', this._onMouseLeaveBound);
     if (this._onMouseDownBound) this.canvas.removeEventListener('mousedown', this._onMouseDownBound);
@@ -9619,13 +9850,14 @@ class ChartPane {
     if (hit) {
       this.selectedDrawing = hit.drawing;
       if (!hit.drawing.locked) {
-        this.pushDrawingSnapshot();
+        this._drawingActuallyMoved = false;
         this.draggedHandle = hit.handleIndex;
         this.isDraggingDrawing = true;
         const mainH = this._getMainAreaH();
         this.dragStart = {
           x,
           y,
+          undoSnapshot: JSON.parse(JSON.stringify(this.drawings || [])),
           startPoints: JSON.parse(JSON.stringify(hit.drawing.points || [])),
           startBarIdx: this.xToBarIndex(x),
           startPrice: this.yToPrice(y, priceRange, mainH)
@@ -9647,6 +9879,7 @@ class ChartPane {
       y,
       scrollOffset: this.scrollOffset,
       priceOffsetY: this.priceOffsetY,
+      priceLogOffsetY: this.priceLogOffsetY || 0,
       startPriceRange: priceRange,
       subpaneLayout: clickedSubLayout,
       subpaneOffsetY: clickedSubLayout?.ind?.offsetY || 0.0
@@ -9657,17 +9890,14 @@ class ChartPane {
   }
 
   _onMouseMove(e) {
+    if (this._destroyed || !this.canvas) return;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    const chartArea = this.getChartArea();
-    const visRange = this.getVisibleRange();
-    const priceRange = this.getPriceRange(visRange);
-    const candles = this.getActiveCandles();
 
-    // Check if an active drag or drawing interaction is currently taking place
+    // Check if an active drag or drawing interaction is currently taking place BEFORE computing price range
     const isActiveDrag = this.isDragging || this.isDraggingSubpaneSep || this.isDraggingSubpaneScaleY ||
       this.isDraggingScaleY || this.isDraggingScaleX || this.isDraggingDrawing || !!this.draggedTradeLevel ||
       (this.currentDrawing && this.currentDrawing.points && this.currentDrawing.points.length >= 1);
@@ -9679,10 +9909,15 @@ class ChartPane {
         if (this.onCrosshairSync) {
           this.onCrosshairSync(this, this.crosshair);
         }
-        this.render();
+        this.scheduleRender();
       }
       return;
     }
+
+    const chartArea = this.getChartArea();
+    const visRange = this.getVisibleRange();
+    const priceRange = this.getPriceRange(visRange);
+    const candles = this.getActiveCandles();
 
     // Subpane Separator Dragging
     if (this.isDraggingSubpaneSep && this.draggedSepIdx >= 0) {
@@ -9755,7 +9990,7 @@ class ChartPane {
       const mainH = this._getMainAreaH();
       const curPrice = this.yToPrice(y, priceRange, mainH);
       const absP = Math.abs(curPrice);
-      const dec = absP >= 1000 ? 2 : (absP >= 1 ? 2 : (absP >= 0.01 ? 4 : (absP >= 0.0001 ? 6 : 8)));
+      const dec = absP >= 10 ? 2 : (absP >= 0.01 ? 4 : (absP >= 0.0001 ? 6 : (absP >= 1e-5 ? 8 : 10)));
       const mult = Math.pow(10, dec);
       const roundedPrice = Math.round(curPrice * mult) / mult;
       if (this.draggedTradeLevel.type === 'tp') {
@@ -9769,17 +10004,29 @@ class ChartPane {
 
     // Dragging Drawing Handle or Whole Drawing
     if (this.isDraggingDrawing && this.selectedDrawing && !this.selectedDrawing.locked) {
+      if (this.dragStart && (Math.abs(x - this.dragStart.x) > 1 || Math.abs(y - this.dragStart.y) > 1)) {
+        this._drawingActuallyMoved = true;
+      }
       const mainH = this._getMainAreaH();
       if (this.draggedHandle >= 0 && this.selectedDrawing.points[this.draggedHandle]) {
         const pt = this._resolveChartPoint(x, y);
-        this.selectedDrawing.points[this.draggedHandle].barIndex = pt.barIndex;
-        this.selectedDrawing.points[this.draggedHandle].time = pt.time;
-        this.selectedDrawing.points[this.draggedHandle].price = pt.price;
+        const targetPt = this.selectedDrawing.points[this.draggedHandle];
+        if (targetPt.barIndex !== pt.barIndex || targetPt.price !== pt.price) {
+          this._drawingActuallyMoved = true;
+        }
+        targetPt.barIndex = pt.barIndex;
+        targetPt.time = pt.time;
+        targetPt.price = pt.price;
       } else if (this.dragStart && this.dragStart.startPoints) {
         const curBarIdx = this.xToBarIndex(x);
         const curPrice = this.yToPrice(y, priceRange, mainH);
         const deltaBar = curBarIdx - this.dragStart.startBarIdx;
+        const isLog = this.options.scaleMode === 'log';
+        const priceRatio = isLog ? (curPrice / Math.max(1e-12, this.dragStart.startPrice)) : 1;
         const deltaPrice = curPrice - this.dragStart.startPrice;
+        if (deltaBar !== 0 || (isLog ? Math.abs(priceRatio - 1) > 1e-6 : deltaPrice !== 0)) {
+          this._drawingActuallyMoved = true;
+        }
         for (let i = 0; i < this.selectedDrawing.points.length; i++) {
           const sp = this.dragStart.startPoints[i];
           if (sp) {
@@ -9787,7 +10034,9 @@ class ChartPane {
             const newBar = spBar + deltaBar;
             this.selectedDrawing.points[i].barIndex = newBar;
             this.selectedDrawing.points[i].time = this.barIndexToTime(newBar);
-            this.selectedDrawing.points[i].price = (sp.price || 0) + deltaPrice;
+            this.selectedDrawing.points[i].price = isLog
+              ? Math.max(1e-12, (sp.price || 1e-12) * priceRatio)
+              : (sp.price || 0) + deltaPrice;
           }
         }
       }
@@ -9818,14 +10067,20 @@ class ChartPane {
         }
 
         if (!this.autoScale) {
-          const startRange = this.dragStart.startPriceRange ? this.dragStart.startPriceRange.range : priceRange.range;
+          const sr = this.dragStart.startPriceRange || priceRange;
           const mainH = Math.max(80, this._lastMainAreaH || chartArea.h);
-          const pricePerPx = startRange / mainH;
-          this.priceOffsetY = this.dragStart.priceOffsetY + dy * pricePerPx;
+          if (this.options.scaleMode === 'log') {
+            const logRange = Math.log(Math.max(1e-12, sr.max)) - Math.log(Math.max(1e-12, sr.min));
+            this.priceLogOffsetY = (this.dragStart.priceLogOffsetY || 0) + dy * (logRange / mainH);
+          } else {
+            const startRange = sr.range;
+            const pricePerPx = startRange / mainH;
+            this.priceOffsetY = this.dragStart.priceOffsetY + dy * pricePerPx;
+          }
         }
       }
       this._checkInfiniteScroll();
-      this.render();
+      this.scheduleRender();
       return;
     }
 
@@ -9962,11 +10217,27 @@ class ChartPane {
     if (this.isDraggingDrawing) {
       this.isDraggingDrawing = false;
       this.draggedHandle = null;
-      if (this.onDrawingsUpdated && this.selectedDrawing) {
-        this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
-      } else if (this.onDrawingsUpdated) {
-        this.onDrawingsUpdated(this.drawings);
+      const moved = !!this._drawingActuallyMoved;
+      this._drawingActuallyMoved = false;
+      if (moved) {
+        if (this.dragStart?.undoSnapshot) {
+          this.pushDrawingSnapshot(this.dragStart.undoSnapshot);
+        }
+        if (this.onDrawingsUpdated && this.selectedDrawing) {
+          this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
+        } else if (this.onDrawingsUpdated) {
+          this.onDrawingsUpdated(this.drawings);
+        }
       }
+      this.render();
+      return;
+    }
+
+    if (this.currentDrawing && this.currentDrawing.toolType === 'brush' && this.currentDrawing.points.length < 2) {
+      this.currentDrawing = null;
+      this.waitingForSecondClick = false;
+      this.activeTool = 'cursor';
+      if (this.onToolReset) this.onToolReset();
       this.render();
       return;
     }
@@ -10457,6 +10728,7 @@ class ChartPane {
     const friction = 0.92;
 
     const step = () => {
+      if (this._destroyed) return;
       vel *= friction;
       if (Math.abs(vel) < 0.25) return;
       const barDelta = vel / this.barSpacing;
