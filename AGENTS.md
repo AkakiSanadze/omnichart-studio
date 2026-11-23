@@ -34,6 +34,17 @@ The `./omnichart` runner requires **zero external packages** and works whether t
 # Inspect Orderbook depth (Whale walls, Spread, Imbalance)
 ./omnichart market orderbook BTCUSDT --limit 25
 
+# Stock fundamentals & Warren Buffett valuation / US Market Cap to GDP macro ratio
+./omnichart market fundamentals AAPL
+./omnichart market macro-buffett
+
+# Prediction Markets (Polymarket & Kalshi, 0–100% odds)
+./omnichart predictions list --limit 20
+./omnichart predictions open POLY:<slug-or-id>
+
+# MM Playbook #11 empirical statistical validator
+./omnichart research mm-playbook --symbols BTCUSDT,ETHUSDT --tf 15m --years 3
+
 # List real-time watchlist tickers & 24h performance
 ./omnichart market tickers
 ```
@@ -49,7 +60,7 @@ When the user has OmniChart Studio open in their browser (`http://127.0.0.1:8788
 ./omnichart chart layout 2x2
 ./omnichart chart layout 1x1
 
-# Change candle style (candles, heikin, renko, linebreak, line, area)
+# Change candle style (candles, hollow, heikin, renko, linebreak, line, area)
 ./omnichart chart style heikin
 
 # Toggle indicators on active pane
@@ -64,9 +75,12 @@ When the user has OmniChart Studio open in their browser (`http://127.0.0.1:8788
 # Clear all drawings for a symbol
 ./omnichart chart clear-drawings --symbol BTCUSDT
 
-# Open any bottom dock panel (script-studio, paper-trading, strategy-tester, market-screener, calendar, trading-journal, portfolio, ai-studio)
+# Open any bottom dock panel (script-studio, paper-trading, strategy-tester, market-screener, predictions, calendar, trading-journal, portfolio, ai-studio)
 ./omnichart chart tab ai-studio
 ./omnichart chart tab paper-trading
+
+# Selective or full studio reset (requires explicit --yes)
+./omnichart reset --categories drawings,alerts --yes
 ```
 
 ### 4. Paper Trading Terminal Automation
@@ -94,8 +108,8 @@ When the user has OmniChart Studio open in their browser (`http://127.0.0.1:8788
 # List all active alerts
 ./omnichart alert list
 
-# Add new alert (PRICE_CROSS, CROSS_ABOVE, CROSS_BELOW, RSI_ABOVE, etc.)
-./omnichart alert add --symbol BTCUSDT --condition PRICE_CROSS --price 85000 --message "BTC 85k Breakout"
+# Add new alert (PRICE_CROSS, CROSS_ABOVE, CROSS_BELOW, RSI_ABOVE, MM_LOCK_HIGH, etc., optional --tf and --repeat)
+./omnichart alert add --symbol BTCUSDT --condition PRICE_CROSS --price 85000 --tf 1h --repeat REPEAT --message "BTC 85k Breakout"
 
 # Delete alert by ID
 ./omnichart alert delete --id 1

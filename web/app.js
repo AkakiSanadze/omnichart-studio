@@ -255,44 +255,6 @@
   const AGGREGATABLE_SOURCES = ['BINANCE', 'BINANCE_FUTURES', 'BYBIT'];
   const LIVE_STREAM_SOURCES = ['BINANCE', 'BINANCE_FUTURES', 'BYBIT', 'GECKOTERMINAL', 'COINGECKO'];
 
-  async function fetchBybitKlines(sym, interval, limit) {
-    const bybitTf = BYBIT_INTERVAL_MAP[interval] || '60';
-    const want = Math.min(Math.max(parseInt(limit) || 500, 10), 1000);
-    const url = `https://api.bybit.com/v5/market/kline?category=spot&symbol=${encodeURIComponent(sym)}&interval=${bybitTf}&limit=${want}`;
-    const resp = await _nativeFetch(url);
-    if (!resp || !resp.ok) return null;
-    const data = await resp.json();
-    const list = (data && data.result && data.result.list) || [];
-    if (!list.length) return null;
-    // Bybit returns newest-first: [start, open, high, low, close, volume, turnover]
-    return list.map(k => ({
-      time: Math.floor(parseInt(k[0]) / 1000),
-      open: parseFloat(k[1]),
-      high: parseFloat(k[2]),
-      low: parseFloat(k[3]),
-      close: parseFloat(k[4]),
-      volume: parseFloat(k[5])
-    })).reverse();
-  }
-
-  async function fetchBinanceFuturesKlines(sym, interval, limit) {
-    const futTf = FUTURES_INTERVAL_MAP[interval] || '1h';
-    const want = Math.min(Math.max(parseInt(limit) || 500, 10), 1500);
-    const url = `https://fapi.binance.com/fapi/v1/klines?symbol=${encodeURIComponent(sym)}&interval=${futTf}&limit=${want}`;
-    const resp = await _nativeFetch(url);
-    if (!resp || !resp.ok) return null;
-    const raw = await resp.json();
-    if (!Array.isArray(raw) || !raw.length) return null;
-    return raw.map(k => ({
-      time: Math.floor(k[0] / 1000),
-      open: parseFloat(k[1]),
-      high: parseFloat(k[2]),
-      low: parseFloat(k[3]),
-      close: parseFloat(k[4]),
-      volume: parseFloat(k[5])
-    }));
-  }
-
   // --- Toast Notifications ---
   function showToast(message, type = 'info', duration = 3000) {
     const container = document.getElementById('toast-container');
@@ -5121,7 +5083,19 @@
       return payload;
     }
 
+    let _syncInFlight = false;
+
     async function pushSync(silent = false) {
+      if (_syncInFlight) return false;
+      _syncInFlight = true;
+      try {
+        return await _pushSyncInner(silent);
+      } finally {
+        _syncInFlight = false;
+      }
+    }
+
+    async function _pushSyncInner(silent = false) {
       const token = (tokenInput?.value || getSyncToken()).trim();
       if (!token) {
         const err = 'არასწორი ტოკენი';
@@ -8751,11 +8725,6 @@
         renderIndicatorPresetsBar();
         showToast(`სეტი "${name.trim()}" შეინახა!`, 'success', 2000);
       });
-    }
-
-    // Update active count badge and active list
-    function updateIndicatorsActiveCount() {
-      renderActiveIndicatorsSidebarList();
     }
 
     // Synchronize Indicator Checkboxes & Active List with the active pane
@@ -13959,7 +13928,6 @@
     const symUpper = String(symbol || '').toUpperCase();
     if (!symUpper) return;
     const nowMs = Date.now();
-    const prevPrice = _lastSymbolPrices.get(symUpper) ?? curPrice;
 
     // 1. Smart Alerts 2.0
     state.alerts.forEach(async (a) => {

@@ -9,12 +9,12 @@
 
 | Component | File | Purpose |
 |---|---|---|
-| **Pine Script v5 Indicator** | [mm_playbook_v11_indicator.pine](file:///home/akaki/Desktop/Tradingview%20Copy/pine/mm_playbook_v11_indicator.pine) | Zero-repaint causal overlay with session boxes, lock labels, SL/TP/17:00 lines, on-chart stats table, 24h NY histogram, and 6 `alertcondition()` alerts |
-| **Pine Script v5 Strategy** | [mm_playbook_v11_strategy.pine](file:///home/akaki/Desktop/Tradingview%20Copy/pine/mm_playbook_v11_strategy.pine) | Dedicated `strategy()` script compatible with TradingView **Deep Backtesting** (`process_orders_on_close=true`, `17:00 NY` close-all) |
-| **Python 3.12 Stdlib Validator** | [mm_playbook_validator.py](file:///home/akaki/Desktop/Tradingview%20Copy/backend/mm_playbook_validator.py) | Fetches & SQLite-caches 3+ years (~105,120 bars) of Binance 15m/1h OHLCV for `BTCUSDT` and `ETHUSDT`, computes all 8 metric groups & benchmarks |
-| **CLI Integration** | [cli.py](file:///home/akaki/Desktop/Tradingview%20Copy/backend/cli.py) | `./omnichart research mm-playbook` command + `./omnichart chart indicator MM_SESSION_LOCK --on` |
-| **OmniChart Studio Native UI** | [indicators_engine.js](file:///home/akaki/Desktop/Tradingview%20Copy/web/indicators_engine.js), [chart_engine.js](file:///home/akaki/Desktop/Tradingview%20Copy/web/chart_engine.js) | `MM_SESSION_LOCK` native canvas overlay, compact HUD with 24h mini histogram, settings modal, and alert conditions |
-| **Automated Tests** | [test_mm_playbook_validator.py](file:///home/akaki/Desktop/Tradingview%20Copy/tests/test_mm_playbook_validator.py), [test_indicators_engine.js](file:///home/akaki/Desktop/Tradingview%20Copy/tests/test_indicators_engine.js) | DST transition (`23h`/`25h`), weekend/partial-day exclusion, SL-first tie-break, and zero-lookahead causality tests |
+| **Pine Script v5 Indicator** | [mm_playbook_v11_indicator.pine](../pine/mm_playbook_v11_indicator.pine) | Zero-repaint causal overlay with session boxes, lock labels, SL/TP/17:00 lines, on-chart stats table, 24h NY histogram, and 6 `alertcondition()` alerts |
+| **Pine Script v5 Strategy** | [mm_playbook_v11_strategy.pine](../pine/mm_playbook_v11_strategy.pine) | Dedicated `strategy()` script compatible with TradingView **Deep Backtesting** (`process_orders_on_close=true`, `17:00 NY` close-all) |
+| **Python 3.12 Stdlib Validator** | [mm_playbook_validator.py](../backend/mm_playbook_validator.py) | Fetches & SQLite-caches 3+ years (~105,120 bars) of Binance 15m/1h OHLCV for `BTCUSDT` and `ETHUSDT`, computes all 8 metric groups & benchmarks |
+| **CLI Integration** | [cli.py](../backend/cli.py) | `./omnichart research mm-playbook` command + `./omnichart chart indicator MM_SESSION_LOCK --on` |
+| **OmniChart Studio Native UI** | [indicators_engine.js](../web/indicators_engine.js), [chart_engine.js](../web/chart_engine.js) | `MM_SESSION_LOCK` native canvas overlay, compact HUD with 24h mini histogram, settings modal, and alert conditions |
+| **Automated Tests** | [test_mm_playbook_validator.py](../tests/test_mm_playbook_validator.py), [test_indicators_engine.js](../tests/test_indicators_engine.js) | DST transition (`23h`/`25h`), weekend/partial-day exclusion, SL-first tie-break, and zero-lookahead causality tests |
 
 ---
 
@@ -45,8 +45,8 @@
 
 ### A. TradingView (Pine Script v5)
 1. Open TradingView on **`BINANCE:BTCUSDT`** or **`BINANCE:ETHUSDT`** (`15m` primary, or `1h`).
-2. Copy [mm_playbook_v11_indicator.pine](file:///home/akaki/Desktop/Tradingview%20Copy/pine/mm_playbook_v11_indicator.pine) into Pine Editor → **Add to chart** to view session boxes, lock labels, SL/TP lines, and the two summary/24h tables.
-3. For multi-year simulation in TradingView, paste [mm_playbook_v11_strategy.pine](file:///home/akaki/Desktop/Tradingview%20Copy/pine/mm_playbook_v11_strategy.pine) into Pine Editor → open **Strategy Tester** → enable **Deep Backtesting** (available on TradingView Premium+) across a 3-year date range.
+2. Copy [mm_playbook_v11_indicator.pine](../pine/mm_playbook_v11_indicator.pine) into Pine Editor → **Add to chart** to view session boxes, lock labels, SL/TP lines, and the two summary/24h tables.
+3. For multi-year simulation in TradingView, paste [mm_playbook_v11_strategy.pine](../pine/mm_playbook_v11_strategy.pine) into Pine Editor → open **Strategy Tester** → enable **Deep Backtesting** (available on TradingView Premium+) across a 3-year date range.
 
 ### B. Python 3.12 Validator (Full 3-Year Historical Reproduction)
 Zero external Python packages required (100% Python 3.12 stdlib):

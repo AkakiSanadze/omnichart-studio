@@ -126,7 +126,8 @@ plotShape(sellSignal, { location: 'abovebar', color: '#ef4444', text: 'SELL', sh
   - Win Rate და PnL ანალიტიკა ტეგების მიხედვით.
   - 28-დღიანი PnL კალენდარული Heatmap ბადე (მწვანე/წითელი დღეებით).
 - **🌐 დროის სარტყელი, ⌘K Palette & ცხელი კლავიშები**:
-  - Timezone Selector: UTC, New York (-5), London (0), Tbilisi (+4), Tokyo (+9).
+  - Timezone Selector: UTC, New York (-5), London (0), Frankfurt (+1), Tbilisi (+4), Tokyo (+9).
+  - 72 ჩაშენებული კატალოგის ინდიკატორი (+ Custom Pine/JS სკრიპტები) და 147 default watchlist სიმბოლო (+ Polymarket / Kalshi Prediction Markets).
   - Quick Command Palette (`Ctrl+K` ან `Cmd+K`): მომენტალური გადართვა სიმბოლოებზე, ტაიმფრეიმებზე, ინდიკატორებსა და ხელსაწყოებზე.
   - UI & Drawing Shortcuts: `Alt+B` (მარჯვენა საიდბარის ჩაკეცვა/გახსნა), `Alt+F` (მთავარი გრაფიკის მაქსიმიზაცია), `Alt+S` (სიმბოლოს ძიება), `Alt+A` (Venice AI Studio), ხოლო ხატვის ხელსაწყოები გადატანილია `Alt+T/H/V/G/R/L/K/U/M`-ზე, რათა ჩარტზე თავისუფალი ტექსტის აკრეფა (`Type-on-Chart`) შეუფერხებლად მუშაობდეს.
 
@@ -149,6 +150,7 @@ OmniChart Studio შექმნილია უნიკალური ორ�
 - **მონაცემთა მიღება**:
   - **კრიპტო**: პირდაპირ ბრაუზერიდან Binance-ის ღია CORS REST API-ით (`api.binance.com/api/v3/klines`, `depth`, `ticker/24hr`) და Binance WebSocket-ით.
   - **აქციები / ფორექსი**: Vercel Python Serverless ფუნქციის (`api/yahoo.py`) მეშვეობით, ყოველგვარი გარე ბიბლიოთეკების გარეშე.
+  - **Web Push შეტყობინებები Vercel-ზე**: `api/push-send.py` იყენებს `requirements.txt`-ში არსებულ `pywebpush`-ს და მუშაობს **fail-closed (`403`)** რეჟიმში — ჩასართავად Vercel Environment Variables-ში აუცილებელია `PUSH_ALLOWED_GITHUB_USERS` და `VAPID_PRIVATE_KEY` (`VAPID_CONTACT` სურვილისამებრ).
 
 ---
 
