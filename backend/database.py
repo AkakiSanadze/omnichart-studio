@@ -7,6 +7,7 @@ Custom Scripts, Paper Trades, Price Alerts, Watchlists, and Custom Datasets.
 import json
 import math
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -17,6 +18,30 @@ _UNSET = object()
 _CREATED_DB_DIRS = set()
 CUSTOM_DATASET_VERSION = 0
 WATCHLIST_VERSION = 0
+
+SYMBOL_REGEX = re.compile(r"^(?:(?:POLY|PM|KALSHI|KL):[A-Za-z0-9._\-]{1,64}|[A-Za-z0-9._=\-^]{1,20})$", re.IGNORECASE)
+
+
+def is_valid_symbol(symbol: str) -> bool:
+    return bool(isinstance(symbol, str) and symbol.strip() and ".." not in symbol and SYMBOL_REGEX.match(symbol.strip()))
+
+
+def normalize_symbol(symbol: str) -> str:
+    """Normalize asset or prediction market symbol, preserving case for Polymarket slugs."""
+    if not isinstance(symbol, str):
+        return ""
+    s = symbol.strip()
+    if not s:
+        return ""
+    if ":" in s:
+        prefix, rest = s.split(":", 1)
+        p_up = prefix.upper().strip()
+        raw_id = rest.strip()
+        if p_up in ("POLY", "PM"):
+            return f"POLY:{raw_id}"
+        if p_up in ("KALSHI", "KL"):
+            return f"KALSHI:{raw_id.upper()}"
+    return s.upper()
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -732,7 +757,7 @@ def init_db(db_path: str = None) -> None:
         wal_conn.close()
 
     with write_tx(db_path) as conn:
-        conn.executescript(
+        ddl_statements = [
             """
             CREATE TABLE IF NOT EXISTS workspaces (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -745,8 +770,9 @@ def init_db(db_path: str = None) -> None:
                 theme_json TEXT NOT NULL,
                 panes_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
-            );
-
+            )
+            """,
+            """
             CREATE TABLE IF NOT EXISTS drawings (
                 id TEXT PRIMARY KEY,
                 symbol TEXT NOT NULL,
@@ -756,9 +782,10 @@ def init_db(db_path: str = None) -> None:
                 points_json TEXT NOT NULL,
                 style_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_drawings_symbol ON drawings(symbol);
-
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_drawings_symbol ON drawings(symbol)",
+            """
             CREATE TABLE IF NOT EXISTS custom_scripts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT UNIQUE NOT NULL,
@@ -767,8 +794,9 @@ def init_db(db_path: str = None) -> None:
                 params_json TEXT DEFAULT '{}',
                 enabled INTEGER DEFAULT 0,
                 updated_at TEXT NOT NULL
-            );
-
+            )
+            """,
+            """
             CREATE TABLE IF NOT EXISTS paper_trades (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 symbol TEXT NOT NULL,
@@ -786,8 +814,9 @@ def init_db(db_path: str = None) -> None:
                 notes TEXT DEFAULT '',
                 opened_at TEXT NOT NULL,
                 closed_at TEXT
-            );
-
+            )
+            """,
+            """
             CREATE TABLE IF NOT EXISTS alerts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 symbol TEXT NOT NULL,
@@ -798,16 +827,18 @@ def init_db(db_path: str = None) -> None:
                 triggered INTEGER DEFAULT 0,
                 triggered_at TEXT,
                 created_at TEXT NOT NULL
-            );
-
+            )
+            """,
+            """
             CREATE TABLE IF NOT EXISTS watchlist (
                 symbol TEXT PRIMARY KEY,
                 display_name TEXT NOT NULL,
                 category TEXT NOT NULL,
                 source TEXT NOT NULL,
                 sort_order INTEGER DEFAULT 0
-            );
-
+            )
+            """,
+            """
             CREATE TABLE IF NOT EXISTS custom_datasets (
                 symbol TEXT NOT NULL,
                 interval TEXT NOT NULL,
@@ -815,24 +846,25 @@ def init_db(db_path: str = None) -> None:
                 candles_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (symbol, interval)
-            );
-
+            )
+            """,
+            """
             CREATE TABLE IF NOT EXISTS app_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
-            );
-
+            )
+            """,
+            """
             CREATE TABLE IF NOT EXISTS onchain_cache (
                 cache_key TEXT PRIMARY KEY,
                 payload_json TEXT NOT NULL,
                 source TEXT DEFAULT '',
                 updated_ts INTEGER NOT NULL
-            );
-            """
-        )
-
-        # Re-open transaction after executescript (which issues implicit COMMIT)
-        conn.execute("BEGIN IMMEDIATE")
+            )
+            """,
+        ]
+        for stmt in ddl_statements:
+            conn.execute(stmt)
 
         now = utc_now_iso()
 
@@ -1142,7 +1174,7 @@ def get_drawings(symbol: str = None, db_path: str = None) -> list:
         if symbol:
             rows = conn.execute(
                 "SELECT * FROM drawings WHERE symbol = ? ORDER BY created_at ASC",
-                (symbol.strip().upper(),)
+                (normalize_symbol(symbol),)
             ).fetchall()
         else:
             rows = conn.execute("SELECT * FROM drawings ORDER BY created_at ASC").fetchall()
@@ -1173,17 +1205,17 @@ def _save_drawing_conn(conn: sqlite3.Connection, drawing: dict) -> dict:
     now = utc_now_iso()
     d_id = str(drawing.get("id") or f"drw_{int(datetime.now().timestamp() * 1000)}_{uuid.uuid4().hex[:6]}")
     raw_sym = drawing.get("symbol")
-    symbol = (raw_sym.strip().upper() if isinstance(raw_sym, str) and raw_sym.strip() else "BTCUSDT")
+    symbol = (normalize_symbol(raw_sym) if isinstance(raw_sym, str) and raw_sym.strip() else "BTCUSDT")
     interval = drawing.get("interval") or "ALL"
     pane_index = int(drawing.get("paneIndex") or 0)
     tool_type = drawing.get("toolType") or drawing.get("type") or "trendline"
     points_json = json.dumps(drawing.get("points") or [])
     style = dict(drawing.get("style") or {})
-    if "label" in drawing and "label" not in style:
+    if "label" in drawing and drawing["label"] is not None:
         style["label"] = drawing["label"]
-    if "color" in drawing and "color" not in style:
+    if "color" in drawing and drawing["color"] is not None:
         style["color"] = drawing["color"]
-    if "text" in drawing and "text" not in style:
+    if "text" in drawing and drawing["text"] is not None:
         style["text"] = drawing["text"]
     if "locked" in drawing:
         style["locked"] = bool(drawing["locked"])
@@ -1218,7 +1250,7 @@ def delete_drawing(drawing_id: str = None, symbol: str = None, db_path: str = No
         if drawing_id:
             cur = conn.execute("DELETE FROM drawings WHERE id = ?", (drawing_id,))
         else:
-            cur = conn.execute("DELETE FROM drawings WHERE symbol = ?", (symbol.strip().upper(),))
+            cur = conn.execute("DELETE FROM drawings WHERE symbol = ?", (normalize_symbol(symbol),))
         return cur.rowcount
 
 
@@ -1323,7 +1355,7 @@ def get_paper_trades(symbol: str = None, status: str = None, db_path: str = None
         params = []
         if symbol:
             query += " AND symbol = ?"
-            params.append(symbol.strip().upper())
+            params.append(normalize_symbol(symbol))
         if status:
             query += " AND status = ?"
             params.append(status.strip().upper())
@@ -1337,7 +1369,7 @@ def get_paper_trades(symbol: str = None, status: str = None, db_path: str = None
 def open_paper_trade(payload: dict, db_path: str = None) -> dict:
     with write_tx(db_path) as conn:
         now = utc_now_iso()
-        symbol = (payload.get("symbol") or "BTCUSDT").upper().strip()
+        symbol = normalize_symbol(payload.get("symbol") or "BTCUSDT") or "BTCUSDT"
         raw_side = str(payload.get("side") or "LONG").upper().strip()
         if raw_side in ("BUY", "LONG"):
             side = "LONG"
@@ -1419,6 +1451,7 @@ def open_paper_trade(payload: dict, db_path: str = None) -> dict:
                 raise ValueError(f"Initial tpPrice ({tp_price}) cannot be greater than entryPrice ({entry_price}) for SHORT")
 
         notes = str(payload.get("notes") or "")
+        setup_tag = str(payload.get("setupTag") if "setupTag" in payload else (payload.get("setup_tag") or ""))
 
         # Limit/Stop orders start as PENDING unless status explicitly provided
         default_status = "PENDING" if order_type in ("LIMIT", "STOP", "STOP_LIMIT") else "OPEN"
@@ -1431,10 +1464,10 @@ def open_paper_trade(payload: dict, db_path: str = None) -> dict:
             """
             INSERT INTO paper_trades (
                 symbol, side, order_type, status, entry_price, sl_price,
-                tp_price, size_usd, qty, notes, opened_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                tp_price, size_usd, qty, notes, setup_tag, opened_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (symbol, side, order_type, status, entry_price, sl_price, tp_price, size_usd, qty, notes, now)
+            (symbol, side, order_type, status, entry_price, sl_price, tp_price, size_usd, qty, notes, setup_tag, now)
         )
         return {
             "id": cur.lastrowid,
@@ -1451,7 +1484,9 @@ def open_paper_trade(payload: dict, db_path: str = None) -> dict:
             "sl_price": sl_price,
             "slPrice": sl_price,
             "tp_price": tp_price,
-            "tpPrice": tp_price
+            "tpPrice": tp_price,
+            "setup_tag": setup_tag,
+            "setupTag": setup_tag,
         }
 
 
@@ -1471,18 +1506,23 @@ def activate_pending_trade(trade_id: int, fill_price: float = None, db_path: str
             side = str(row["side"] or "").upper()
             is_long = side in ("LONG", "BUY")
             is_short = side in ("SHORT", "SELL")
+            old_entry = float(row["entry_price"] or 0.0)
             sl_val = row["sl_price"]
             tp_val = row["tp_price"]
             if sl_val is not None:
-                if is_long and float(sl_val) > new_entry:
-                    sl_val = None
-                elif is_short and float(sl_val) < new_entry:
-                    sl_val = None
+                sl_f = float(sl_val)
+                if (is_long and sl_f >= new_entry) or (is_short and sl_f <= new_entry):
+                    if old_entry > 0:
+                        sl_val = round(new_entry * (sl_f / old_entry), 10)
+                    else:
+                        sl_val = None
             if tp_val is not None:
-                if is_long and float(tp_val) < new_entry:
-                    tp_val = None
-                elif is_short and float(tp_val) > new_entry:
-                    tp_val = None
+                tp_f = float(tp_val)
+                if (is_long and tp_f <= new_entry) or (is_short and tp_f >= new_entry):
+                    if old_entry > 0:
+                        tp_val = round(new_entry * (tp_f / old_entry), 10)
+                    else:
+                        tp_val = None
             new_qty = float(row["size_usd"]) / new_entry
             cur = conn.execute(
                 """
@@ -1673,7 +1713,7 @@ def get_alerts(symbol: str = None, db_path: str = None) -> list:
     conn = get_db_connection(db_path)
     try:
         if symbol:
-            rows = conn.execute("SELECT * FROM alerts WHERE symbol = ? ORDER BY id DESC", (symbol.strip().upper(),)).fetchall()
+            rows = conn.execute("SELECT * FROM alerts WHERE symbol = ? ORDER BY id DESC", (normalize_symbol(symbol),)).fetchall()
         else:
             rows = conn.execute("SELECT * FROM alerts ORDER BY id DESC").fetchall()
         return [dict(r) for r in rows]
@@ -1684,7 +1724,7 @@ def get_alerts(symbol: str = None, db_path: str = None) -> list:
 def _add_alert_conn(conn: sqlite3.Connection, payload: dict) -> dict:
     now = utc_now_iso()
     raw_sym = payload.get("symbol")
-    symbol = (raw_sym.strip().upper() if isinstance(raw_sym, str) and raw_sym.strip() else "BTCUSDT")
+    symbol = (normalize_symbol(raw_sym) if isinstance(raw_sym, str) and raw_sym.strip() else "BTCUSDT") or "BTCUSDT"
     condition = str(payload.get("condition") or "CROSS_ABOVE").upper().strip()
     raw_target = payload.get("targetPrice") if "targetPrice" in payload else payload.get("target_price")
     try:
@@ -1744,12 +1784,22 @@ def add_alert(payload: dict, db_path: str = None) -> dict:
 
 def mark_alert_triggered(alert_id: int, db_path: str = None) -> bool:
     with write_tx(db_path) as conn:
-        now = utc_now_iso()
-        row = conn.execute("SELECT repeat_mode FROM alerts WHERE id = ?", (int(alert_id),)).fetchone()
-        if not row:
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        row = conn.execute("SELECT repeat_mode, cooldown_sec, triggered_at, active FROM alerts WHERE id = ?", (int(alert_id),)).fetchone()
+        if not row or not row["active"]:
             return False
         repeat_mode = (row["repeat_mode"] or "ONCE").upper()
         if repeat_mode == "REPEAT":
+            cd_sec = max(0, int(row["cooldown_sec"] or 0))
+            prev_trig = row["triggered_at"]
+            if cd_sec > 0 and prev_trig:
+                try:
+                    prev_dt = datetime.strptime(prev_trig, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                    if (now_dt - prev_dt).total_seconds() < cd_sec:
+                        return False
+                except ValueError:
+                    pass
             cur = conn.execute(
                 "UPDATE alerts SET triggered = 1, trigger_count = trigger_count + 1, triggered_at = ? WHERE id = ? AND active = 1",
                 (now, int(alert_id))
@@ -1783,7 +1833,7 @@ def _add_watchlist_symbol_conn(conn: sqlite3.Connection, symbol: str, display_na
                                category: str = "CRYPTO", source: str = "BINANCE", sort_order: int = None) -> dict:
     if not isinstance(symbol, str) or not symbol.strip():
         raise ValueError("symbol must be a non-empty string")
-    sym = symbol.strip().upper()
+    sym = normalize_symbol(symbol)
     disp = (display_name if isinstance(display_name, str) and display_name.strip() else sym).strip()
     cat = (category if isinstance(category, str) and category.strip() else "CRYPTO").strip().upper()
     src = (source if isinstance(source, str) and source.strip() else "BINANCE").strip().upper()
@@ -1828,7 +1878,7 @@ def add_watchlist_symbol(symbol: str, display_name: str = None, category: str = 
 def remove_watchlist_symbol(symbol: str, db_path: str = None) -> bool:
     global WATCHLIST_VERSION
     with write_tx(db_path) as conn:
-        cur = conn.execute("DELETE FROM watchlist WHERE symbol = ?", (symbol.strip().upper(),))
+        cur = conn.execute("DELETE FROM watchlist WHERE symbol = ?", (normalize_symbol(symbol),))
         removed = cur.rowcount > 0
     if removed:
         WATCHLIST_VERSION += 1
@@ -1842,7 +1892,7 @@ def reorder_watchlist(symbols: list, db_path: str = None) -> bool:
             if isinstance(sym, str) and sym.strip():
                 conn.execute(
                     "UPDATE watchlist SET sort_order = ? WHERE symbol = ?",
-                    (idx, sym.strip().upper())
+                    (idx, normalize_symbol(sym))
                 )
     WATCHLIST_VERSION += 1
     return True
@@ -1851,7 +1901,7 @@ def reorder_watchlist(symbols: list, db_path: str = None) -> bool:
 
 def _save_custom_dataset_conn(conn: sqlite3.Connection, symbol: str, interval: str, candles: list, display_name: str = "") -> dict:
     now = utc_now_iso()
-    sym = symbol.strip().upper()
+    sym = normalize_symbol(symbol)
     tf = interval.strip() or "1d"
     conn.execute(
         """
@@ -1890,7 +1940,7 @@ def save_custom_dataset(symbol: str, interval: str, candles: list, display_name:
 def get_custom_dataset(symbol: str, interval: str = None, db_path: str = None) -> list:
     conn = get_db_connection(db_path)
     try:
-        sym = symbol.strip().upper()
+        sym = normalize_symbol(symbol)
         if interval:
             row = conn.execute(
                 "SELECT candles_json FROM custom_datasets WHERE symbol = ? AND interval = ?",
@@ -1919,7 +1969,7 @@ def get_custom_dataset_symbols(db_path: str = None) -> set:
 def get_custom_datasets_batch(symbols: list, db_path: str = None) -> dict:
     if not symbols:
         return {}
-    clean_syms = list({s.strip().upper() for s in symbols if isinstance(s, str) and s.strip()})
+    clean_syms = list({normalize_symbol(s) for s in symbols if isinstance(s, str) and s.strip()})
     if not clean_syms:
         return {}
     conn = get_db_connection(db_path)
@@ -2101,23 +2151,31 @@ def import_full_backup(payload: dict, db_path: str = None) -> dict:
 
     counts = {"workspaces": 0, "drawings": 0, "scripts": 0, "trades": 0, "alerts": 0, "watchlist": 0, "datasets": 0}
     with write_tx(db_path) as conn:
-        for ws in payload.get("workspaces") or []:
-            if isinstance(ws, dict) and ws.get("name"):
-                ws_clean = dict(ws)
-                ws_name = str(ws_clean["name"]).strip()
-                by_name = conn.execute("SELECT id FROM workspaces WHERE name = ?", (ws_name,)).fetchone()
-                if by_name:
-                    ws_clean["id"] = by_name["id"]
-                else:
+        ws_list = payload.get("workspaces")
+        if isinstance(ws_list, list):
+            valid_ws = [ws for ws in ws_list if isinstance(ws, dict) and ws.get("name")]
+            if valid_ws:
+                conn.execute("DELETE FROM workspaces")
+                for ws in valid_ws:
+                    ws_clean = dict(ws)
                     ws_clean.pop("id", None)
-                _save_workspace_conn(conn, ws_clean)
-                counts["workspaces"] += 1
+                    _save_workspace_conn(conn, ws_clean)
+                    counts["workspaces"] += 1
 
+        if "drawings" in payload and isinstance(payload.get("drawings"), list):
+            conn.execute("DELETE FROM drawings")
         for drw in payload.get("drawings") or []:
             if isinstance(drw, dict) and drw.get("symbol"):
-                _save_drawing_conn(conn, drw)
+                sym_n = normalize_symbol(str(drw["symbol"]))
+                if not is_valid_symbol(sym_n):
+                    continue
+                drw_clean = dict(drw)
+                drw_clean["symbol"] = sym_n
+                _save_drawing_conn(conn, drw_clean)
                 counts["drawings"] += 1
 
+        if "scripts" in payload and isinstance(payload.get("scripts"), list):
+            conn.execute("DELETE FROM custom_scripts")
         for sc in payload.get("scripts") or []:
             if isinstance(sc, dict) and sc.get("name") and sc.get("code") is not None:
                 # Match restored scripts by unique name so fresh DBs never silently drop rows
@@ -2125,20 +2183,30 @@ def import_full_backup(payload: dict, db_path: str = None) -> dict:
                 _save_custom_script_conn(conn, sc_by_name)
                 counts["scripts"] += 1
 
+        if "watchlist" in payload and isinstance(payload.get("watchlist"), list):
+            conn.execute("DELETE FROM watchlist")
         for wl in payload.get("watchlist") or []:
             if isinstance(wl, dict) and wl.get("symbol"):
+                sym_n = normalize_symbol(str(wl["symbol"]))
+                if not is_valid_symbol(sym_n):
+                    continue
                 _add_watchlist_symbol_conn(
                     conn,
-                    wl["symbol"],
-                    wl.get("display_name") or wl.get("displayName") or wl["symbol"],
+                    sym_n,
+                    wl.get("display_name") or wl.get("displayName") or sym_n,
                     wl.get("category", "CRYPTO"),
                     wl.get("source", "BINANCE"),
                     sort_order=wl.get("sort_order") if "sort_order" in wl else wl.get("sortOrder"),
                 )
                 counts["watchlist"] += 1
 
+        if "alerts" in payload and isinstance(payload.get("alerts"), list):
+            conn.execute("DELETE FROM alerts")
         for al in payload.get("alerts") or []:
             if isinstance(al, dict) and al.get("symbol"):
+                sym_n = normalize_symbol(str(al["symbol"]))
+                if not is_valid_symbol(sym_n):
+                    continue
                 al_id = al.get("id")
                 raw_cfg = al.get("config")
                 raw_cfg_json = al.get("config_json")
@@ -2176,7 +2244,7 @@ def import_full_backup(payload: dict, db_path: str = None) -> dict:
                         """,
                         (
                             al_id,
-                            str(al.get("symbol")).strip().upper(),
+                            sym_n,
                             str(al.get("condition") or "CROSS_ABOVE").upper(),
                             target_val,
                             str(al.get("message") or ""),
@@ -2193,7 +2261,7 @@ def import_full_backup(payload: dict, db_path: str = None) -> dict:
                     )
                 else:
                     _add_alert_conn(conn, {
-                        "symbol": al.get("symbol"),
+                        "symbol": sym_n,
                         "condition": al.get("condition") or "CROSS_ABOVE",
                         "targetPrice": target_val,
                         "message": al.get("message") or "",
@@ -2204,13 +2272,26 @@ def import_full_backup(payload: dict, db_path: str = None) -> dict:
                     })
                 counts["alerts"] += 1
 
+        if "trades" in payload and isinstance(payload.get("trades"), list):
+            conn.execute("DELETE FROM paper_trades")
         for tr in payload.get("trades") or []:
             if isinstance(tr, dict) and tr.get("symbol") and tr.get("side"):
+                sym_n = normalize_symbol(str(tr["symbol"]))
+                if not is_valid_symbol(sym_n):
+                    continue
                 raw_side = str(tr.get("side") or "").upper()
                 norm_side = "LONG" if raw_side in ("LONG", "BUY") else ("SHORT" if raw_side in ("SHORT", "SELL") else raw_side)
+                if norm_side not in ("LONG", "SHORT"):
+                    continue
                 entry_val = _safe_float_or_default(tr.get("entry_price") if "entry_price" in tr else tr.get("entryPrice"), 0.0)
-                qty_val = _safe_float_or_default(tr.get("qty"), 1.0)
+                if entry_val <= 0:
+                    continue
                 size_val = _safe_float_or_default(tr.get("size_usd") if "size_usd" in tr else tr.get("sizeUsd"), 1000.0)
+                if size_val <= 0:
+                    size_val = 1000.0
+                qty_val = _safe_float_or_default(tr.get("qty"), size_val / entry_val)
+                if qty_val <= 0:
+                    qty_val = size_val / entry_val
                 pnl_val = _safe_float_or_default(tr.get("realized_pnl") if "realized_pnl" in tr else tr.get("realizedPnl"), 0.0)
                 raw_sl = tr.get("sl_price", tr.get("slPrice"))
                 raw_tp = tr.get("tp_price", tr.get("tpPrice"))
@@ -2233,7 +2314,7 @@ def import_full_backup(payload: dict, db_path: str = None) -> dict:
                     """,
                     (
                         tr_id,
-                        str(tr.get("symbol")).strip().upper(),
+                        sym_n,
                         norm_side,
                         tr.get("order_type") or tr.get("orderType") or "MARKET",
                         entry_val,
@@ -2253,14 +2334,19 @@ def import_full_backup(payload: dict, db_path: str = None) -> dict:
                 )
                 counts["trades"] += 1
 
+        if "customDatasets" in payload and isinstance(payload.get("customDatasets"), list):
+            conn.execute("DELETE FROM custom_datasets")
         for ds in payload.get("customDatasets") or []:
             if isinstance(ds, dict) and ds.get("symbol") and isinstance(ds.get("candles"), list):
+                sym_n = normalize_symbol(str(ds["symbol"]))
+                if not is_valid_symbol(sym_n):
+                    continue
                 _save_custom_dataset_conn(
                     conn,
-                    ds["symbol"],
+                    sym_n,
                     ds.get("interval") or "1d",
                     ds["candles"],
-                    display_name=ds.get("display_name") or ds.get("displayName") or ds["symbol"],
+                    display_name=ds.get("display_name") or ds.get("displayName") or sym_n,
                 )
                 counts["datasets"] += 1
 

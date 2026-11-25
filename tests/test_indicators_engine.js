@@ -127,7 +127,9 @@ console.log('Testing OmniChart Indicators Engine...');
   });
 
   assert(backtest.success, 'Backtest should succeed');
-  assert.strictEqual(backtest.trades.length, 1, 'Should have 1 trade');
+  assert.strictEqual(backtest.trades.length, 2, 'Should have 2 trades (LONG flipped by SELL at bar 11 + SHORT closed at dataset end)');
+  assert.strictEqual(backtest.trades[0].reason, 'Signal Flip');
+  assert.strictEqual(backtest.trades[1].side, 'SHORT');
   
   const trade = backtest.trades[0];
   // Look-ahead check:
@@ -214,7 +216,7 @@ console.log('Testing OmniChart Indicators Engine...');
   });
 
   assert(bt.success, 'Backtest should succeed');
-  assert.strictEqual(bt.trades.length, 1, 'Should have 1 trade');
+  assert.strictEqual(bt.trades.length, 2, 'Should have 2 trades (LONG flip at bar 6 + SHORT close at end)');
   // At $50 close on 10 units, floating loss was ($100 - $50) * 10 = $500
   // Mark-to-market drawdown must be approximately $500, NOT $0!
   assert(bt.maxDrawdown >= 490, `Max drawdown must reflect intra-trade floating loss ($500), got ${bt.maxDrawdown}`);

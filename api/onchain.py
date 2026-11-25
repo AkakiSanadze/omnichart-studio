@@ -188,9 +188,10 @@ def compute_btc_lth_inflation_metrics(points: list, smooth_days: int = 365, nomi
     return {"points": out_points, "summary": summary}
 
 
-def _build_onchain_response(raw_pts: list, source: str, stale: bool, updated_at: int, smooth_days: int, warning: str = None) -> dict:
+def _build_onchain_response(raw_pts: list, source: str, stale: bool, updated_at: int, smooth_days: int, nominal_sma_days: int = 7, warning: str = None) -> dict:
     smooth_w = max(7, min(730, int(smooth_days or 365)))
-    computed = compute_btc_lth_inflation_metrics(raw_pts, smooth_days=smooth_w)
+    nom_w = max(1, min(90, int(nominal_sma_days or 7)))
+    computed = compute_btc_lth_inflation_metrics(raw_pts, smooth_days=smooth_w, nominal_sma_days=nom_w)
     payload = {
         "ok": True,
         "symbol": "BTC",
@@ -198,6 +199,7 @@ def _build_onchain_response(raw_pts: list, source: str, stale: bool, updated_at:
         "stale": stale,
         "updatedAt": int(updated_at),
         "smoothDays": smooth_w,
+        "nominalSmaDays": nom_w,
         "count": len(computed["points"]),
         "summary": computed["summary"],
         "points": computed["points"],
@@ -207,10 +209,11 @@ def _build_onchain_response(raw_pts: list, source: str, stale: bool, updated_at:
     return payload
 
 
-def _get_onchain_payload(force_refresh: bool = False, smooth_days: int = 365):
+def _get_onchain_payload(force_refresh: bool = False, smooth_days: int = 365, nominal_sma_days: int = 7):
     global _CACHE_DATA, _CACHE_TS, _LAST_REFRESH_TS
     now = time.time()
     smooth_w = max(7, min(730, int(smooth_days or 365)))
+    nom_w = max(1, min(90, int(nominal_sma_days or 7)))
     with _CACHE_LOCK:
         can_refresh = force_refresh and (now - _LAST_REFRESH_TS) >= REFRESH_COOLDOWN
         if not can_refresh and _CACHE_DATA is not None and (now - _CACHE_TS) < CACHE_TTL:
@@ -222,6 +225,7 @@ def _get_onchain_payload(force_refresh: bool = False, smooth_days: int = 365):
                     bool(_CACHE_DATA.get("stale", False)),
                     _CACHE_DATA.get("updatedAt", int(now)),
                     smooth_w,
+                    nominal_sma_days=nom_w,
                 )
                 return payload, 200, "public, max-age=3600, s-maxage=43200, stale-while-revalidate=86400"
         if can_refresh:
@@ -233,7 +237,7 @@ def _get_onchain_payload(force_refresh: bool = False, smooth_days: int = 365):
         with _CACHE_LOCK:
             _CACHE_DATA = {"points": pts, "source": "BGEOMETRICS", "stale": False, "updatedAt": now_int}
             _CACHE_TS = time.time()
-        payload = _build_onchain_response(pts, "BGEOMETRICS", False, now_int, smooth_w)
+        payload = _build_onchain_response(pts, "BGEOMETRICS", False, now_int, smooth_w, nominal_sma_days=nom_w)
         return payload, 200, "public, max-age=3600, s-maxage=43200, stale-while-revalidate=86400"
     except Exception as exc:
         with _CACHE_LOCK:
@@ -244,6 +248,7 @@ def _get_onchain_payload(force_refresh: bool = False, smooth_days: int = 365):
                     True,
                     _CACHE_DATA.get("updatedAt", int(time.time())),
                     smooth_w,
+                    nominal_sma_days=nom_w,
                     warning=str(exc),
                 )
                 return payload, 200, "public, max-age=300, s-maxage=600"
@@ -256,6 +261,7 @@ def _get_onchain_payload(force_refresh: bool = False, smooth_days: int = 365):
                 True,
                 snap.get("updatedAt", int(time.time())),
                 smooth_w,
+                nominal_sma_days=nom_w,
                 warning=str(exc),
             )
             return payload, 200, "public, max-age=300, s-maxage=600"
@@ -295,7 +301,18 @@ def app(environ, start_response):
             extra_headers=[("Cache-Control", "no-store")],
             head_only=(method == "HEAD"),
         )
-    payload, status, cache_ctrl = _get_onchain_payload(force_refresh=refresh, smooth_days=smooth_days)
+    try:
+        nominal_sma_days = int(qs.get("nominalSmaDays", ["7"])[0])
+    except (TypeError, ValueError):
+        return wsgi_json_response(
+            start_response,
+            400,
+            {"ok": False, "error": "Invalid nominalSmaDays parameter"},
+            cors_headers=cors_headers,
+            extra_headers=[("Cache-Control", "no-store")],
+            head_only=(method == "HEAD"),
+        )
+    payload, status, cache_ctrl = _get_onchain_payload(force_refresh=refresh, smooth_days=smooth_days, nominal_sma_days=nominal_sma_days)
 
     return wsgi_json_response(
         start_response,

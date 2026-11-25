@@ -4,7 +4,14 @@
 # Runs on http://127.0.0.1:8788
 
 set -euo pipefail
-cd "$(dirname "$0")"
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+cd "$DIR"
 
 echo "=========================================================="
 echo "⚡ Starting OmniChart Studio (TradingView Local Analogue)"
@@ -13,4 +20,4 @@ echo "💾 SQLite DB: ${OMNICHART_DB_PATH:-data/tradingview_studio.db}"
 echo "🔒 100% Private, Local & Zero-Auth"
 echo "=========================================================="
 
-exec python3 backend/server.py
+exec python3 backend/server.py "$@"

@@ -143,11 +143,13 @@ function testZeroLookAheadBias() {
     // Backtest entry before cutoff must also match
     const btA = StrategyTesterEngine.runUniversalBacktest({ strategyId: id, params }, baseCandles);
     const btB = StrategyTesterEngine.runUniversalBacktest({ strategyId: id, params }, mutatedCandles);
-    const tradesA = btA.trades.filter((t) => t.entryBar <= cutoff);
-    const tradesB = btB.trades.filter((t) => t.entryBar <= cutoff);
+    const tradesA = btA.trades.filter((t) => Number.isFinite(t.entryBar) && t.entryBar <= cutoff);
+    const tradesB = btB.trades.filter((t) => Number.isFinite(t.entryBar) && t.entryBar <= cutoff);
     assert.strictEqual(tradesA.length, tradesB.length, `Trade entry count mismatch <= ${cutoff} for ${id}`);
     for (let t = 0; t < tradesA.length; t++) {
+      assert.strictEqual(typeof tradesA[t].entryBar, 'number', `Trade entryBar must be numeric for ${id}`);
       assert.strictEqual(tradesA[t].entryBar, tradesB[t].entryBar, `Entry bar drift in ${id}`);
+      assert.strictEqual(tradesA[t].entryTime, tradesB[t].entryTime, `Entry time drift in ${id}`);
       assert.strictEqual(tradesA[t].side, tradesB[t].side, `Side drift in ${id}`);
       assert.strictEqual(tradesA[t].entryPrice, tradesB[t].entryPrice, `Entry price drift in ${id}`);
     }
@@ -369,15 +371,16 @@ function testAppJsOnchainScopeAndEndOfHistory() {
     'Static-mode /api/klines must return endOfHistory: true instead of throwing when endTime reaches start of history'
   );
 
-  // 3. Verify KDJ (9, 3) backtest runs cleanly even without on-chain data
+  // 3. Verify KDJ (9, 3) backtest runs cleanly with real signal_cross mode even without on-chain data
   const candles = generateSyntheticCandles(120);
   const kdjBt = StrategyTesterEngine.runUniversalBacktest({
     strategyId: 'ind-kdj',
-    signalMode: 'kd_cross',
+    signalMode: 'signal_cross',
     params: { period: 9, signal: 3, oversold: 20, overbought: 80 },
     initialCapital: 10000,
   }, candles, { scriptCode: '', futuresMetrics: null, btcLthOnchain: null, orderbook: null });
   assert.strictEqual(kdjBt.success, true, kdjBt.error || 'KDJ backtest failed');
+  assert.ok(kdjBt.trades.length > 0, 'KDJ signal_cross must produce real trades');
 
   console.log('✓ App.js _btcLthOnchainCache scope, static /api/klines endOfHistory & KDJ backtest verified');
 }

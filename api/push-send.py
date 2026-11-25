@@ -4,9 +4,12 @@ POST only; requires pywebpush (listed in requirements.txt).
 """
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import logging
 import os
+import threading
+import time
 import urllib.request
 
 from api._common import (
@@ -14,6 +17,7 @@ from api._common import (
     _get_ssl_context,
     build_cors_headers,
     is_allowed_push_endpoint,
+    is_valid_github_token,
     read_wsgi_body,
     wsgi_json_response,
     wsgi_method_not_allowed,
@@ -26,6 +30,9 @@ except ImportError:
     pywebpush = None
 
 logger = logging.getLogger(__name__)
+_TOKEN_CACHE_LOCK = threading.Lock()
+_TOKEN_CACHE = {}
+_TOKEN_CACHE_TTL = 300.0
 
 
 def _get_allowed_github_users() -> set:
@@ -36,26 +43,41 @@ def _get_allowed_github_users() -> set:
 
 
 def _validate_github_token(token: str, allowed_users: set = None) -> bool:
-    if not token or not isinstance(token, str) or not token.strip():
+    if not is_valid_github_token(token):
         return False
     users = allowed_users if allowed_users is not None else _get_allowed_github_users()
     if not users:
         return False
+    tok_clean = token.strip()
+    cache_key = (hashlib.sha256(tok_clean.encode("ascii")).hexdigest(), frozenset(users))
+    now = time.time()
+    with _TOKEN_CACHE_LOCK:
+        cached = _TOKEN_CACHE.get(cache_key)
+        if cached and (now - cached[1]) < _TOKEN_CACHE_TTL:
+            return cached[0]
+
     gh_headers = {
-        "Authorization": f"token {token.strip()}",
+        "Authorization": f"token {tok_clean}",
         "User-Agent": "OmniChart-Studio",
         "Accept": "application/vnd.github+json",
     }
     gh_req = urllib.request.Request("https://api.github.com/user", headers=gh_headers, method="GET")
+    valid = False
     try:
         with urllib.request.urlopen(gh_req, timeout=5, context=_get_ssl_context()) as gh_resp:
-            if gh_resp.status != 200:
-                return False
-            user_data = json.loads(gh_resp.read().decode("utf-8"))
-            login = str(user_data.get("login") or "").strip().lower()
-            return bool(login and login in users)
+            if gh_resp.status == 200:
+                user_data = json.loads(gh_resp.read().decode("utf-8"))
+                login = str(user_data.get("login") or "").strip().lower()
+                valid = bool(login and login in users)
     except Exception:
-        return False
+        valid = False
+
+    with _TOKEN_CACHE_LOCK:
+        if len(_TOKEN_CACHE) >= 128:
+            for k in list(_TOKEN_CACHE.keys())[:32]:
+                _TOKEN_CACHE.pop(k, None)
+        _TOKEN_CACHE[cache_key] = (valid, time.time())
+    return valid
 
 
 def _sanitize_push_url(raw_url) -> str:
@@ -69,7 +91,7 @@ def _sanitize_push_url(raw_url) -> str:
 
 def _handle_push_send_data(req_data: dict):
     if pywebpush is None:
-        return {"ok": False, "error": "pywebpush missing"}, 500
+        return {"ok": False, "error": "pywebpush missing"}, 501
 
     if not isinstance(req_data, dict):
         return {"ok": False, "error": "Body must be a JSON object"}, 400

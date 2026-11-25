@@ -11,11 +11,10 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="OmniChart">
   <meta name="theme-color" content="#0b0e14">
+  <meta name="color-scheme" content="dark light">
   <meta name="mobile-web-app-capable" content="yes">
-  <link rel="stylesheet" href="styles.css?v=68">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/fonts/fonts.css">
+  <link rel="stylesheet" href="styles.css?v=69">
 </head>
 <body class="dark-terminal">
 
@@ -430,13 +429,26 @@
                   <select id="select-backtest-tf" class="form-select bt-tf-select" title="ბექთესტის ტაიმფრეიმი">
                     <option value="active" selected>Active Chart</option>
                     <option value="1m">1m</option>
+                    <option value="3m">3m</option>
                     <option value="5m">5m</option>
                     <option value="15m">15m</option>
+                    <option value="30m">30m</option>
+                    <option value="45m">45m</option>
                     <option value="1h">1h</option>
+                    <option value="2h">2h</option>
+                    <option value="3h">3h</option>
                     <option value="4h">4h</option>
+                    <option value="6h">6h</option>
+                    <option value="12h">12h</option>
                     <option value="1D">1D</option>
                     <option value="3D">3D</option>
+                    <option value="5D">5D</option>
                     <option value="1W">1W</option>
+                    <option value="2W">2W</option>
+                    <option value="1M">1M</option>
+                    <option value="3M">3M</option>
+                    <option value="6M">6M</option>
+                    <option value="1Y">1Y</option>
                   </select>
                 </div>
                 <div id="strategy-settings-bar" class="field-inline strategy-settings-bar"></div>
@@ -447,7 +459,7 @@
                   <button id="btn-toggle-backtest-trades" class="btn btn-toolbar btn-sm" type="button" title="Show/Hide Trades on Chart">📍 Trades</button>
                   <button id="btn-export-backtest-csv" class="btn btn-toolbar btn-sm" type="button" title="Export Backtest Trades CSV">📥 CSV</button>
                 </div>
-                <span class="subtext" id="backtest-status-msg">აირჩიეთ ნებისმიერი ინდიკატორი (68) და დააჭირეთ 'Run Backtest'</span>
+                <span class="subtext" id="backtest-status-msg">აირჩიეთ ნებისმიერი ინდიკატორი (72) და დააჭირეთ 'Run Backtest'</span>
               </div>
 
               <!-- Collapsible Pro Risk, Execution & 2nd Confirmation Filter Panel -->
@@ -699,10 +711,10 @@
                         <label for="select-bt-compare-scope">ჯგუფი:</label>
                         <select id="select-bt-compare-scope" class="form-select">
                           <option value="favorites">⭐ ფავორიტი ინდიკატორები</option>
-                          <option value="custom">🔥 ქასტამ / Pro (26)</option>
-                          <option value="overlay">📈 გრაფიკის ფენები (37)</option>
-                          <option value="oscillator">📉 ოსცილატორები (31)</option>
-                          <option value="all" selected>🌐 ყველა ინდიკატორი (68)</option>
+                          <option value="custom">🔥 ქასტამ / Pro</option>
+                          <option value="overlay">📈 გრაფიკის ფენები</option>
+                          <option value="oscillator">📉 ოსცილატორები</option>
+                          <option value="all" selected>🌐 ყველა ინდიკატორი (72)</option>
                         </select>
                       </div>
                       <button id="btn-start-bt-compare" class="btn btn-primary btn-sm" type="button">🏆 შედარების გაშვება</button>
@@ -766,9 +778,18 @@
                   <div class="field-inline">
                     <label>Timeframe:</label>
                     <select id="screener-timeframe" class="form-select" style="min-width: 70px;">
+                      <option value="1m">1m</option>
+                      <option value="3m">3m</option>
+                      <option value="5m">5m</option>
                       <option value="15m">15m</option>
+                      <option value="30m">30m</option>
+                      <option value="45m">45m</option>
                       <option value="1h">1h</option>
+                      <option value="2h">2h</option>
+                      <option value="3h">3h</option>
                       <option value="4h">4h</option>
+                      <option value="6h">6h</option>
+                      <option value="12h">12h</option>
                       <option value="1D" selected>1D</option>
                       <option value="3D">3D</option>
                       <option value="5D">5D</option>
@@ -776,6 +797,8 @@
                       <option value="2W">2W</option>
                       <option value="1M">1M</option>
                       <option value="3M">3M</option>
+                      <option value="6M">6M</option>
+                      <option value="1Y">1Y</option>
                     </select>
                   </div>
                   <button id="btn-scan-market" class="btn btn-primary btn-sm">🔄 Scan Market</button>
@@ -2353,10 +2376,17 @@
           <label>Timeframe (თაიმფრეიმი)</label>
           <select id="alert-timeframe" class="form-select">
             <option value="1m">1m</option>
+            <option value="3m">3m</option>
             <option value="5m">5m</option>
             <option value="15m">15m</option>
+            <option value="30m">30m</option>
+            <option value="45m">45m</option>
             <option value="1h">1h</option>
+            <option value="2h">2h</option>
+            <option value="3h">3h</option>
             <option value="4h" selected>4h</option>
+            <option value="6h">6h</option>
+            <option value="12h">12h</option>
             <option value="1D">1D</option>
             <option value="3D">3D</option>
             <option value="5D">5D</option>
@@ -2364,6 +2394,8 @@
             <option value="2W">2W</option>
             <option value="1M">1M</option>
             <option value="3M">3M</option>
+            <option value="6M">6M</option>
+            <option value="1Y">1Y</option>
           </select>
         </div>
         <div class="field" id="field-alert-price">
@@ -2489,7 +2521,7 @@
       <div class="cmd-palette-header">
         <span class="cmd-palette-icon">⌘</span>
         <input type="text" id="cmd-palette-input" placeholder="Type a symbol, command, indicator, or timeframe..." autocomplete="off">
-        <span class="cmd-palette-esc">ESC</span>
+        <button type="button" class="cmd-palette-esc" data-close="dialog-command-palette" style="cursor:pointer;">ESC</button>
       </div>
       <div id="cmd-palette-results" class="cmd-palette-results"></div>
       <div class="cmd-palette-footer">
@@ -2969,12 +3001,12 @@
   </dialog>
 
   <!-- Pure Vanilla Scripts -->
-  <script src="indicator_guides.js?v=68"></script>
-  <script src="indicators_engine.js?v=68"></script>
-  <script src="strategy_tester.js?v=68"></script>
-  <script src="chart_engine.js?v=68"></script>
-  <script src="app.js?v=68"></script>
-  <script src="pro_features.js?v=68"></script>
-  <script src="venice_ai.js?v=68"></script>
+  <script src="indicator_guides.js?v=69"></script>
+  <script src="indicators_engine.js?v=69"></script>
+  <script src="strategy_tester.js?v=69"></script>
+  <script src="chart_engine.js?v=69"></script>
+  <script src="app.js?v=69"></script>
+  <script src="pro_features.js?v=69"></script>
+  <script src="venice_ai.js?v=69"></script>
 </body>
 </html>

@@ -671,7 +671,7 @@
                 } catch (_) {}
               }
 
-              // Composite technical score (-5 to +5)
+              // Composite technical score (-8 to +8)
               let score = 0;
               if (lastRsi !== null) {
                 if (lastRsi <= 35) score += 2;
@@ -1385,7 +1385,7 @@
         { title: '🧹 Clear Compare Overlays', category: 'Action', icon: '🧹', action: () => this.app.clearCompareSeries?.() },
         { title: '📦 Full Backup Workspace JSON', category: 'Action', icon: '📦', action: () => document.getElementById('btn-export-backup')?.click() },
         { title: '🧹 მონაცემების დარესეტება (Reset Data)', category: 'Action', icon: '🧹', action: () => document.getElementById('btn-open-reset-modal')?.click() },
-        { title: '🧲 Toggle Magnet Mode (M)', category: 'Action', icon: '🧲', action: () => document.getElementById('btn-magnet-toggle')?.click() },
+        { title: '🧲 Toggle Magnet Mode (Alt+M)', category: 'Action', icon: '🧲', action: () => document.getElementById('btn-magnet-toggle')?.click() },
         { title: '⛶ Maximize Main Chart Pane (Hide Subpanes, Alt+F)', category: 'Action', icon: '⛶', action: () => window.OmniStudioApp?.toggleMaximizeMainChart?.() },
         { title: '⛶ Toggle Fullscreen', category: 'Action', icon: '⛶', action: () => document.getElementById('btn-fullscreen')?.click() }
       ];

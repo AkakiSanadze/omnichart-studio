@@ -6,12 +6,14 @@ Handles:
 Zero external dependencies (Python stdlib urllib only).
 """
 
+import http.client
 import http.cookiejar
 import json
 import math
 import os
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import threading
@@ -290,6 +292,55 @@ _NBG_LOCK = threading.Lock()
 _NBG_DATE_CACHE = {}
 _NBG_LATEST_TTL = 60.0
 _NBG_HIST_TTL = 86400.0
+_NBG_TLS_LOCAL = threading.local()
+_NBG_OPEN_CONNS = set()
+_NBG_OPEN_CONNS_LOCK = threading.Lock()
+
+
+def _close_all_nbg_conns():
+    with _NBG_OPEN_CONNS_LOCK:
+        conns = list(_NBG_OPEN_CONNS)
+        _NBG_OPEN_CONNS.clear()
+    for c in conns:
+        try:
+            c.close()
+        except Exception:
+            pass
+
+
+import atexit as _atexit
+_atexit.register(_close_all_nbg_conns)
+
+
+def _nbg_http_get_json(path_and_query: str, timeout: float = 6.0):
+    """Fetch NBG JSON using a thread-local HTTPSConnection keep-alive pool."""
+    conn = getattr(_NBG_TLS_LOCAL, "conn", None)
+    for attempt in range(2):
+        try:
+            if conn is None:
+                conn = http.client.HTTPSConnection("nbg.gov.ge", 443, timeout=timeout, context=_get_ssl_context())
+                _NBG_TLS_LOCAL.conn = conn
+                with _NBG_OPEN_CONNS_LOCK:
+                    _NBG_OPEN_CONNS.add(conn)
+            conn.request("GET", path_and_query, headers={"Host": "nbg.gov.ge", "User-Agent": HEADERS["User-Agent"], "Accept": "application/json", "Connection": "keep-alive"})
+            resp = conn.getresponse()
+            raw = resp.read()
+            if resp.status >= 400:
+                raise urllib.error.HTTPError(f"https://nbg.gov.ge{path_and_query}", resp.status, resp.reason, resp.headers, None)
+            return json.loads(raw.decode("utf-8"))
+        except Exception:
+            try:
+                if conn is not None:
+                    conn.close()
+                    with _NBG_OPEN_CONNS_LOCK:
+                        _NBG_OPEN_CONNS.discard(conn)
+            except Exception:
+                pass
+            _NBG_TLS_LOCAL.conn = None
+            conn = None
+            if attempt == 1:
+                raise
+    return None
 
 
 def _parse_gel_symbol(symbol: str):
@@ -320,14 +371,12 @@ def _fetch_nbg_date_map(date_str: str = None) -> dict:
         if cached and (time.time() - cached["ts"]) < ttl:
             return cached["data"]
 
-    url = "https://nbg.gov.ge/gw/api/ct/monetarypolicy/currencies/en/json/"
+    path_q = "/gw/api/ct/monetarypolicy/currencies/en/json/"
     if date_str:
-        url += f"?date={urllib.parse.quote(date_str, safe='')}"
+        path_q += f"?date={urllib.parse.quote(date_str, safe='')}"
 
     try:
-        req = urllib.request.Request(url, headers=HEADERS)
-        with urllib.request.urlopen(req, timeout=6.0, context=_get_ssl_context()) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+        payload = _nbg_http_get_json(path_q, timeout=6.0)
         if isinstance(payload, list) and payload and isinstance(payload[0], dict):
             currencies = payload[0].get("currencies") or []
             parsed = {}
@@ -840,10 +889,14 @@ def _get_yahoo_crumb_opener(force_refresh: bool = False):
         ("Accept", "application/json,text/plain,*/*"),
     ]
     try:
-        opener.open("https://fc.yahoo.com", timeout=4.0)
+        resp_fc = opener.open("https://fc.yahoo.com", timeout=4.0)
+        resp_fc.close()
+    except urllib.error.HTTPError as e:
+        e.close()
     except Exception:
         pass
-    crumb = opener.open("https://query1.finance.yahoo.com/v1/test/getcrumb", timeout=5.0).read().decode("utf-8").strip()
+    with opener.open("https://query1.finance.yahoo.com/v1/test/getcrumb", timeout=5.0) as crumb_resp:
+        crumb = crumb_resp.read().decode("utf-8").strip()
     if not crumb or "<html" in crumb.lower():
         raise ValueError("Failed to obtain Yahoo Finance crumb")
 
@@ -862,12 +915,17 @@ def _fetch_yahoo_quote_summary(symbol: str) -> dict:
         opener, crumb = _get_yahoo_crumb_opener(force_refresh=(attempt > 0))
         url = f"https://query1.finance.yahoo.com/v10/finance/quoteSummary/{encoded_sym}?modules={modules}&crumb={urllib.parse.quote(crumb, safe='')}"
         try:
-            raw = opener.open(url, timeout=6.0).read().decode("utf-8")
+            with opener.open(url, timeout=6.0) as resp:
+                raw = resp.read().decode("utf-8")
             data = json.loads(raw)
             res = (data.get("quoteSummary") or {}).get("result") or []
             if res:
                 return res[0]
             return {}
+        except urllib.error.HTTPError as e:
+            e.close()
+            if attempt == 1:
+                return {}
         except Exception:
             if attempt == 1:
                 return {}
@@ -994,8 +1052,6 @@ def compute_fundamental_scores(
     if cur_shares is not None and prev_shares is not None and prev_shares > 0:
         if cur_shares <= prev_shares * 1.015:
             f_score += 1  # F7: No significant share dilution
-    else:
-        f_score += 1
     if op_margin_pct is not None:
         if prev_op_margin_pct is not None:
             if op_margin_pct >= prev_op_margin_pct - 0.2:
@@ -1121,10 +1177,10 @@ def _load_fundamentals_snapshot():
         return {}
 
 
-def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dict:
+def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False, allow_snapshot: bool = True) -> dict:
     sym = (symbol or "").upper().strip()
     now_ts = int(time.time())
-    if not _is_valid_symbol(sym):
+    if not sym or ".." in sym or len(sym) > 80:
         raise ValueError("Invalid symbol format")
 
     if _is_likely_non_equity_symbol(sym):
@@ -1143,6 +1199,9 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
             "points": [],
             "trailingMultiples": [],
         }
+
+    if not _is_valid_symbol(sym):
+        raise ValueError("Invalid symbol format")
 
     with _FUND_CACHE_LOCK:
         cached = _FUND_CACHE.get(sym)
@@ -1385,6 +1444,8 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
             return sum(valid) * (4.0 / len(valid))
 
         q_points = []
+        last_known_eq = None
+        eq_gap_count = 0
         for i, d in enumerate(q_dates):
             sh = _eff_shares(q_shares.get(d))
             if not sh or sh <= 0:
@@ -1397,6 +1458,12 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
                 fcf_ttm = _rolling_ttm(q_ocf, i)
 
             eq = q_eq.get(d)
+            if eq is not None:
+                last_known_eq = eq
+                eq_gap_count = 0
+            elif last_known_eq is not None and eq_gap_count < 2:
+                eq = last_known_eq
+                eq_gap_count += 1
             debt = q_debt.get(d)
             cash = q_cash.get(d)
             ca = q_ca.get(d)
@@ -1422,24 +1489,25 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
 
             # Compare YoY (4 quarters prior in the quarterly series) if available, else previous point
             yoy_ref = q_points[-4] if len(q_points) >= 4 else (points[-1] if points else None)
-            prev_pt = points[-1] if points else None
             eps_growth = None
             rev_growth = None
             if yoy_ref and yoy_ref.get("epsTtm") and yoy_ref["epsTtm"] > 0 and eps_ttm is not None:
-                eps_growth = ((eps_ttm - yoy_ref["epsTtm"]) / abs(yoy_ref["epsTtm"])) * 100.0
+                raw_eg = ((eps_ttm - yoy_ref["epsTtm"]) / abs(yoy_ref["epsTtm"])) * 100.0
+                eps_growth = max(-95.0, min(500.0, raw_eg))
             if yoy_ref and yoy_ref.get("revPerShareTtm") and yoy_ref["revPerShareTtm"] > 0 and rev_ps is not None:
-                rev_growth = ((rev_ps - yoy_ref["revPerShareTtm"]) / yoy_ref["revPerShareTtm"]) * 100.0
+                raw_rg = ((rev_ps - yoy_ref["revPerShareTtm"]) / yoy_ref["revPerShareTtm"]) * 100.0
+                rev_growth = max(-95.0, min(500.0, raw_rg))
 
             f_sc, moat_sc = compute_fundamental_scores(
                 roe_pct=roe_pct, roa_pct=roa_pct, op_margin_pct=op_margin,
                 debt_to_equity=de_ratio, current_ratio=cur_ratio,
                 eps_ttm=eps_ttm, fcf_per_share_ttm=fcf_ps,
                 eps_growth_pct=eps_growth, rev_growth_pct=rev_growth,
-                prev_roa_pct=prev_pt.get("roaPct") if prev_pt else None,
-                prev_debt_to_equity=prev_pt.get("debtToEquity") if prev_pt else None,
-                prev_current_ratio=prev_pt.get("currentRatio") if prev_pt else None,
-                prev_op_margin_pct=prev_pt.get("operatingMarginPct") if prev_pt else None,
-                prev_shares=prev_pt.get("_shares") if prev_pt else None,
+                prev_roa_pct=yoy_ref.get("roaPct") if yoy_ref else None,
+                prev_debt_to_equity=yoy_ref.get("debtToEquity") if yoy_ref else None,
+                prev_current_ratio=yoy_ref.get("currentRatio") if yoy_ref else None,
+                prev_op_margin_pct=yoy_ref.get("operatingMarginPct") if yoy_ref else None,
+                prev_shares=yoy_ref.get("_shares") if yoy_ref else None,
                 cur_shares=sh,
             )
 
@@ -1464,6 +1532,10 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
             }
             points.append(q_pt)
             q_points.append(q_pt)
+
+        yoy_ref_cur = q_points[-5] if len(q_points) >= 5 else (points[-2] if len(points) >= 2 else None)
+        cur_shares_val = q_points[-1].get("_shares") if q_points else (points[-1].get("_shares") if points else shares_out)
+        prev_shares_val = yoy_ref_cur.get("_shares") if yoy_ref_cur else None
 
         for pt in points:
             pt.pop("_shares", None)
@@ -1504,7 +1576,20 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
             eps_ttm_cur = last_pt["epsTtm"]
 
         qs_fwd_eps = _qs_raw(stats_sec, "forwardEps")
-        fwd_eps_cur = (qs_fwd_eps * major_to_chart_fx) if qs_fwd_eps is not None else None
+        fwd_eps_cur = None
+        if qs_fwd_eps is not None:
+            cand_major = qs_fwd_eps * major_to_chart_fx
+            chart_major_curr, _ = _currency_to_major_and_unit(chart_currency)
+            if stmt_currency != chart_major_curr and eps_ttm_cur and eps_ttm_cur > 0:
+                cand_stmt = qs_fwd_eps * stmt_to_chart_fx
+                if cand_major > eps_ttm_cur * 2.0 and (0.35 * eps_ttm_cur <= cand_stmt <= 2.2 * eps_ttm_cur):
+                    fwd_eps_cur = cand_stmt
+                    if cur_price and fwd_eps_cur > 0:
+                        qs_fwd_pe = cur_price / fwd_eps_cur
+                else:
+                    fwd_eps_cur = cand_major
+            else:
+                fwd_eps_cur = cand_major
 
         # BVPS: prefer normalized timeseries equity/shares (or quoteSummary bookValue converted from fin_currency -> chart_currency)
         bvps_cur = last_pt.get("bvps")
@@ -1549,12 +1634,31 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
             div_y_raw = _qs_raw(summary_sec, "dividendYield")
             div_y_cur = (div_y_raw * 100.0) if (div_y_raw is not None and div_y_raw < 0.25) else div_y_raw
 
+        if (
+            not points
+            and not trailing_multiples
+            and eps_ttm_cur is None
+            and bvps_cur is None
+            and fcf_ps_cur is None
+            and roe_cur is None
+            and pe_cur is None
+            and pb_cur is None
+            and ps_cur is None
+        ):
+            raise ValueError(f"No fundamental data available for {sym}")
+
         f_cur, moat_cur = compute_fundamental_scores(
             roe_pct=roe_cur, roa_pct=roa_cur, op_margin_pct=op_m_cur,
             debt_to_equity=de_cur, current_ratio=cur_ratio_cur,
             eps_ttm=eps_ttm_cur, fcf_per_share_ttm=fcf_ps_cur,
             eps_growth_pct=eps_g_cur, rev_growth_pct=rev_g_cur,
             peg_ratio=peg_cur,
+            prev_roa_pct=yoy_ref_cur.get("roaPct") if yoy_ref_cur else None,
+            prev_debt_to_equity=yoy_ref_cur.get("debtToEquity") if yoy_ref_cur else None,
+            prev_current_ratio=yoy_ref_cur.get("currentRatio") if yoy_ref_cur else None,
+            prev_op_margin_pct=yoy_ref_cur.get("operatingMarginPct") if yoy_ref_cur else None,
+            prev_shares=prev_shares_val,
+            cur_shares=cur_shares_val,
         )
 
         # Intrinsic Value benchmarks
@@ -1660,15 +1764,16 @@ def get_stock_fundamentals_data(symbol: str, force_refresh: bool = False) -> dic
                 stale_copy["warning"] = str(exc)
                 return stale_copy
 
-        snap = _load_fundamentals_snapshot()
-        stocks_snap = snap.get("stocks") or {}
-        if sym in stocks_snap:
-            s_entry = dict(stocks_snap[sym])
-            s_entry["ok"] = True
-            s_entry["stale"] = True
-            s_entry["source"] = "FUNDAMENTALS_SNAPSHOT"
-            s_entry["warning"] = str(exc)
-            return s_entry
+        if allow_snapshot:
+            snap = _load_fundamentals_snapshot()
+            stocks_snap = snap.get("stocks") or {}
+            if sym in stocks_snap:
+                s_entry = dict(stocks_snap[sym])
+                s_entry["ok"] = True
+                s_entry["stale"] = True
+                s_entry["source"] = "FUNDAMENTALS_SNAPSHOT"
+                s_entry["warning"] = str(exc)
+                return s_entry
 
         return {
             "ok": False,
@@ -1735,7 +1840,7 @@ def _interpolate_gdp_at(ts: int, gdp_anchors: list) -> float:
     return gdp_anchors[-1][1]
 
 
-def get_macro_buffett_data(force_refresh: bool = False) -> dict:
+def get_macro_buffett_data(force_refresh: bool = False, allow_snapshot: bool = True) -> dict:
     now_ts = int(time.time())
     with _MACRO_BUFFETT_LOCK:
         if not force_refresh and _MACRO_BUFFETT_CACHE["data"] is not None and (time.time() - _MACRO_BUFFETT_CACHE["ts"]) < _MACRO_BUFFETT_TTL:
@@ -1845,15 +1950,16 @@ def get_macro_buffett_data(force_refresh: bool = False) -> dict:
                 stale_data["warning"] = str(exc)
                 return stale_data
 
-        snap = _load_fundamentals_snapshot()
-        macro_snap = snap.get("macro_buffett")
-        if macro_snap and macro_snap.get("points"):
-            out = dict(macro_snap)
-            out["ok"] = True
-            out["stale"] = True
-            out["source"] = "MACRO_BUFFETT_SNAPSHOT"
-            out["warning"] = str(exc)
-            return out
+        if allow_snapshot:
+            snap = _load_fundamentals_snapshot()
+            macro_snap = snap.get("macro_buffett")
+            if macro_snap and macro_snap.get("points"):
+                out = dict(macro_snap)
+                out["ok"] = True
+                out["stale"] = True
+                out["source"] = "MACRO_BUFFETT_SNAPSHOT"
+                out["warning"] = str(exc)
+                return out
 
         return {
             "ok": False,
@@ -1927,7 +2033,7 @@ def app(environ, start_response):
             fund_sym = qs.get("symbol", [None])[0]
         if fund_sym:
             fund_sym = fund_sym.strip().upper()
-            if not _is_valid_symbol(fund_sym):
+            if ".." in fund_sym or len(fund_sym) > 80 or (not _is_likely_non_equity_symbol(fund_sym) and not _is_valid_symbol(fund_sym)):
                 return wsgi_json_response(
                     start_response,
                     400,

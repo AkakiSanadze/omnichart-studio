@@ -90,6 +90,8 @@ class TestBuffettSuite(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self.tmpdir.name, "test_buffett.db")
+        self._old_db_env = os.environ.get("OMNICHART_DB_PATH")
+        os.environ["OMNICHART_DB_PATH"] = self.db_path
         db.init_db(self.db_path)
         with yf_api._FUND_CACHE_LOCK:
             yf_api._FUND_CACHE.clear()
@@ -97,6 +99,10 @@ class TestBuffettSuite(unittest.TestCase):
             md._CACHE.clear()
 
     def tearDown(self):
+        if self._old_db_env is None:
+            os.environ.pop("OMNICHART_DB_PATH", None)
+        else:
+            os.environ["OMNICHART_DB_PATH"] = self._old_db_env
         self.tmpdir.cleanup()
 
     def test_us_equity_fundamentals_parsing_and_moat(self):
@@ -277,6 +283,71 @@ class TestBuffettSuite(unittest.TestCase):
         self.assertTrue(by_type["BUFFETT_VALUE"]["overlay"])
         self.assertIn("STOCK_VALUATION", by_type)
         self.assertFalse(by_type["STOCK_VALUATION"]["overlay"])
+
+    def test_tbcg_gbp_pence_and_yoy_fscore(self):
+        # TBCG.L quotes in GBp while statements are GBP (must normalize once by 100x)
+        # Also verify YoY matched-quarter profitability/leverage comparison (no reversed sign)
+        shares = 55_000_000
+        qs = {
+            "price": {
+                "symbol": "TBCG.L",
+                "shortName": "TBC Bank Group PLC",
+                "quoteType": "EQUITY",
+                "currency": "GBp",
+                "regularMarketPrice": {"raw": 3100.0},
+                "marketCap": {"raw": 31.0 * shares},
+            },
+            "summaryDetail": {"trailingPE": {"raw": 5.5}, "priceToBook": {"raw": 1.2}},
+            "defaultKeyStatistics": {
+                "sharesOutstanding": {"raw": shares},
+                "trailingEps": {"raw": 5.6},
+                "bookValue": {"raw": 25.8},
+            },
+            "financialData": {
+                "financialCurrency": "GBP",
+                "returnOnEquity": {"raw": 0.25},
+                "profitMargins": {"raw": 0.34},
+                "debtToEquity": {"raw": 30.0},
+                "revenueGrowth": {"raw": 0.15},
+            },
+            "summaryProfile": {"sector": "Financial Services", "industry": "Banks - Regional"},
+        }
+        ts = {
+            "annualNetIncome": [
+                {"asOfDate": "2023-12-31", "currencyCode": "GBP", "reportedValue": {"raw": 260_000_000}},
+                {"asOfDate": "2024-12-31", "currencyCode": "GBP", "reportedValue": {"raw": 320_000_000}},
+            ],
+            "annualTotalAssets": [
+                {"asOfDate": "2023-12-31", "currencyCode": "GBP", "reportedValue": {"raw": 9_000_000_000}},
+                {"asOfDate": "2024-12-31", "currencyCode": "GBP", "reportedValue": {"raw": 9_500_000_000}},
+            ],
+            "annualOperatingCashFlow": [
+                {"asOfDate": "2023-12-31", "currencyCode": "GBP", "reportedValue": {"raw": 310_000_000}},
+                {"asOfDate": "2024-12-31", "currencyCode": "GBP", "reportedValue": {"raw": 380_000_000}},
+            ],
+            "annualLongTermDebt": [
+                {"asOfDate": "2023-12-31", "currencyCode": "GBP", "reportedValue": {"raw": 1_200_000_000}},
+                {"asOfDate": "2024-12-31", "currencyCode": "GBP", "reportedValue": {"raw": 1_000_000_000}},
+            ],
+            "annualTotalRevenue": [
+                {"asOfDate": "2023-12-31", "currencyCode": "GBP", "reportedValue": {"raw": 750_000_000}},
+                {"asOfDate": "2024-12-31", "currencyCode": "GBP", "reportedValue": {"raw": 900_000_000}},
+            ],
+            "annualGrossProfit": [
+                {"asOfDate": "2023-12-31", "currencyCode": "GBP", "reportedValue": {"raw": 500_000_000}},
+                {"asOfDate": "2024-12-31", "currencyCode": "GBP", "reportedValue": {"raw": 620_000_000}},
+            ],
+        }
+        with patch.object(yf_api, "_fetch_yahoo_quote_summary", return_value=qs), \
+             patch.object(yf_api, "_fetch_yahoo_timeseries", return_value=ts), \
+             patch.object(yf_api, "_get_fx_conversion_rate", return_value=100.0):
+            data = yf_api.get_stock_fundamentals_data("TBCG.L", force_refresh=True)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["currency"], "GBp")
+        cur = data["current"]
+        self.assertGreater(cur["epsTtm"], 400.0)
+        self.assertLess(cur["epsTtm"], 1000.0)
+        self.assertGreaterEqual(cur["piotroskiFScore"], 7)
 
 
 if __name__ == "__main__":

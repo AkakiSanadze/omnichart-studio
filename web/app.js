@@ -210,6 +210,42 @@
       .replace(/'/g, '&#039;');
   }
 
+  function sanitizeHexColor(val, fallback = '#3b82f6') {
+    const s = String(val || '').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(s) || /^#[0-9a-fA-F]{3}$/.test(s)) return s;
+    return fallback;
+  }
+
+  function getSharedSyncToken() {
+    let sessTok = '';
+    try { sessTok = sessionStorage.getItem('ocs.sync_token') || ''; } catch (_) {}
+    return (sessTok || localStorage.getItem('ocs.sync_token') || '').trim();
+  }
+
+  function parseDatasetStorageKey(key) {
+    if (!key || typeof key !== 'string') return null;
+    const m = key.match(/^ocs\.dataset\.(.+)\.([0-9]+[mMhHdDwWyY])$/);
+    if (!m) return null;
+    return { symbol: m[1], interval: m[2] };
+  }
+
+  function findDatasetKeyForSymbol(sym, interval = '') {
+    const up = String(sym || '').toUpperCase().trim();
+    if (!up) return null;
+    if (interval) {
+      const exact = `ocs.dataset.${up}.${interval}`;
+      if (localStorage.getItem(exact) !== null) return exact;
+    }
+    const legacy = `ocs.dataset.${up}`;
+    if (localStorage.getItem(legacy) !== null) return legacy;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      const parsed = parseDatasetStorageKey(k);
+      if (parsed && parsed.symbol.toUpperCase() === up) return k;
+    }
+    return null;
+  }
+
   function formatAssetPrice(val) {
     if (val === null || val === undefined || isNaN(val)) return '--';
     const num = Number(val);
@@ -726,7 +762,8 @@
         "const macdData = ta.macd(close, 12, 26, 9);\n" +
         "const macdNorm = close.map((c, i) => c ? ((macdData.macd[i] - macdData.signal[i]) / c) * 1000 + 50 : 50);\n" +
         "const stochK = ta.stoch(close, high, low, 14);\n" +
-        "const stochRsiVal = ta.stoch(close, close, close, 14);\n" +
+        "const stochRsiObj = ta.stochRsi ? ta.stochRsi(close, 14, 14, 3, 3) : null;\n" +
+        "const stochRsiVal = (stochRsiObj && Array.isArray(stochRsiObj.k)) ? stochRsiObj.k : ta.stoch(ta.rsi(close, 14), ta.rsi(close, 14), ta.rsi(close, 14), 14);\n" +
         "const dmiData = ta.dmi(14);\n" +
         "const dmiNorm = dmiData[0].map((p, i) => (p - dmiData[1][i] + 100) / 2);\n\n" +
         "const kdjK = ta.sma(stochK, 9);\n" +
@@ -767,7 +804,8 @@
         "const macdData = ta.macd(close, 12, 26, 9);\n" +
         "const macdNorm = close.map((c, i) => c ? ((macdData.macd[i] - macdData.signal[i]) / c) * 1000 + 50 : 50);\n" +
         "const stochK = ta.stoch(close, high, low, 14);\n" +
-        "const stochRsiVal = ta.stoch(close, close, close, 14);\n" +
+        "const stochRsiObj = ta.stochRsi ? ta.stochRsi(close, 14, 14, 3, 3) : null;\n" +
+        "const stochRsiVal = (stochRsiObj && Array.isArray(stochRsiObj.k)) ? stochRsiObj.k : ta.stoch(ta.rsi(close, 14), ta.rsi(close, 14), ta.rsi(close, 14), 14);\n" +
         "const dmiData = ta.dmi(14);\n" +
         "const dmiNorm = dmiData[0].map((p, i) => (p - dmiData[1][i] + 100) / 2);\n" +
         "const kdjK = ta.sma(stochK, 9);\n" +
@@ -1415,12 +1453,12 @@
     // Keep fetchOptions in local alias 'options' below for static handlers
     options = fetchOptions;
 
-    // Yahoo, Fundamentals, Macro, Onchain, Calendar, Predictions, Sync & Push serverless proxies must always hit the real backend, even in static mode
+    // Yahoo, Fundamentals, Macro, Calendar, Predictions, Sync & Push serverless proxies must always hit the real backend, even in static mode
+    // (/api/onchain falls through to the 4-tier client handler with cache + BGeometrics + offline snapshot fallback)
     if (
       path.startsWith('/api/yahoo') ||
       path.startsWith('/api/fundamentals') ||
       path.startsWith('/api/macro/') ||
-      path.startsWith('/api/onchain') ||
       path.startsWith('/api/calendar') ||
       path.startsWith('/api/predictions') ||
       path.startsWith('/api/sync') ||
@@ -1578,29 +1616,50 @@
 
         if (cryptoItems.length > 0) {
           try {
-            const cryptoSyms = Array.from(new Set(cryptoItems.map(i => i.symbol)));
-            const binanceUrl = cryptoSyms.length > 0 && cryptoSyms.length <= 50
-              ? `https://api.binance.com/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(cryptoSyms))}`
-              : 'https://api.binance.com/api/v3/ticker/24hr';
-            let resp = await _nativeFetch(binanceUrl);
-            if (resp.status === 400 && cryptoSyms.length <= 50) {
-              resp = await _nativeFetch('https://api.binance.com/api/v3/ticker/24hr');
-            }
-            if (resp.ok) {
-              const resData = await resp.json();
-              const allTickers = Array.isArray(resData) ? resData : [resData];
-              const cryptoSymSet = new Set(cryptoSyms);
-              allTickers.forEach(t => {
-                if (t && cryptoSymSet.has(t.symbol)) {
-                  binanceMap[t.symbol] = {
-                    price: parseFloat(t.lastPrice || 0),
-                    changePct: parseFloat(t.priceChangePercent || 0),
-                    high24h: parseFloat(t.highPrice || 0),
-                    low24h: parseFloat(t.lowPrice || 0),
-                    volume24h: parseFloat(t.quoteVolume || 0)
-                  };
+            if (!window._nonBinanceTickerSet) window._nonBinanceTickerSet = new Set();
+            const cryptoSyms = Array.from(new Set(cryptoItems.map(i => i.symbol)))
+              .filter(s => !window._nonBinanceTickerSet.has(s));
+            if (cryptoSyms.length > 0) {
+              const binanceUrl = cryptoSyms.length <= 50
+                ? `https://api.binance.com/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(cryptoSyms))}`
+                : 'https://api.binance.com/api/v3/ticker/24hr';
+              let resp = await _nativeFetch(binanceUrl);
+              if (resp.status === 400 && cryptoSyms.length <= 50) {
+                resp = await _nativeFetch('https://api.binance.com/api/v3/ticker/24hr');
+                if (resp.ok) {
+                  const fullList = await resp.json();
+                  const knownSet = new Set((Array.isArray(fullList) ? fullList : [fullList]).map(t => t?.symbol).filter(Boolean));
+                  cryptoSyms.forEach(s => { if (!knownSet.has(s)) window._nonBinanceTickerSet.add(s); });
+                  const filtered = (Array.isArray(fullList) ? fullList : [fullList]);
+                  const cryptoSymSet = new Set(cryptoSyms);
+                  filtered.forEach(t => {
+                    if (t && cryptoSymSet.has(t.symbol)) {
+                      binanceMap[t.symbol] = {
+                        price: parseFloat(t.lastPrice || 0),
+                        changePct: parseFloat(t.priceChangePercent || 0),
+                        high24h: parseFloat(t.highPrice || 0),
+                        low24h: parseFloat(t.lowPrice || 0),
+                        volume24h: parseFloat(t.quoteVolume || 0)
+                      };
+                    }
+                  });
                 }
-              });
+              } else if (resp.ok) {
+                const resData = await resp.json();
+                const allTickers = Array.isArray(resData) ? resData : [resData];
+                const cryptoSymSet = new Set(cryptoSyms);
+                allTickers.forEach(t => {
+                  if (t && cryptoSymSet.has(t.symbol)) {
+                    binanceMap[t.symbol] = {
+                      price: parseFloat(t.lastPrice || 0),
+                      changePct: parseFloat(t.priceChangePercent || 0),
+                      high24h: parseFloat(t.highPrice || 0),
+                      low24h: parseFloat(t.lowPrice || 0),
+                      volume24h: parseFloat(t.quoteVolume || 0)
+                    };
+                  }
+                });
+              }
             }
           } catch (e) {
             console.warn('Binance 24hr tickers fetch error in static mode:', e);
@@ -1745,8 +1804,8 @@
           if (yahooMap[sym]) {
             return { ...item, ...yahooMap[sym] };
           }
-          const customKey = `ocs.dataset.${sym}`;
-          const custom = safeGetJSON(customKey, null);
+          const customKey = findDatasetKeyForSymbol(sym);
+          const custom = customKey ? safeGetJSON(customKey, null) : null;
           if (Array.isArray(custom) && custom.length >= 2) {
             const lastC = custom[custom.length - 1].close;
             const prevC = custom[custom.length - 2].close;
@@ -1778,10 +1837,9 @@
         const limit = parseInt(u.searchParams.get('limit') || '400');
         const endTime = u.searchParams.get('endTime') || u.searchParams.get('end_time') || null;
 
-        // Check custom dataset
-        const datasetKey = `ocs.dataset.${sym}.${interval}`;
-        const datasetFallbackKey = `ocs.dataset.${sym}`;
-        let customCandles = safeGetJSON(datasetKey, null) || safeGetJSON(datasetFallbackKey, null);
+        // Check custom dataset (without duplicating interval-less copies)
+        const dsKey = findDatasetKeyForSymbol(sym, interval);
+        let customCandles = dsKey ? safeGetJSON(dsKey, null) : null;
         if (Array.isArray(customCandles) && customCandles.length > 0) {
           if (endTime) {
             const endSec = Math.floor(parseInt(endTime, 10) / 1000);
@@ -2335,6 +2393,21 @@
         if (tr) {
           tr.status = 'OPEN';
           if (fillP > 0) {
+            const origEntry = parseFloat(tr.entry_price || 0);
+            if (origEntry > 0 && fillP !== origEntry) {
+              const isLong = (tr.side || 'LONG').toUpperCase() === 'LONG' || (tr.side || '').toUpperCase() === 'BUY';
+              const scale = fillP / origEntry;
+              if (tr.sl_price) {
+                if ((isLong && fillP <= tr.sl_price) || (!isLong && fillP >= tr.sl_price)) {
+                  tr.sl_price = parseFloat((tr.sl_price * scale).toFixed(8));
+                }
+              }
+              if (tr.tp_price) {
+                if ((isLong && fillP >= tr.tp_price) || (!isLong && fillP <= tr.tp_price)) {
+                  tr.tp_price = parseFloat((tr.tp_price * scale).toFixed(8));
+                }
+              }
+            }
             tr.entry_price = fillP;
             if (tr.size_usd > 0) {
               tr.qty = parseFloat((tr.size_usd / fillP).toFixed(6));
@@ -2471,8 +2544,10 @@
         const rawData = payload.data || '';
         const candles = parseClientImportedCandles(rawData);
         const key = `ocs.dataset.${sym}.${interval}`;
-        safeSetItem(key, JSON.stringify(candles));
-        safeSetItem(`ocs.dataset.${sym}`, JSON.stringify(candles));
+        const savedOk = safeSetItem(key, JSON.stringify(candles));
+        if (!savedOk) {
+          return makeJsonResponse({ error: 'Local storage quota exceeded while saving dataset' }, 507);
+        }
 
         let wl = safeGetJSON('ocs.watchlist', []);
         if (!wl.some(item => item.symbol === sym)) {
@@ -2495,16 +2570,18 @@
           const k = localStorage.key(i);
           if (k && k.startsWith('ocs.drawings.')) {
             try { drawings.push(...safeGetJSON(k, [])); } catch (e) {}
-          } else if (k && k.startsWith('ocs.dataset.') && k.split('.').length === 4) {
-            const parts = k.split('.');
-            try {
-              customDatasets.push({
-                symbol: parts[2],
-                interval: parts[3],
-                display_name: parts[2],
-                candles: safeGetJSON(k, [])
-              });
-            } catch (e) {}
+          } else {
+            const dsMeta = parseDatasetStorageKey(k);
+            if (dsMeta) {
+              try {
+                customDatasets.push({
+                  symbol: dsMeta.symbol,
+                  interval: dsMeta.interval,
+                  display_name: dsMeta.symbol,
+                  candles: safeGetJSON(k, [])
+                });
+              } catch (e) {}
+            }
           }
         }
         return makeJsonResponse({
@@ -2570,7 +2647,6 @@
           payload.customDatasets.forEach(ds => {
             if (ds && ds.symbol && Array.isArray(ds.candles)) {
               safeSetItem(`ocs.dataset.${ds.symbol}.${ds.interval || '1d'}`, JSON.stringify(ds.candles));
-              safeSetItem(`ocs.dataset.${ds.symbol}`, JSON.stringify(ds.candles));
               counts.datasets++;
             }
           });
@@ -2879,12 +2955,23 @@
     }
   }
 
+  function isLocalOrLanHostname(host) {
+    const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+    if (!h) return false;
+    if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return true;
+    if (h.endsWith('.local')) return true;
+    if (/^10\./.test(h) || /^192\.168\./.test(h)) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return true;
+    return false;
+  }
+
   // Probe Backend on Startup
   async function probeBackend() {
-    const isLocalhost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    const isLocalHostOrLan = isLocalOrLanHostname(window.location.hostname);
     const badge = document.getElementById('static-mode-badge');
 
-    if (!isLocalhost) {
+    if (!isLocalHostOrLan) {
       // Vercel / Cloud deployment: Client-Side Engine + Vercel Serverless
       STATIC_MODE = true;
       if (badge) {
@@ -2995,6 +3082,11 @@
     document.body.setAttribute('data-theme', resolvedKey);
     document.body.setAttribute('data-theme-mode', themeKey);
 
+    const metaColorScheme = document.querySelector('meta[name="color-scheme"]');
+    if (metaColorScheme) {
+      metaColorScheme.setAttribute('content', resolvedKey === 'light' ? 'light' : 'dark');
+    }
+
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme && THEME_METAS[resolvedKey]?.themeColor) {
       metaTheme.setAttribute('content', THEME_METAS[resolvedKey].themeColor);
@@ -3051,60 +3143,9 @@
 
   function setupThemeSwitcher() {
     setupSystemThemeWatcher();
-    const btnSwitcher = document.getElementById('btn-theme-switcher');
     const menuSwitcher = document.getElementById('menu-theme-switcher');
-    if (!menuSwitcher) return;
-
     applyAppTheme(state.currentTheme);
-
-    if (btnSwitcher) {
-      function positionThemeMenu() {
-        const rect = btnSwitcher.getBoundingClientRect();
-        const menuW = Math.min(280, window.innerWidth - 16);
-        menuSwitcher.style.maxWidth = `${menuW}px`;
-        menuSwitcher.style.top = `${Math.min(window.innerHeight - 120, rect.bottom + 4)}px`;
-        if (window.innerWidth <= 600) {
-          menuSwitcher.style.left = `${Math.max(8, Math.round((window.innerWidth - menuW) / 2))}px`;
-          menuSwitcher.style.right = 'auto';
-          return;
-        }
-        const rightSpace = window.innerWidth - rect.right;
-        if (rightSpace >= 0 && rect.right >= menuW) {
-          menuSwitcher.style.right = `${Math.max(8, rightSpace)}px`;
-          menuSwitcher.style.left = 'auto';
-        } else {
-          menuSwitcher.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8))}px`;
-          menuSwitcher.style.right = 'auto';
-        }
-      }
-
-      btnSwitcher.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const isHidden = menuSwitcher.classList.contains('hidden');
-        closeAllDropdowns(menuSwitcher);
-
-        if (isHidden) {
-          positionThemeMenu();
-          menuSwitcher.classList.remove('hidden');
-        } else {
-          menuSwitcher.classList.add('hidden');
-        }
-      });
-
-      window.addEventListener('click', (e) => {
-        if (!menuSwitcher.contains(e.target) && !btnSwitcher.contains(e.target)) {
-          menuSwitcher.classList.add('hidden');
-        }
-      });
-
-      const repositionIfOpen = () => {
-        if (!menuSwitcher.classList.contains('hidden')) {
-          positionThemeMenu();
-        }
-      };
-      window.addEventListener('resize', repositionIfOpen);
-      window.addEventListener('ocs-reposition-dropdowns', repositionIfOpen);
-    }
+    if (!menuSwitcher) return;
 
     menuSwitcher.querySelectorAll('.theme-option').forEach(opt => {
       opt.addEventListener('click', (e) => {
@@ -3117,7 +3158,7 @@
             : (THEME_METAS[themeKey]?.name || themeKey);
           showToast(`თემა: ${toastName}`, 'info', 1800);
         }
-        if (btnSwitcher) menuSwitcher.classList.add('hidden');
+        menuSwitcher.classList.add('hidden');
       });
     });
   }
@@ -3242,7 +3283,6 @@
     setupMobileSwipeToDismiss();
     setupCloudSync();
     setupHermesAgentBridge();
-    ensureBinanceTickersLoaded();
 
     // Load initial data in parallel from local SQLite backend or localStorage in Static mode
     await Promise.all([
@@ -3323,14 +3363,14 @@
       switchSymbolOnActivePane: (sym, tf) => {
         const p = state.panes[state.activeSlotIndex];
         if (!p) return;
+        const cleanSym = sym ? (isPredictionSymbol(sym) ? normalizePredictionSymbol(sym) : String(sym).toUpperCase().trim()) : '';
         if (tf) p.options.interval = normalizeTimeframe(tf);
-        if (sym) {
-          p.options.symbol = (sym || '').toUpperCase().trim();
+        if (cleanSym) {
+          switchSymbol(cleanSym);
+          if (tf) renderTimeframeBar();
+        } else if (tf) {
+          switchTimeframe(normalizeTimeframe(tf));
         }
-        if (typeof syncActivePaneHeader === 'function') syncActivePaneHeader(p);
-        loadPaneData(p, true);
-        if (tf) renderTimeframeBar();
-        saveWorkspacePanesState();
       },
       switchIntervalOnActivePane: (tf) => {
         if (!tf) return;
@@ -3398,12 +3438,13 @@
         symbol: cfg.symbol,
         interval: cfg.interval,
         chartType: cfg.chartType,
+        scaleMode: cfg.scaleMode || 'normal',
         theme: (typeof ChartPane !== 'undefined' && ChartPane.THEMES) ? (ChartPane.THEMES[resolveTheme(state.currentTheme)] || ChartPane.THEMES.dark) : undefined,
         showVolume: cfg.showVolume !== undefined ? !!cfg.showVolume : true,
         showVpvr: !!cfg.showVpvr,
         showOrderbookWalls: !!cfg.showOrderbookWalls,
         showTradeLines: true,
-        indicators: cfg.indicators ? JSON.parse(JSON.stringify(cfg.indicators)) : []
+        indicators: cfg.indicators ? structuredClone(cfg.indicators) : []
       });
 
       // Crosshair sync across panes
@@ -4484,7 +4525,7 @@
             ['ocs.alerts', 'ocs.alert_history', 'ocs.apex_alert_seen'].forEach(k => localStorage.removeItem(k));
           }
           if (selected.includes('workspaces')) {
-            localStorage.removeItem('ocs.workspaces');
+            ['ocs.workspaces', 'ocs.default_btc_1w_v3'].forEach(k => localStorage.removeItem(k));
           }
           if (selected.includes('watchlist')) {
             ['ocs.watchlist', 'ocs.watchlist_deleted', 'ocs.watchlist_order', 'ocs.watchlist_seed_version'].forEach(k => localStorage.removeItem(k));
@@ -4508,7 +4549,6 @@
               'ocs.dock_height',
               'ocs.sidebar_width',
               'ocs.sidebar_collapsed',
-              'ocs.default_btc_1w_v3',
               'ocs.pwa_dismissed_at',
               'ocs.ws_autosave',
               'ocs.favorite_indicators'
@@ -4547,50 +4587,8 @@
   }
 
   function setupWorkspacesManager() {
-    const btn = document.getElementById('btn-workspaces');
     const menu = document.getElementById('menu-workspaces');
     if (!menu) return;
-
-    if (btn) {
-      function positionWsMenu() {
-        const rect = btn.getBoundingClientRect();
-        const menuW = Math.min(320, window.innerWidth - 16);
-        menu.style.maxWidth = `${menuW}px`;
-        menu.style.top = `${Math.min(window.innerHeight - 140, rect.bottom + 6)}px`;
-        if (window.innerWidth <= 600) {
-          menu.style.left = `${Math.max(8, Math.round((window.innerWidth - menuW) / 2))}px`;
-          menu.style.right = 'auto';
-        } else {
-          menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8))}px`;
-          menu.style.right = 'auto';
-        }
-      }
-
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const isHidden = menu.classList.contains('hidden');
-        closeAllDropdowns(menu);
-        if (isHidden) {
-          renderWorkspacesMenu();
-          menu.classList.remove('hidden');
-          positionWsMenu();
-        } else {
-          menu.classList.add('hidden');
-        }
-      });
-
-      window.addEventListener('click', (e) => {
-        if (menu && !menu.contains(e.target) && !btn.contains(e.target)) {
-          menu.classList.add('hidden');
-        }
-      });
-
-      const repositionIfOpen = () => {
-        if (!menu.classList.contains('hidden')) positionWsMenu();
-      };
-      window.addEventListener('resize', repositionIfOpen);
-      window.addEventListener('ocs-reposition-dropdowns', repositionIfOpen);
-    }
 
     const btnSaveCurrent = document.getElementById('btn-ws-save-current');
     if (btnSaveCurrent) {
@@ -4668,6 +4666,7 @@
 
       btnCreateNew.addEventListener('click', handleCreate);
       inputNew.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter') handleCreate(e);
       });
     }
@@ -4950,14 +4949,16 @@
         if (k && k.startsWith('ocs.drawings.')) {
           const list = safeGetJSON(k, []);
           if (Array.isArray(list)) drawings.push(...list);
-        } else if (k && k.startsWith('ocs.dataset.') && k.split('.').length === 4) {
-          const parts = k.split('.');
-          customDatasets.push({
-            symbol: parts[2],
-            interval: parts[3],
-            display_name: parts[2],
-            candles: safeGetJSON(k, [])
-          });
+        } else {
+          const dsMeta = parseDatasetStorageKey(k);
+          if (dsMeta) {
+            customDatasets.push({
+              symbol: dsMeta.symbol,
+              interval: dsMeta.interval,
+              display_name: dsMeta.symbol,
+              candles: safeGetJSON(k, [])
+            });
+          }
         }
       }
       return {
@@ -5004,7 +5005,6 @@
         backup.customDatasets.forEach(ds => {
           if (ds && ds.symbol && Array.isArray(ds.candles)) {
             safeSetItem(`ocs.dataset.${ds.symbol}.${ds.interval || '1d'}`, JSON.stringify(ds.candles));
-            safeSetItem(`ocs.dataset.${ds.symbol}`, JSON.stringify(ds.candles));
           }
         });
       }
@@ -5045,17 +5045,19 @@
             drawings.push(...list);
             hasAny = true;
           }
-        } else if (k.startsWith('ocs.dataset.') && k.split('.').length === 4) {
-          const parts = k.split('.');
-          const candles = parseMaybe(rawV);
-          if (Array.isArray(candles)) {
-            customDatasets.push({
-              symbol: parts[2],
-              interval: parts[3],
-              display_name: parts[2],
-              candles
-            });
-            hasAny = true;
+        } else {
+          const dsMeta = parseDatasetStorageKey(k);
+          if (dsMeta) {
+            const candles = parseMaybe(rawV);
+            if (Array.isArray(candles)) {
+              customDatasets.push({
+                symbol: dsMeta.symbol,
+                interval: dsMeta.interval,
+                display_name: dsMeta.symbol,
+                candles
+              });
+              hasAny = true;
+            }
           }
         }
       });
@@ -5312,6 +5314,7 @@
           if (SECRET_KEY_RE.test(key)) continue;
           if (!(key.startsWith('ocs.') || key === 'omnichart_theme')) continue;
           const targetKey = legacyMap[key] || key;
+          if (targetKey === 'ocs.ai_chat_history' && !includeAiHistory?.checked) continue;
           if (targetKey === 'ocs.push_subs_all') {
             let parsedRemoteSubs = val;
             if (typeof parsedRemoteSubs === 'string') {
@@ -5525,7 +5528,7 @@
     // Auto-sync: every 5 minutes push silently if sync_auto is enabled and token + gistId exist
     setInterval(async () => {
       const isAuto = localStorage.getItem('ocs.sync_auto') === 'true';
-      const token = (localStorage.getItem('ocs.sync_token') || '').trim();
+      const token = getSharedSyncToken();
       const gistId = (localStorage.getItem('ocs.sync_gist_id') || '').trim();
       if (!isAuto || !token || !gistId) return;
 
@@ -5605,7 +5608,8 @@
 
       try {
         if (action === 'SWITCH_SYMBOL') {
-          const sym = (p.symbol || 'BTCUSDT').toUpperCase().trim();
+          const rawSym = String(p.symbol || 'BTCUSDT').trim();
+          const sym = isPredictionSymbol(rawSym) ? normalizePredictionSymbol(rawSym) : rawSym.toUpperCase();
           const tf = p.interval || p.tf;
           const slot = p.pane !== undefined ? parseInt(p.pane) : state.activeSlotIndex;
           const targetPane = state.panes[slot] || state.panes[state.activeSlotIndex];
@@ -5658,34 +5662,48 @@
           const slot = p.pane !== undefined ? parseInt(p.pane, 10) : state.activeSlotIndex;
           const targetPane = state.panes[slot] || state.panes[state.activeSlotIndex];
           if (targetPane && targetType) {
-            const isSubpaneType = [
-              'RSI', 'MTF_RSI', 'MACD', 'STOCH_RSI', 'KDJ', 'ATR', 'OBV', 'STOCH', 'CCI',
-              'WILLIAMS_R', 'ADX', 'MFI', 'AO', 'CMF', 'FUNDING_RATE', 'OPEN_INTEREST',
-              'LS_RATIO', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT',
-              'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2',
-              'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B',
-              'BTC_LTH_INFLATION', 'STOCK_VALUATION', 'BUFFETT_MOAT', 'MACRO_BUFFETT'
-            ].includes(targetType);
-            const isOverlay = p.overlay !== undefined ? !!p.overlay : !isSubpaneType;
-            let ind = (targetPane.indicators || []).find(i =>
-              i && ((p.mappingId && i.mappingId === p.mappingId) || String(i.type || '').toUpperCase() === targetType)
-            );
-            if (ind) {
-              ind.enabled = enable;
-              if (enable) ind.hidden = false;
-              if (p.params && typeof p.params === 'object') {
-                ind.params = Object.assign({}, ind.params || {}, p.params);
+            if (targetType === 'VOLUME') {
+              targetPane.options.showVolume = enable;
+              targetPane.options.hideVolume = !enable;
+            } else if (targetType === 'VPVR') {
+              targetPane.options.showVpvr = enable;
+              targetPane.options.hideVpvr = !enable;
+            } else if (targetType === 'OB_WALLS') {
+              targetPane.options.showOrderbookWalls = enable;
+              targetPane.options.hideOrderbookWalls = !enable;
+              if (targetPane === state.panes[state.activeSlotIndex]) {
+                document.getElementById('btn-ob-chart-walls')?.classList.toggle('active', enable);
               }
-            } else if (enable) {
-              ind = {
-                id: `${targetType.toLowerCase()}_${Date.now()}`,
-                mappingId: p.mappingId || undefined,
-                type: targetType,
-                overlay: isOverlay,
-                enabled: true,
-                params: p.params || {}
-              };
-              targetPane.indicators.push(ind);
+            } else {
+              const isSubpaneType = [
+                'RSI', 'MTF_RSI', 'MACD', 'STOCH_RSI', 'KDJ', 'ATR', 'OBV', 'STOCH', 'CCI',
+                'WILLIAMS_R', 'ADX', 'MFI', 'AO', 'CMF', 'FUNDING_RATE', 'OPEN_INTEREST',
+                'LS_RATIO', 'ADAPT_EFV', 'FRACTAL_HARMONIC', 'BOILING_POINT',
+                'BTC_CONFLUENCE', 'BTC_CONFLUENCE_PI', 'GLOBAL_LIQUIDITY', 'GLOBAL_M2',
+                'UVOV', 'SENTIMENT_EXTREME', 'CVD_ABSORPTION', 'VOL_SQUEEZE', 'MC_B',
+                'BTC_LTH_INFLATION', 'STOCK_VALUATION', 'BUFFETT_MOAT', 'MACRO_BUFFETT'
+              ].includes(targetType);
+              const isOverlay = p.overlay !== undefined ? !!p.overlay : !isSubpaneType;
+              let ind = (targetPane.indicators || []).find(i =>
+                i && ((p.mappingId && i.mappingId === p.mappingId) || String(i.type || '').toUpperCase() === targetType)
+              );
+              if (ind) {
+                ind.enabled = enable;
+                if (enable) ind.hidden = false;
+                if (p.params && typeof p.params === 'object') {
+                  ind.params = Object.assign({}, ind.params || {}, p.params);
+                }
+              } else if (enable) {
+                ind = {
+                  id: `${targetType.toLowerCase()}_${Date.now()}`,
+                  mappingId: p.mappingId || undefined,
+                  type: targetType,
+                  overlay: isOverlay,
+                  enabled: true,
+                  params: p.params || {}
+                };
+                targetPane.indicators.push(ind);
+              }
             }
             if (typeof targetPane.invalidateIndicatorCache === 'function') {
               targetPane.invalidateIndicatorCache();
@@ -5705,6 +5723,13 @@
               if (targetType === 'LIQUIDITY_MAP') {
                 fetchActiveOrderbook(targetPane);
               }
+            }
+            if (enable && (targetType === 'MTF_EMA' || targetType === 'MTF_RSI')) {
+              const higherTF = p.params?.higherTF || getNextHigherTF(targetPane.options.interval);
+              getHigherTfCandlesSync(targetPane.options.symbol, higherTF, () => {
+                targetPane.invalidateIndicatorCache();
+                targetPane.render();
+              });
             }
             if (enable && targetType === 'BTC_LTH_INFLATION') {
               fetchBtcLthOnchainData(targetPane);
@@ -5797,7 +5822,8 @@
           if (btnRunBt) btnRunBt.click();
         } else if (action === 'RUN_AI_ANALYSIS') {
           const activePane = state.panes[state.activeSlotIndex];
-          const reqSym = p.symbol ? String(p.symbol).toUpperCase().trim() : null;
+          const rawReqSym = p.symbol ? String(p.symbol).trim() : null;
+          const reqSym = rawReqSym ? (isPredictionSymbol(rawReqSym) ? normalizePredictionSymbol(rawReqSym) : rawReqSym.toUpperCase()) : null;
           const reqTf = (p.interval || p.tf) ? normalizeTimeframe(p.interval || p.tf) : null;
           if (activePane && ((reqSym && reqSym !== activePane.options.symbol) || (reqTf && reqTf !== activePane.options.interval))) {
             if (reqSym) activePane.options.symbol = reqSym;
@@ -5847,9 +5873,7 @@
 
   async function firePushAlerts(title, body) {
     try {
-      let sessTok = '';
-      try { sessTok = sessionStorage.getItem('ocs.sync_token') || ''; } catch (_) {}
-      const token = (sessTok || localStorage.getItem('ocs.sync_token') || '').trim();
+      const token = getSharedSyncToken();
       const gistId = (localStorage.getItem('ocs.sync_gist_id') || '').trim();
 
       // Read device's own subscriptions from ocs.push_subs
@@ -6342,6 +6366,12 @@
     const reqId = (pane._loadReqId = (pane._loadReqId || 0) + 1);
     const symbol = pane.options.symbol;
     const interval = pane.options.interval;
+    const prevSymbol = pane._loadedSymbol;
+    const symbolChanged = !prevSymbol || prevSymbol !== symbol;
+
+    if (symbolChanged && typeof pane.setOrderbook === 'function') {
+      pane.setOrderbook(null);
+    }
 
     // Stop any previous symbol/TF live socket and stale retry handler before loading
     disconnectLiveStream(pane);
@@ -6408,17 +6438,19 @@
         }
       }
 
-      // 2. Fetch drawings for this symbol
-      const drwResp = await apiFetch(`/api/drawings?symbol=${encodeURIComponent(symbol)}`);
-      if (pane._loadReqId !== reqId || pane.options.symbol !== symbol || pane.options.interval !== interval) return;
-      const drawings = await drwResp.json();
-      if (pane._loadReqId !== reqId) return;
-      pane.setDrawings(drawings);
+      // 2. Fetch drawings for this symbol only when symbol changed (or not yet loaded)
+      if (symbolChanged || !Array.isArray(pane.drawings)) {
+        const drwResp = await apiFetch(`/api/drawings?symbol=${encodeURIComponent(symbol)}`);
+        if (pane._loadReqId !== reqId || pane.options.symbol !== symbol || pane.options.interval !== interval) return;
+        const drawings = await drwResp.json();
+        if (pane._loadReqId !== reqId) return;
+        pane.setDrawings(drawings);
+      }
 
-      // 3. Fetch orderbook if crypto or active slot or LIQUIDITY_MAP active
+      // 3. Fetch orderbook if symbol changed (or orderbook missing) and panel/walls active
       const isActiveSlot = (pane === state.panes[state.activeSlotIndex]);
       const hasLiquidityMap = (pane.indicators || []).some(ind => ind && ind.type === 'LIQUIDITY_MAP' && ind.enabled);
-      if (isActiveSlot || pane.options.showOrderbookWalls || hasLiquidityMap) {
+      if ((symbolChanged || !pane.orderbook) && (isActiveSlot || pane.options.showOrderbookWalls || hasLiquidityMap)) {
         await fetchActiveOrderbook(pane);
         if (pane._loadReqId !== reqId) return;
       }
@@ -6958,9 +6990,14 @@
       document.querySelectorAll('.mb-nav-item').forEach(item => {
         item.classList.toggle('active', item.dataset.nav === 'indicators');
       });
-    } else if (opts.focusSearch) {
-      const searchEl = document.getElementById('input-search-indicators');
-      if (searchEl) setTimeout(() => searchEl.focus(), 40);
+    } else {
+      if (sidebar && sidebar.classList.contains('collapsed') && typeof state._toggleSidebar === 'function') {
+        state._toggleSidebar(false);
+      }
+      if (opts.focusSearch) {
+        const searchEl = document.getElementById('input-search-indicators');
+        if (searchEl) setTimeout(() => searchEl.focus(), 40);
+      }
     }
   }
 
@@ -7482,6 +7519,11 @@
         document.querySelectorAll('.dock-panel').forEach(p => p.classList.remove('active'));
         btn.classList.add('active');
         document.getElementById(`panel-${btn.dataset.dock}`).classList.add('active');
+        if (btn.dataset.dock === 'paper-trading') {
+          renderTradesTable();
+          renderPendingTradesTable();
+          renderClosedTradesTable();
+        }
         if (btn.dataset.dock === 'portfolio') {
           renderPortfolioDashboard();
         }
@@ -7535,12 +7577,44 @@
 
     scriptEditor.value = presets.ema_cross;
 
+    async function refreshUserSavedScriptPresets(selectedValue = null) {
+      if (!selectPreset) return;
+      try {
+        const resp = await apiFetch('/api/scripts');
+        if (!resp.ok) return;
+        const savedList = await resp.json();
+        state.customScripts = Array.isArray(savedList) ? savedList : [];
+        let userGroup = selectPreset.querySelector('optgroup[data-user-scripts="1"]');
+        if (userGroup) userGroup.remove();
+        const savedCustom = state.customScripts.filter(s => s && s.id && !presetIdMap[s.id] && !DEFAULT_STATIC_SCRIPTS.some(d => d.name === s.name));
+        if (savedCustom.length > 0) {
+          userGroup = document.createElement('optgroup');
+          userGroup.label = '💾 შენახული სკრიპტები';
+          userGroup.dataset.userScripts = '1';
+          savedCustom.forEach(s => {
+            const opt = document.createElement('option');
+            opt.value = `user_script_${s.id}`;
+            opt.textContent = s.name || `Script #${s.id}`;
+            presets[opt.value] = s.code || '';
+            presets[`__meta_${opt.value}`] = s;
+            userGroup.appendChild(opt);
+          });
+          selectPreset.appendChild(userGroup);
+        }
+        if (selectedValue) selectPreset.value = selectedValue;
+      } catch (_) {}
+    }
+    refreshUserSavedScriptPresets();
+
     selectPreset.addEventListener('change', () => {
       const code = presets[selectPreset.value];
-      if (code) {
+      if (code !== undefined) {
         scriptEditor.value = code;
-        inputScriptName.value = selectPreset.options[selectPreset.selectedIndex].text;
-        checkOverlay.checked = (selectPreset.value === 'ema_cross' || selectPreset.value === 'keltner' || selectPreset.value === 'halving_profit' || selectPreset.value === 'btc_apex_adaptive');
+        const meta = presets[`__meta_${selectPreset.value}`];
+        inputScriptName.value = meta ? meta.name : selectPreset.options[selectPreset.selectedIndex].text;
+        checkOverlay.checked = meta
+          ? !!meta.overlay
+          : (selectPreset.value === 'ema_cross' || selectPreset.value === 'keltner' || selectPreset.value === 'halving_profit' || selectPreset.value === 'btc_apex_adaptive');
       }
     });
 
@@ -7601,6 +7675,7 @@
           body: JSON.stringify({ name, code, overlay, enabled: 1 })
         });
         const saved = await resp.json();
+        await refreshUserSavedScriptPresets(`user_script_${saved.id}`);
         showToast(`Script "${saved.name}" saved to database!`, 'success');
       } catch (err) {
         showToast('Failed to save script', 'error');
@@ -7633,25 +7708,40 @@
       btnBuy.className = 'btn-side';
     });
 
-    document.getElementById('btn-submit-order').addEventListener('click', async () => {
+      const activeEl = document.getElementById('btn-submit-order');
+      const orderSymInput = document.getElementById('order-symbol');
+      if (orderSymInput && !orderSymInput._clearBound) {
+        orderSymInput._clearBound = true;
+        orderSymInput.addEventListener('change', () => {
+          const ep = document.getElementById('order-entry-price');
+          const sp = document.getElementById('order-sl-price');
+          const tp = document.getElementById('order-tp-price');
+          if (ep) ep.value = '';
+          if (sp) sp.value = '';
+          if (tp) tp.value = '';
+        });
+      }
+
+    activeEl?.addEventListener('click', async () => {
       const activePane = state.panes[state.activeSlotIndex];
-      const symbol = (document.getElementById('order-symbol').value.trim() || 'BTCUSDT').toUpperCase();
-      const orderType = document.getElementById('order-type').value;
+      const rawOrderSym = (document.getElementById('order-symbol').value.trim() || 'BTCUSDT');
+      const symbol = isPredictionSymbol(rawOrderSym) ? normalizePredictionSymbol(rawOrderSym) : rawOrderSym.toUpperCase();
+      const orderType = (document.getElementById('order-type').value || 'MARKET').toUpperCase();
 
       let marketPrice = null;
-      if (activePane && activePane.options.symbol.toUpperCase() === symbol && activePane.candles?.length) {
+      if (activePane && activePane.options.symbol.toUpperCase() === symbol.toUpperCase() && activePane.candles?.length) {
         marketPrice = activePane.candles[activePane.candles.length - 1].close;
       } else {
-        const matchingPane = state.panes.find(p => p && p.options && p.options.symbol.toUpperCase() === symbol && p.candles?.length);
+        const matchingPane = state.panes.find(p => p && p.options && p.options.symbol.toUpperCase() === symbol.toUpperCase() && p.candles?.length);
         if (matchingPane) {
           marketPrice = matchingPane.candles[matchingPane.candles.length - 1].close;
-        } else if (_lastSymbolPrices.has(symbol)) {
-          marketPrice = _lastSymbolPrices.get(symbol);
+        } else if (_lastSymbolPrices.has(symbol.toUpperCase())) {
+          marketPrice = _lastSymbolPrices.get(symbol.toUpperCase());
         } else {
-          const item = (state.watchlist || []).find(w => w.symbol === symbol);
+          const item = (state.watchlist || []).find(w => w.symbol.toUpperCase() === symbol.toUpperCase());
           if (item && item.price) marketPrice = parseFloat(item.price);
           else {
-            const ticker = (state.binanceTickers || []).find(t => t.symbol === symbol);
+            const ticker = (state.binanceTickers || []).find(t => t.symbol.toUpperCase() === symbol.toUpperCase());
             if (ticker && ticker.price) marketPrice = parseFloat(ticker.price);
           }
         }
@@ -7661,12 +7751,30 @@
         return;
       }
 
-      let entryPrice = parseFloat(document.getElementById('order-entry-price').value);
-      if (isNaN(entryPrice) || entryPrice <= 0) entryPrice = marketPrice;
+      const rawEntry = parseFloat(document.getElementById('order-entry-price').value);
+      const entryPrice = orderType === 'MARKET'
+        ? marketPrice
+        : ((!isNaN(rawEntry) && rawEntry > 0) ? rawEntry : marketPrice);
 
-      const slPrice = parseFloat(document.getElementById('order-sl-price').value) || null;
-      const tpPrice = parseFloat(document.getElementById('order-tp-price').value) || null;
-      const sizeUsd = parseFloat(document.getElementById('order-size-usd').value) || 1000;
+      const rawSl = document.getElementById('order-sl-price').value.trim();
+      const rawTp = document.getElementById('order-tp-price').value.trim();
+      const slPrice = rawSl !== '' ? parseFloat(rawSl) : null;
+      const tpPrice = rawTp !== '' ? parseFloat(rawTp) : null;
+      const sizeUsd = parseFloat(document.getElementById('order-size-usd').value);
+
+      if (!Number.isFinite(sizeUsd) || sizeUsd <= 0) {
+        showToast('მიუთითეთ ვალიდური პოზიციის ზომა ($ > 0)', 'warn');
+        return;
+      }
+      const isBuy = orderSide === 'BUY' || orderSide === 'LONG';
+      if (slPrice !== null && (!Number.isFinite(slPrice) || slPrice <= 0 || (isBuy ? slPrice >= entryPrice : slPrice <= entryPrice))) {
+        showToast(isBuy ? 'LONG SL უნდა იყოს Entry ფასზე დაბალი' : 'SHORT SL უნდა იყოს Entry ფასზე მაღალი', 'warn');
+        return;
+      }
+      if (tpPrice !== null && (!Number.isFinite(tpPrice) || tpPrice <= 0 || (isBuy ? tpPrice <= entryPrice : tpPrice >= entryPrice))) {
+        showToast(isBuy ? 'LONG TP უნდა იყოს Entry ფასზე მაღალი' : 'SHORT TP უნდა იყოს Entry ფასზე დაბალი', 'warn');
+        return;
+      }
 
       try {
         const resp = await apiFetch('/api/trades/open', {
@@ -7963,17 +8071,29 @@
       });
     });
 
-    // Dismiss native dialogs when tapping/clicking backdrop outside dialog bounds
+    // Dismiss native dialogs only when pointer starts AND ends outside dialog/modal-box bounds (ignoring keyboard synthetic clicks)
     document.querySelectorAll('dialog.native-modal').forEach(dialog => {
+      let pointerDownOutside = false;
+      dialog.addEventListener('pointerdown', (e) => {
+        const box = dialog.querySelector('.modal-box') || dialog;
+        const rect = box.getBoundingClientRect();
+        pointerDownOutside = (
+          e.clientY < rect.top || e.clientY > rect.top + rect.height ||
+          e.clientX < rect.left || e.clientX > rect.left + rect.width
+        );
+      });
       dialog.addEventListener('click', (e) => {
-        const rect = dialog.getBoundingClientRect();
+        if (e.detail === 0) return;
+        const box = dialog.querySelector('.modal-box') || dialog;
+        const rect = box.getBoundingClientRect();
         const isInDialog = (
           rect.top <= e.clientY && e.clientY <= rect.top + rect.height &&
           rect.left <= e.clientX && e.clientX <= rect.left + rect.width
         );
-        if (!isInDialog) {
+        if (!isInDialog && pointerDownOutside) {
           dialog.close();
         }
+        pointerDownOutside = false;
       });
     });
 
@@ -8119,7 +8239,10 @@
         if (!activePane._futuresMetrics || activePane._futuresMetrics.symbol !== sym || activePane._futuresMetrics.interval !== tf) {
           apiFetch(`/api/futures?symbol=${encodeURIComponent(sym)}&interval=${tf}&limit=200`)
             .then(r => r.json())
-            .then(m => { activePane._futuresMetrics = m; activePane.render(); })
+            .then(m => {
+              if (typeof activePane.setFuturesMetrics === 'function') activePane.setFuturesMetrics(m);
+              else { activePane._futuresMetrics = m; activePane.render(); }
+            })
             .catch(() => {});
         }
         if (t === 'LIQUIDITY_MAP') {
@@ -8136,6 +8259,7 @@
         fetchMacroBuffettData(activePane);
       }
     }
+    state._fetchExtrasForIndicator = fetchExtrasForIndicator;
 
     function getIndicatorDisplayInfo(ind) {
       const p = ind.params || {};
@@ -8995,7 +9119,7 @@
     // Feature 3: Export Indicator values as CSV
     const btnExportIndCsv = document.getElementById('btn-export-indicators-csv');
     if (btnExportIndCsv) {
-      btnExportIndCsv.addEventListener('click', () => {
+      btnExportIndCsv.addEventListener('click', async () => {
         const activePane = state.panes[state.activeSlotIndex];
         if (!activePane || !activePane.candles || activePane.candles.length === 0) {
           showToast('მონაცემები არ არის ხელმისაწვდომი', 'warn');
@@ -9190,7 +9314,9 @@
                 });
               }
             } else if (ind.code) {
-              const res = IndicatorsEngine.runCustomScript(ind.code, candles, params);
+              const res = typeof IndicatorsEngine.runCustomScriptAsync === 'function'
+                ? await IndicatorsEngine.runCustomScriptAsync(ind.code, candles, params)
+                : IndicatorsEngine.runCustomScript(ind.code, candles, params);
               if (res && res.plots && res.plots.length > 0) {
                 res.plots.forEach(pl => {
                   indColumns.push({ label: pl.name ? `${label} ${pl.name}` : label, values: pl.series });
@@ -9460,11 +9586,121 @@
   let watchlistQuickSearchBound = false;
   let draggedWlSymbol = null;
 
+  function _bindWatchlistDelegation(container) {
+    if (!container || container.dataset.wlDelegated === '1') return;
+    container.dataset.wlDelegated = '1';
+
+    container.addEventListener('dragstart', (e) => {
+      const row = e.target.closest('.wl-item');
+      if (!row) return;
+      const sym = row.dataset.symbol;
+      draggedWlSymbol = sym;
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', sym);
+      }
+      setTimeout(() => row.classList.add('is-dragging'), 0);
+    });
+
+    container.addEventListener('dragend', () => {
+      container.querySelectorAll('.wl-item').forEach(el => {
+        el.classList.remove('is-dragging', 'drag-over-above', 'drag-over-below');
+      });
+      draggedWlSymbol = null;
+    });
+
+    container.addEventListener('dragover', (e) => {
+      const row = e.target.closest('.wl-item');
+      if (!row) return;
+      const tgtSym = row.dataset.symbol;
+      if (!draggedWlSymbol || draggedWlSymbol === tgtSym) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      const rect = row.getBoundingClientRect();
+      const isAbove = e.clientY - rect.top < rect.height / 2;
+      row.classList.toggle('drag-over-above', isAbove);
+      row.classList.toggle('drag-over-below', !isAbove);
+    });
+
+    container.addEventListener('dragleave', (e) => {
+      const row = e.target.closest('.wl-item');
+      if (row && !row.contains(e.relatedTarget)) {
+        row.classList.remove('drag-over-above', 'drag-over-below');
+      }
+    });
+
+    container.addEventListener('drop', async (e) => {
+      const row = e.target.closest('.wl-item');
+      if (!row) return;
+      e.preventDefault();
+      row.classList.remove('drag-over-above', 'drag-over-below');
+      const srcSym = draggedWlSymbol || (e.dataTransfer ? e.dataTransfer.getData('text/plain') : '');
+      const tgtSym = row.dataset.symbol;
+      if (!srcSym || !tgtSym || srcSym === tgtSym) return;
+
+      const srcIdx = state.watchlist.findIndex(w => w.symbol === srcSym);
+      const tgtIdx = state.watchlist.findIndex(w => w.symbol === tgtSym);
+      if (srcIdx === -1 || tgtIdx === -1) return;
+
+      const rect = row.getBoundingClientRect();
+      const isAbove = e.clientY - rect.top < rect.height / 2;
+
+      const [movedItem] = state.watchlist.splice(srcIdx, 1);
+      const newTargetIdx = state.watchlist.findIndex(w => w.symbol === tgtSym);
+      const insertIdx = isAbove ? newTargetIdx : newTargetIdx + 1;
+      state.watchlist.splice(insertIdx, 0, movedItem);
+
+      const newOrder = state.watchlist.map(w => w.symbol);
+      safeSetItem('ocs.watchlist_order', JSON.stringify(newOrder));
+      safeSetItem('ocs.watchlist', JSON.stringify(state.watchlist));
+      renderWatchlist();
+
+      try {
+        await apiFetch('/api/watchlist/reorder', {
+          method: 'POST',
+          body: JSON.stringify({ symbols: newOrder })
+        });
+      } catch (err) {
+        console.warn('Watchlist reorder sync warning:', err);
+      }
+    });
+
+    container.addEventListener('click', async (e) => {
+      const delBtn = e.target.closest('.wl-del-btn');
+      if (delBtn) {
+        e.stopPropagation();
+        const delSym = delBtn.dataset.delSymbol || delBtn.closest('.wl-item')?.dataset.symbol;
+        if (!delSym) return;
+        try {
+          const resp = await apiFetch(`/api/watchlist?symbol=${encodeURIComponent(delSym)}`, { method: 'DELETE' });
+          if (!resp || !resp.ok) throw new Error(`HTTP ${resp?.status || 0}`);
+          const delSet = new Set(safeGetJSON('ocs.watchlist_deleted', []).map(s => String(s || '').toUpperCase()));
+          delSet.add(String(delSym || '').toUpperCase());
+          safeSetJSON('ocs.watchlist_deleted', Array.from(delSet));
+          state.watchlist = state.watchlist.filter(w => w.symbol !== delSym);
+          safeSetJSON('ocs.watchlist', state.watchlist);
+          renderWatchlist();
+          showToast(`Removed ${delSym} from watchlist`, 'info');
+        } catch (err) {
+          console.error('Failed to delete symbol:', err);
+        }
+        return;
+      }
+      if (draggedWlSymbol) return;
+      if (e.target.closest('.wl-drag-handle')) return;
+      const row = e.target.closest('.wl-item');
+      if (row && row.dataset.symbol) {
+        switchSymbol(row.dataset.symbol);
+      }
+    });
+  }
+
   function renderWatchlist(catFilter = null) {
     if (catFilter !== null) activeWatchlistCategory = catFilter;
     const cat = activeWatchlistCategory;
     const container = document.getElementById('watchlist-container');
     if (!container) return;
+    _bindWatchlistDelegation(container);
 
     // Quick search input binding
     const searchInput = document.getElementById('watchlist-quick-search');
@@ -9488,20 +9724,16 @@
       return sym.includes(query) || name.includes(query);
     });
 
-    container.innerHTML = '';
+    const existingRows = Array.from(container.children);
+    const canPatchInPlace =
+      !draggedWlSymbol &&
+      existingRows.length === filtered.length &&
+      existingRows.every((el, idx) => el.dataset && el.dataset.symbol === filtered[idx].symbol);
 
-    filtered.forEach(item => {
-      const row = document.createElement('div');
-      const isActive = item.symbol === currentActiveSymbol;
-      row.className = `wl-item${isActive ? ' active' : ''}`;
-      row.setAttribute('draggable', 'true');
-      row.dataset.symbol = item.symbol;
-
+    const computeRowMeta = (item) => {
       const chg = item.changePct;
       const chgStr = chg !== null && chg !== undefined ? `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%` : '--%';
       const chgCls = chg > 0 ? 'bull' : (chg < 0 ? 'bear' : '');
-
-      // Price tick flashing
       let flashClass = '';
       const currentPrice = typeof item.price === 'number' ? item.price : parseFloat(item.price);
       if (!isNaN(currentPrice)) {
@@ -9512,7 +9744,35 @@
         }
         prevWatchlistPrices.set(item.symbol, currentPrice);
       }
+      return { chgStr, chgCls, flashClass, isActive: item.symbol === currentActiveSymbol };
+    };
 
+    if (canPatchInPlace) {
+      filtered.forEach((item, idx) => {
+        const row = existingRows[idx];
+        const { chgStr, chgCls, flashClass, isActive } = computeRowMeta(item);
+        row.classList.toggle('active', isActive);
+        const priceEl = row.querySelector('.wl-price');
+        if (priceEl) {
+          priceEl.textContent = formatWatchlistPrice(item.price, item.symbol);
+          priceEl.className = `wl-price${flashClass}`;
+        }
+        const chgEl = row.querySelector('.wl-chg');
+        if (chgEl) {
+          chgEl.textContent = chgStr;
+          chgEl.className = `wl-chg${chgCls ? ' ' + chgCls : ''}`;
+        }
+      });
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    filtered.forEach(item => {
+      const row = document.createElement('div');
+      const { chgStr, chgCls, flashClass, isActive } = computeRowMeta(item);
+      row.className = `wl-item${isActive ? ' active' : ''}`;
+      row.setAttribute('draggable', 'true');
+      row.dataset.symbol = item.symbol;
       row.innerHTML = `
         <div class="wl-drag-handle" title="Drag to reorder" draggable="false">
           <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
@@ -9534,114 +9794,24 @@
         </div>
         <button class="wl-del-btn" title="Remove from watchlist" data-del-symbol="${escapeHtml(item.symbol)}">✕</button>
       `;
-
-      // Drag & Drop event listeners
-      row.addEventListener('dragstart', (e) => {
-        draggedWlSymbol = item.symbol;
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', item.symbol);
-        setTimeout(() => row.classList.add('is-dragging'), 0);
-      });
-
-      row.addEventListener('dragend', () => {
-        row.classList.remove('is-dragging');
-        container.querySelectorAll('.wl-item').forEach(el => {
-          el.classList.remove('drag-over-above', 'drag-over-below');
-        });
-        draggedWlSymbol = null;
-      });
-
-      row.addEventListener('dragover', (e) => {
-        if (!draggedWlSymbol || draggedWlSymbol === item.symbol) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-        const rect = row.getBoundingClientRect();
-        const isAbove = e.clientY - rect.top < rect.height / 2;
-        row.classList.toggle('drag-over-above', isAbove);
-        row.classList.toggle('drag-over-below', !isAbove);
-      });
-
-      row.addEventListener('dragleave', () => {
-        row.classList.remove('drag-over-above', 'drag-over-below');
-      });
-
-      row.addEventListener('drop', async (e) => {
-        e.preventDefault();
-        row.classList.remove('drag-over-above', 'drag-over-below');
-        const srcSym = draggedWlSymbol || e.dataTransfer.getData('text/plain');
-        const tgtSym = item.symbol;
-        if (!srcSym || !tgtSym || srcSym === tgtSym) return;
-
-        const srcIdx = state.watchlist.findIndex(w => w.symbol === srcSym);
-        const tgtIdx = state.watchlist.findIndex(w => w.symbol === tgtSym);
-        if (srcIdx === -1 || tgtIdx === -1) return;
-
-        const rect = row.getBoundingClientRect();
-        const isAbove = e.clientY - rect.top < rect.height / 2;
-
-        const [movedItem] = state.watchlist.splice(srcIdx, 1);
-        const newTargetIdx = state.watchlist.findIndex(w => w.symbol === tgtSym);
-        const insertIdx = isAbove ? newTargetIdx : newTargetIdx + 1;
-        state.watchlist.splice(insertIdx, 0, movedItem);
-
-        const newOrder = state.watchlist.map(w => w.symbol);
-        safeSetItem('ocs.watchlist_order', JSON.stringify(newOrder));
-        safeSetItem('ocs.watchlist', JSON.stringify(state.watchlist));
-        renderWatchlist();
-
-        try {
-          await apiFetch('/api/watchlist/reorder', {
-            method: 'POST',
-            body: JSON.stringify({ symbols: newOrder })
-          });
-        } catch (err) {
-          console.warn('Watchlist reorder sync warning:', err);
-        }
-      });
-
-      // Click to switch symbol
-      row.addEventListener('click', (e) => {
-        if (draggedWlSymbol) return;
-        if (e.target.closest('.wl-del-btn') || e.target.closest('.wl-drag-handle')) return;
-        switchSymbol(item.symbol);
-      });
-
-      // Click to delete symbol from watchlist
-      const delBtn = row.querySelector('.wl-del-btn');
-      if (delBtn) {
-        delBtn.addEventListener('click', async (e) => {
-          e.stopPropagation();
-          try {
-            const resp = await apiFetch(`/api/watchlist?symbol=${encodeURIComponent(item.symbol)}`, { method: 'DELETE' });
-            if (!resp || !resp.ok) throw new Error(`HTTP ${resp?.status || 0}`);
-            const delSet = new Set(safeGetJSON('ocs.watchlist_deleted', []).map(s => String(s || '').toUpperCase()));
-            delSet.add(String(item.symbol || '').toUpperCase());
-            safeSetJSON('ocs.watchlist_deleted', Array.from(delSet));
-            state.watchlist = state.watchlist.filter(w => w.symbol !== item.symbol);
-            safeSetJSON('ocs.watchlist', state.watchlist);
-            renderWatchlist();
-            showToast(`Removed ${item.symbol} from watchlist`, 'info');
-          } catch (err) {
-            console.error('Failed to delete symbol:', err);
-          }
-        });
-      }
-
-      container.appendChild(row);
+      frag.appendChild(row);
     });
+    container.replaceChildren(frag);
   }
 
   function switchSymbol(symbol) {
+    const cleanSym = isPredictionSymbol(symbol) ? normalizePredictionSymbol(symbol) : String(symbol || '').toUpperCase().trim();
+    if (!cleanSym) return;
     const visCount = state.layout === '1x1' ? 1 : (state.layout === '2x2' ? 4 : 2);
     if (state.syncSymbol) {
       state.panes.forEach((p, idx) => {
-        p.options.symbol = symbol;
+        p.options.symbol = cleanSym;
         if (idx < visCount) loadPaneData(p, true);
       });
     } else {
       const activePane = state.panes[state.activeSlotIndex];
       if (activePane) {
-        activePane.options.symbol = symbol;
+        activePane.options.symbol = cleanSym;
         loadPaneData(activePane, true);
       }
     }
@@ -10241,6 +10411,10 @@
           try {
             await apiFetch(`/api/watchlist?symbol=${encodeURIComponent(item.symbol)}`, { method: 'DELETE' });
             state.watchlist = state.watchlist.filter(w => w.symbol.toUpperCase() !== item.symbol.toUpperCase());
+            const delSet = new Set(safeGetJSON('ocs.watchlist_deleted', []).map(s => String(s || '').toUpperCase()));
+            delSet.add(item.symbol.toUpperCase());
+            safeSetJSON('ocs.watchlist_deleted', Array.from(delSet));
+            safeSetJSON('ocs.watchlist', state.watchlist);
             starBtn.classList.remove('pinned');
             starBtn.textContent = '☆';
             renderWatchlist();
@@ -10266,6 +10440,9 @@
               price: item.price || 0,
               change_24h: item.change24h || 0
             });
+            const delList = safeGetJSON('ocs.watchlist_deleted', []).filter(s => String(s || '').toUpperCase() !== item.symbol.toUpperCase());
+            safeSetJSON('ocs.watchlist_deleted', delList);
+            safeSetJSON('ocs.watchlist', state.watchlist);
             starBtn.classList.add('pinned');
             starBtn.textContent = '★';
             renderWatchlist();
@@ -10391,13 +10568,19 @@
     const symInput = document.getElementById('alert-symbol');
     const priceInput = document.getElementById('alert-price');
     const condSelect = document.getElementById('alert-condition');
-    if (symInput) symInput.value = symbol;
+    const targetSym = String(symbol || state.panes[state.activeSlotIndex]?.options?.symbol || 'BTCUSDT').trim();
+    const targetUp = targetSym.toUpperCase();
+    if (symInput) symInput.value = targetSym;
 
-    const activePane = state.panes[state.activeSlotIndex];
-    const lastCandle = activePane?.candles[activePane.candles.length - 1];
-    const curPrice = lastCandle ? lastCandle.close : 0;
+    const matchingPane = state.panes.find(p => p && p.options && String(p.options.symbol || '').toUpperCase() === targetUp && p.candles?.length);
+    let curPrice = matchingPane ? matchingPane.candles[matchingPane.candles.length - 1].close : 0;
+    if (!curPrice && _lastSymbolPrices.has(targetUp)) curPrice = _lastSymbolPrices.get(targetUp);
+    if (!curPrice && Array.isArray(state.watchlist)) {
+      const wItem = state.watchlist.find(w => String(w.symbol || '').toUpperCase() === targetUp);
+      if (wItem && Number(wItem.price) > 0) curPrice = Number(wItem.price);
+    }
 
-    let targetP = price !== undefined && price !== null ? Number(price) : curPrice;
+    const targetP = (price !== undefined && price !== null && Number.isFinite(Number(price))) ? Number(price) : curPrice;
     if (condSelect) {
       if (curPrice > 0 && targetP > curPrice) {
         condSelect.value = 'CROSS_ABOVE';
@@ -10414,11 +10597,22 @@
 
   function openQuickOrderDialog(symbol, side, price) {
     const symInput = document.getElementById('order-symbol');
+    const typeSelect = document.getElementById('order-type');
     const entryInput = document.getElementById('order-entry-price');
     const sideBuy = document.getElementById('btn-side-buy') || document.querySelector('.btn-side[data-side="BUY"]');
     const sideSell = document.getElementById('btn-side-sell') || document.querySelector('.btn-side[data-side="SELL"]');
-    if (symInput) symInput.value = symbol;
-    if (entryInput) entryInput.value = price ? formatAssetPrice(Number(price)) : '';
+    const targetSym = String(symbol || 'BTCUSDT').trim();
+    const targetUp = targetSym.toUpperCase();
+    if (symInput) symInput.value = targetSym;
+    const pNum = price !== undefined && price !== null ? Number(price) : NaN;
+    if (entryInput) entryInput.value = Number.isFinite(pNum) && pNum > 0 ? formatAssetPrice(pNum) : '';
+    if (typeSelect) {
+      const mPane = state.panes.find(p => p && p.options && String(p.options.symbol || '').toUpperCase() === targetUp && p.candles?.length);
+      const curPx = mPane ? mPane.candles[mPane.candles.length - 1].close : (_lastSymbolPrices.get(targetUp) || 0);
+      if (Number.isFinite(pNum) && pNum > 0 && curPx > 0 && Math.abs(pNum - curPx) / curPx > 0.0005) {
+        typeSelect.value = 'LIMIT';
+      }
+    }
     if (side === 'BUY' && sideBuy) sideBuy.click();
     else if (side === 'SELL' && sideSell) sideSell.click();
     const paperTab = document.querySelector('.dock-tab-btn[data-dock="paper-trading"]');
@@ -11003,7 +11197,7 @@
         </div>
         <div class="field">
           <label>Main Line Color</label>
-          <input type="color" id="ind-set-lth-color" class="form-input" value="${p.color || '#f97316'}" style="height: 36px; padding: 2px;">
+          <input type="color" id="ind-set-lth-color" class="form-input" value="${sanitizeHexColor(p.color, '#f97316')}" style="height: 36px; padding: 2px;">
         </div>
         <div class="field" style="display: flex; align-items: center; gap: 8px;">
           <input type="checkbox" id="ind-set-lth-nominal" ${p.showNominal !== false ? 'checked' : ''}>
@@ -11127,7 +11321,7 @@
         </div>
         <div class="field">
           <label>Color</label>
-          <input type="color" id="ind-set-color" class="form-input" style="height: 36px; padding: 2px 4px;" value="${p.color || '#f59e0b'}">
+          <input type="color" id="ind-set-color" class="form-input" style="height: 36px; padding: 2px 4px;" value="${sanitizeHexColor(p.color, '#f59e0b')}">
         </div>
         <div class="field">
           <label>Line Thickness</label>
@@ -11164,7 +11358,7 @@
         </div>
         <div class="field">
           <label>Color</label>
-          <input type="color" id="ind-set-color" class="form-input" style="height: 36px; padding: 2px 4px;" value="${p.color || '#a78bfa'}">
+          <input type="color" id="ind-set-color" class="form-input" style="height: 36px; padding: 2px 4px;" value="${sanitizeHexColor(p.color, '#a78bfa')}">
         </div>
         <div class="field">
           <label>Line Thickness</label>
@@ -11628,15 +11822,15 @@
         <div class="field" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
           <div>
             <label>%K Color</label>
-            <input type="color" id="ind-set-kdj-kcol" class="form-input" value="${p.kColor || '#f97316'}" style="padding:2px;height:34px;">
+            <input type="color" id="ind-set-kdj-kcol" class="form-input" value="${sanitizeHexColor(p.kColor, '#f97316')}" style="padding:2px;height:34px;">
           </div>
           <div>
             <label>%D Color</label>
-            <input type="color" id="ind-set-kdj-dcol" class="form-input" value="${p.dColor || '#84cc16'}" style="padding:2px;height:34px;">
+            <input type="color" id="ind-set-kdj-dcol" class="form-input" value="${sanitizeHexColor(p.dColor, '#84cc16')}" style="padding:2px;height:34px;">
           </div>
           <div>
             <label>%J Color</label>
-            <input type="color" id="ind-set-kdj-jcol" class="form-input" value="${p.jColor || '#d946ef'}" style="padding:2px;height:34px;">
+            <input type="color" id="ind-set-kdj-jcol" class="form-input" value="${sanitizeHexColor(p.jColor, '#d946ef')}" style="padding:2px;height:34px;">
           </div>
         </div>
       `;
@@ -11680,7 +11874,7 @@
         fieldsHtml += `
           <div class="field">
             <label>Color</label>
-            <input type="color" id="ind-set-color" class="form-input" style="height: 36px; padding: 2px 4px;" value="${p.color || ind.color || '#3b82f6'}">
+            <input type="color" id="ind-set-color" class="form-input" style="height: 36px; padding: 2px 4px;" value="${sanitizeHexColor(p.color || ind.color, '#3b82f6')}">
           </div>
         `;
       }
@@ -11867,12 +12061,12 @@
       } else if (type === 'BTC_LTH_INFLATION') {
         const sm = parseInt(dialog.querySelector('#ind-set-lth-smooth')?.value, 10);
         const nom = parseInt(dialog.querySelector('#ind-set-lth-nomsma')?.value, 10);
-        const col = dialog.querySelector('#ind-set-lth-color')?.value;
+        const col = sanitizeHexColor(dialog.querySelector('#ind-set-lth-color')?.value, '#f97316');
         const showNom = dialog.querySelector('#ind-set-lth-nominal')?.checked;
         const showAcc = dialog.querySelector('#ind-set-lth-accum')?.checked;
         if (!isNaN(sm) && sm >= 7 && sm <= 730) p.smoothDays = sm;
         if (!isNaN(nom) && nom >= 1 && nom <= 90) p.nominalSmaDays = nom;
-        if (col) { p.color = col; ind.color = col; }
+        p.color = col; ind.color = col;
         if (showNom !== undefined) p.showNominal = showNom;
         if (showAcc !== undefined) p.showAccum = showAcc;
       } else if (type === 'BUFFETT_VALUE') {
@@ -11912,11 +12106,11 @@
       } else if (type === 'MTF_EMA') {
         const per = parseInt(dialog.querySelector('#ind-set-period')?.value);
         const htf = dialog.querySelector('#ind-set-highertf')?.value;
-        const col = dialog.querySelector('#ind-set-color')?.value;
+        const rawCol = dialog.querySelector('#ind-set-color')?.value;
         const w = parseInt(dialog.querySelector('#ind-set-width')?.value);
         if (!isNaN(per)) p.period = per;
         if (htf) p.higherTF = htf;
-        if (col) { p.color = col; ind.color = col; }
+        if (rawCol) { const col = sanitizeHexColor(rawCol, '#f59e0b'); p.color = col; ind.color = col; }
         if (!isNaN(w)) { p.width = w; ind.width = w; ind.lineWidth = w; }
         getHigherTfCandlesSync(targetPane.options.symbol, p.higherTF, () => targetPane.render());
       } else if (type === 'MTF_RSI') {
@@ -11924,13 +12118,13 @@
         const htf = dialog.querySelector('#ind-set-highertf')?.value;
         const ob = parseInt(dialog.querySelector('#ind-set-ob')?.value);
         const os = parseInt(dialog.querySelector('#ind-set-os')?.value);
-        const col = dialog.querySelector('#ind-set-color')?.value;
+        const rawCol = dialog.querySelector('#ind-set-color')?.value;
         const w = parseInt(dialog.querySelector('#ind-set-width')?.value);
         if (!isNaN(per)) p.period = per;
         if (htf) p.higherTF = htf;
         if (!isNaN(ob)) p.overbought = ob;
         if (!isNaN(os)) p.oversold = os;
-        if (col) { p.color = col; ind.color = col; }
+        if (rawCol) { const col = sanitizeHexColor(rawCol, '#a78bfa'); p.color = col; ind.color = col; }
         if (!isNaN(w)) { p.width = w; ind.width = w; ind.lineWidth = w; }
         getHigherTfCandlesSync(targetPane.options.symbol, p.higherTF, () => targetPane.render());
       } else if (type === 'MTF_RADAR') {
@@ -12138,17 +12332,17 @@
         const ob = parseFloat(dialog.querySelector('#ind-set-kdj-ob')?.value);
         const os = parseFloat(dialog.querySelector('#ind-set-kdj-os')?.value);
         const bgEl = dialog.querySelector('#ind-set-kdj-bg');
-        const kCol = dialog.querySelector('#ind-set-kdj-kcol')?.value;
-        const dCol = dialog.querySelector('#ind-set-kdj-dcol')?.value;
-        const jCol = dialog.querySelector('#ind-set-kdj-jcol')?.value;
+        const kCol = sanitizeHexColor(dialog.querySelector('#ind-set-kdj-kcol')?.value, '#f97316');
+        const dCol = sanitizeHexColor(dialog.querySelector('#ind-set-kdj-dcol')?.value, '#84cc16');
+        const jCol = sanitizeHexColor(dialog.querySelector('#ind-set-kdj-jcol')?.value, '#d946ef');
         if (!isNaN(per)) { p.period = per; p.length = per; }
         if (!isNaN(sig)) { p.signal = sig; p.smooth = sig; }
         if (!isNaN(ob)) p.overbought = ob;
         if (!isNaN(os)) p.oversold = os;
         if (bgEl) p.showBg = !!bgEl.checked;
-        if (kCol) p.kColor = kCol;
-        if (dCol) p.dColor = dCol;
-        if (jCol) p.jColor = jCol;
+        p.kColor = kCol;
+        p.dColor = dCol;
+        p.jColor = jCol;
       } else if (type === 'EMA_CROSS') {
         const f = parseInt(dialog.querySelector('#ind-set-cross-fast')?.value);
         const s = parseInt(dialog.querySelector('#ind-set-cross-slow')?.value);
@@ -12179,8 +12373,9 @@
         }
         const colInput = dialog.querySelector('#ind-set-color');
         if (colInput) {
-          p.color = colInput.value;
-          ind.color = colInput.value;
+          const safeCol = sanitizeHexColor(colInput.value, sanitizeHexColor(p.color || ind.color, '#3b82f6'));
+          p.color = safeCol;
+          ind.color = safeCol;
         }
         const widthSelect = dialog.querySelector('#ind-set-width');
         if (widthSelect) {
@@ -12691,8 +12886,12 @@
       lineWidth: 1.5,
       points: [{ time: 0, price: pExact }]
     };
-    activePane.drawings.push(drw);
-    activePane.render();
+    if (typeof activePane.setDrawings === 'function') {
+      activePane.setDrawings([...(activePane.drawings || []), drw]);
+    } else {
+      activePane.drawings.push(drw);
+      activePane.render();
+    }
     try {
       await apiFetch('/api/drawings', {
         method: 'POST',
@@ -13089,10 +13288,38 @@
   }
 
   async function loadTrades() {
-    await loadOpenTrades();
-    await loadPendingTrades();
-    await loadClosedTrades();
-    renderPortfolioDashboard();
+    try {
+      const resp = await apiFetch('/api/trades');
+      const allTrades = await resp.json();
+      const rows = Array.isArray(allTrades) ? allTrades : [];
+      state.openTrades = rows.filter(t => String(t.status || '').toUpperCase() === 'OPEN');
+      state.pendingTrades = rows.filter(t => String(t.status || '').toUpperCase() === 'PENDING');
+      state.closedTrades = rows.filter(t => String(t.status || '').toUpperCase() === 'CLOSED');
+
+      const dockBadge = document.getElementById('dock-badge-trades');
+      if (dockBadge) {
+        const openCount = state.openTrades.length;
+        dockBadge.textContent = openCount;
+        dockBadge.classList.toggle('hidden', openCount === 0);
+      }
+      state.panes.forEach(p => p && p.setOpenTrades(state.openTrades));
+
+      const dockEl = document.getElementById('bottom-dock');
+      const isDockOpen = dockEl && (!dockEl.classList.contains('collapsed') || dockEl.classList.contains('mobile-open'));
+      const isPaperActive = isDockOpen && document.getElementById('panel-paper-trading')?.classList.contains('active');
+      const isPortfolioActive = isDockOpen && document.getElementById('panel-portfolio')?.classList.contains('active');
+
+      if (isPaperActive) {
+        renderTradesTable();
+        renderPendingTradesTable();
+        renderClosedTradesTable();
+      }
+      if (isPortfolioActive) {
+        renderPortfolioDashboard();
+      }
+    } catch (err) {
+      console.error('Failed to load trades:', err);
+    }
   }
 
   async function loadOpenTrades() {
@@ -13268,7 +13495,7 @@
     }
 
     tbody.innerHTML = '';
-    list.slice().reverse().slice(0, 50).forEach(t => {
+    list.slice(0, 50).forEach(t => {
       const isLong = (t.side || 'LONG').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
       const pnl = t.realized_pnl || 0;
       const tr = document.createElement('tr');
@@ -13277,8 +13504,8 @@
         <td>#${escapeHtml(t.id)}</td>
         <td><b>${escapeHtml(t.symbol)}</b></td>
         <td><span style="color: ${isLong ? '#10b981' : '#ef4444'};">${escapeHtml(t.side)}</span></td>
-        <td>$${(t.entry_price || 0).toFixed(2)}</td>
-        <td>$${(t.exit_price || 0).toFixed(2)}</td>
+        <td>$${escapeHtml(formatAssetPrice(t.entry_price || 0))}</td>
+        <td>$${escapeHtml(formatAssetPrice(t.exit_price || 0))}</td>
         <td style="color: ${pnl >= 0 ? '#10b981' : '#ef4444'}; font-weight: 700;">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</td>
         <td style="color: var(--text-muted); font-size: 0.75rem;">${escapeHtml(closeTime)} (${escapeHtml(t.exit_reason || 'Manual')})</td>
       `;
@@ -13893,9 +14120,15 @@
   const _inFlightAlertTriggers = new Set();
   const _inFlightOrderActivations = new Set();
   const _lastAlertTriggerTimestamps = new Map();
+  const _lastAlertBarTimes = new Map();
   const _lastSymbolPrices = new Map();
   const _lastAlertPrices = new Map();
   const _alertEvalThrottle = new Map();
+  const _BAR_SCOPED_IND_CONDS = new Set([
+    'EMA_CROSS_BULL', 'EMA_CROSS_BEAR', 'MACD_BULL_CROSS', 'MACD_BEAR_CROSS',
+    'SUPERTREND_BULL', 'SUPERTREND_BEAR', 'BLOODBATH_BUY', 'TATTOO_SELL',
+    'MM_LOCK_HIGH', 'MM_LOCK_LOW', 'MM_TP_HIT', 'MM_SL_HIT'
+  ]);
   let _lastPortfolioRenderMs = 0;
 
   async function sendLocalAlertNotification(title, body) {
@@ -13923,15 +14156,15 @@
   }
 
   // Check live price triggers for alerts, paper trade TP/SL, and pending limit orders
-  function checkLivePriceTriggers(symbol, curPrice) {
+  async function checkLivePriceTriggers(symbol, curPrice) {
     if (typeof curPrice !== 'number' || isNaN(curPrice) || curPrice <= 0) return;
     const symUpper = String(symbol || '').toUpperCase();
     if (!symUpper) return;
     const nowMs = Date.now();
 
     // 1. Smart Alerts 2.0
-    state.alerts.forEach(async (a) => {
-      if (!a.active || String(a.symbol || '').toUpperCase() !== symUpper || _inFlightAlertTriggers.has(a.id)) return;
+    for (const a of [...(state.alerts || [])]) {
+      if (!a || !a.active || String(a.symbol || '').toUpperCase() !== symUpper || _inFlightAlertTriggers.has(a.id)) continue;
 
       // Baseline per alert: the first tick after creation only records the price,
       // so an alert whose target is already passed no longer fires on creation.
@@ -13945,11 +14178,12 @@
       const cooldownMs = isApexCond ? Math.min(rawCooldownMs, 2000) : rawCooldownMs;
       const lastTriggered = _lastAlertTriggerTimestamps.get(a.id) || (a.triggered_at ? new Date(a.triggered_at).getTime() : 0);
       if (isRepeat && lastTriggered > 0 && (nowMs - lastTriggered) < cooldownMs) {
-        return; // In active cooldown
+        continue; // In active cooldown
       }
 
       let triggered = false;
       let triggerDesc = '';
+      let evalBarTime = 0;
       const targetP = typeof a.target_price === 'number' ? a.target_price : parseFloat(a.target_price || 0);
       const cfg = parseAlertConfig(a);
       const targetTfRaw = (cfg.interval || '').trim();
@@ -13965,10 +14199,27 @@
       }
 
       let candles = pane ? pane.candles : null;
-      if (!candles && targetTf) {
-        const cached = _bgAlertCandlesCache.get(`${symUpper}:${targetTf}`);
-        if (cached && Array.isArray(cached.candles) && cached.candles.length >= 2) {
-          candles = cached.candles;
+      if (!candles) {
+        if (targetTf) {
+          const cached = _bgAlertCandlesCache.get(`${symUpper}:${targetTf}`);
+          if (cached && Array.isArray(cached.candles) && cached.candles.length >= 2) {
+            candles = cached.candles;
+          }
+        } else {
+          const fallbackTf = normalizeTimeframe(pane?.options?.interval || '') || '1h';
+          let cached = _bgAlertCandlesCache.get(`${symUpper}:${fallbackTf}`);
+          if (!cached) {
+            const symPrefix = `${symUpper}:`;
+            for (const [k, v] of _bgAlertCandlesCache.entries()) {
+              if (k.startsWith(symPrefix) && v && Array.isArray(v.candles) && v.candles.length >= 2) {
+                cached = v;
+                break;
+              }
+            }
+          }
+          if (cached && Array.isArray(cached.candles) && cached.candles.length >= 2) {
+            candles = cached.candles;
+          }
         }
       }
 
@@ -13996,10 +14247,11 @@
         }
       } else if (candles && typeof IndicatorsEngine !== 'undefined') {
         const lastC = candles[candles.length - 1];
+        evalBarTime = lastC ? Number(lastC.time || 0) : 0;
         const evalKey = `${a.id}:${candles.length}:${lastC ? lastC.time : 0}:${lastC ? lastC.close : 0}`;
         const prevEval = _alertEvalThrottle.get(a.id);
         if (prevEval && prevEval.key === evalKey && (nowMs - prevEval.ts) < 1000) {
-          return;
+          continue;
         }
         _alertEvalThrottle.set(a.id, { key: evalKey, ts: nowMs });
         const closes = IndicatorsEngine.getCloses(candles);
@@ -14163,16 +14415,26 @@
         }
       }
 
+      if (triggered && isRepeat && _BAR_SCOPED_IND_CONDS.has(condUpper) && evalBarTime > 0) {
+        if (_lastAlertBarTimes.get(a.id) === evalBarTime) {
+          continue;
+        }
+      }
+
       if (triggered) {
-        if (_inFlightAlertTriggers.has(a.id)) return;
+        if (_inFlightAlertTriggers.has(a.id)) continue;
         _inFlightAlertTriggers.add(a.id);
         const prevActive = a.active;
         const prevTriggered = a.triggered;
         const prevCount = a.trigger_count;
         const prevTrigAt = a.triggered_at;
         const prevTs = _lastAlertTriggerTimestamps.get(a.id);
+        const prevBarTime = _lastAlertBarTimes.get(a.id);
 
         _lastAlertTriggerTimestamps.set(a.id, Date.now());
+        if (_BAR_SCOPED_IND_CONDS.has(condUpper) && evalBarTime > 0) {
+          _lastAlertBarTimes.set(a.id, evalBarTime);
+        }
         if (!isRepeat) {
           a.active = 0;
         }
@@ -14217,18 +14479,20 @@
           a.triggered_at = prevTrigAt;
           if (prevTs !== undefined) _lastAlertTriggerTimestamps.set(a.id, prevTs);
           else _lastAlertTriggerTimestamps.delete(a.id);
+          if (prevBarTime !== undefined) _lastAlertBarTimes.set(a.id, prevBarTime);
+          else _lastAlertBarTimes.delete(a.id);
           renderAlertsUI();
         } finally {
           _inFlightAlertTriggers.delete(a.id);
         }
       }
-    });
+    }
 
     _lastSymbolPrices.set(symUpper, curPrice);
 
     // 2. Paper Trades TP / SL
-    state.openTrades.forEach(async (t) => {
-      if (t._processing) return;
+    for (const t of [...(state.openTrades || [])]) {
+      if (!t || t._processing) continue;
       if (String(t.symbol || '').toUpperCase() === symUpper && t.status !== 'CLOSED' && !_inFlightTradeCloses.has(t.id)) {
         let closeReason = null;
         const isLong = (t.side || 'LONG').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
@@ -14264,12 +14528,12 @@
           }
         }
       }
-    });
+    }
 
     // 3. Pending Limit Orders activation
     if (state.pendingTrades && state.pendingTrades.length > 0) {
-      state.pendingTrades.forEach(async (pt) => {
-        if (pt._processing) return;
+      for (const pt of [...state.pendingTrades]) {
+        if (!pt || pt._processing) continue;
         if (String(pt.symbol || '').toUpperCase() === symUpper && pt.status === 'PENDING' && !_inFlightOrderActivations.has(pt.id)) {
           const isLong = (pt.side || 'LONG').toUpperCase() === 'LONG' || (pt.side || '').toUpperCase() === 'BUY';
           let triggered = false;
@@ -14299,7 +14563,7 @@
             }
           }
         }
-      });
+      }
     }
 
     // 4. Update Portfolio Dashboard if active & visible (throttled)
@@ -14358,17 +14622,18 @@
   function setupKeyboardShortcuts() {
     window.addEventListener('keydown', (e) => {
       const activeEl = document.activeElement;
-      const isInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
+      const isInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT' || activeEl.isContentEditable);
+      const isOpenDialog = !!document.querySelector('dialog[open]');
 
       // Alt+S: Quick Symbol Search Modal (Ctrl+K is reserved for Command Palette)
-      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 's' || e.key === 'S')) {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyS' || e.key === 's' || e.key === 'S')) {
         e.preventDefault();
         openSymbolSearchModal();
         return;
       }
 
       // Alt+F: Maximize / Restore Main Chart Pane (collapse bottom indicator subpanes)
-      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'f' || e.key === 'F')) {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyF' || e.key === 'f' || e.key === 'F')) {
         e.preventDefault();
         if (typeof state._toggleMaximizeMainChart === 'function') {
           state._toggleMaximizeMainChart();
@@ -14377,7 +14642,7 @@
       }
 
       // Alt+B: Toggle Right Studio Sidebar collapse/expand (desktop)
-      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'b' || e.key === 'B')) {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyB' || e.key === 'b' || e.key === 'B')) {
         e.preventDefault();
         if (typeof state._toggleSidebar === 'function') {
           state._toggleSidebar();
@@ -14385,12 +14650,13 @@
         return;
       }
 
-      if (isInput) return; // Don't intercept typing in inputs/textareas
+      if (isInput || isOpenDialog) return; // Don't intercept typing/selecting or open modal dialogs
 
       const activePane = state.panes[state.activeSlotIndex];
 
-      // Escape: reset tool / deselect, or restore maximized main chart pane
+      // Escape: reset tool / deselect, close dropdowns, or restore maximized main chart pane
       if (e.key === 'Escape') {
+        closeAllDropdowns();
         if (activePane && activePane.mainPaneMaximized && activePane.activeTool === 'cursor' && !activePane.selectedDrawing) {
           activePane.setMainPaneMaximized(false);
           if (typeof state._syncMaximizeChartBtn === 'function') state._syncMaximizeChartBtn();
@@ -14406,15 +14672,18 @@
         return;
       }
 
-      // Space: Step 1 bar forward in Bar Replay
+      // Space: Step 1 bar forward in Bar Replay across all visible replay panes
       if (e.code === 'Space' && activePane && activePane.replayMode) {
         e.preventDefault();
-        activePane.stepReplayForward();
+        const visCount = state.layout === '1x1' ? 1 : (state.layout === '2x2' ? 4 : 2);
+        state.panes.slice(0, visCount).forEach(p => {
+          if (p && p.replayMode) p.stepReplayForward();
+        });
         return;
       }
 
       // Ctrl+Z: Undo last drawing
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && !e.shiftKey && activePane) {
+      if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyZ' || e.key === 'z' || e.key === 'Z') && !e.shiftKey && activePane) {
         e.preventDefault();
         const ok = activePane.undo();
         if (ok) showToast('Drawing reverted (Undo ↶)', 'info', 1200);
@@ -14423,8 +14692,8 @@
       }
 
       // Ctrl+Y or Ctrl+Shift+Z: Redo last drawing
-      if ((((e.ctrlKey || e.metaKey) && (e.key === 'y' || e.key === 'Y')) ||
-           ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'z' || e.key === 'Z'))) && activePane) {
+      if ((((e.ctrlKey || e.metaKey) && (e.code === 'KeyY' || e.key === 'y' || e.key === 'Y')) ||
+           ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'KeyZ' || e.key === 'z' || e.key === 'Z'))) && activePane) {
         e.preventDefault();
         const ok = activePane.redo();
         if (ok) showToast('Drawing restored (Redo ↷)', 'info', 1200);
@@ -14442,17 +14711,21 @@
 
       // Drawing tool shortcuts use Alt+<key> so Type-on-Chart owns plain typing
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      if (document.querySelector('dialog[open]')) return;
 
-      const lowerKey = e.key.toLowerCase();
-      if (lowerKey === 'm') {
-        e.preventDefault();
-        const magBtn = document.getElementById('btn-magnet-toggle');
-        if (magBtn) magBtn.click();
-        return;
-      }
-
-      const toolKeyMap = {
+      const codeToolMap = {
+        'KeyM': '__magnet__',
+        'KeyT': 'trendline',
+        'KeyH': 'horizontal',
+        'KeyV': 'vertical',
+        'KeyG': 'fib',
+        'KeyR': 'rect',
+        'KeyL': 'long',
+        'KeyK': 'short',
+        'KeyU': 'ruler'
+      };
+      const lowerKey = (e.key || '').toLowerCase();
+      const keyToolMap = {
+        'm': '__magnet__',
         't': 'trendline',
         'h': 'horizontal',
         'v': 'vertical',
@@ -14462,10 +14735,17 @@
         'k': 'short',
         'u': 'ruler'
       };
-
-      if (toolKeyMap[lowerKey] && activePane) {
+      const mappedAction = codeToolMap[e.code] || keyToolMap[lowerKey];
+      if (mappedAction === '__magnet__') {
         e.preventDefault();
-        const toolName = toolKeyMap[lowerKey];
+        const magBtn = document.getElementById('btn-magnet-toggle');
+        if (magBtn) magBtn.click();
+        return;
+      }
+
+      if (mappedAction && activePane) {
+        e.preventDefault();
+        const toolName = mappedAction;
         activePane.activeTool = toolName;
         document.querySelectorAll('#drawing-toolbar .tool-btn[data-tool]').forEach(b => {
           b.classList.toggle('active', b.dataset.tool === toolName);
@@ -14651,18 +14931,21 @@
     function handleHashNavigation() {
       const hash = (window.location.hash || '').toLowerCase().replace('#', '').trim();
       if (!hash) return;
+      const isMobileViewport = window.innerWidth <= 900;
       if (hash === 'chart') {
         closeAllMobileSheets();
       } else if (hash === 'markets' || hash === 'watchlist') {
         closeAllMobileSheets();
         activateSidebarTab('watchlist');
-        if (sidebar) {
+        if (isMobileViewport && sidebar) {
           sidebar.classList.add('mobile-open');
           if (backdrop) backdrop.classList.add('active');
+        } else if (!isMobileViewport && typeof state._toggleSidebar === 'function') {
+          state._toggleSidebar(false);
         }
       } else if (hash === 'draw') {
         closeAllMobileSheets();
-        if (drawingToolbar) {
+        if (isMobileViewport && drawingToolbar) {
           drawingToolbar.classList.add('mobile-open');
           if (backdrop) backdrop.classList.add('active');
         }
@@ -14672,10 +14955,12 @@
           window.OmniProFeatures.openDockTab('paper-trading');
         } else if (bottomDock) {
           bottomDock.classList.remove('collapsed');
-          bottomDock.classList.add('mobile-open');
           document.querySelectorAll('.dock-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.dock === 'paper-trading'));
           document.querySelectorAll('.dock-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-paper-trading'));
-          if (backdrop) backdrop.classList.add('active');
+          if (isMobileViewport) {
+            bottomDock.classList.add('mobile-open');
+            if (backdrop) backdrop.classList.add('active');
+          }
         }
       } else if (hash === 'studio' || hash === 'strategy-tester') {
         closeAllMobileSheets();
@@ -15340,14 +15625,8 @@
             btnToggleTrades.classList.add('btn-primary-soft');
           }
         }
-        if (def.type === 'BTC_LTH_INFLATION' && !activePane._btcLthOnchain) {
-          fetchBtcLthOnchainData(activePane);
-        }
-        if (['BUFFETT_VALUE', 'STOCK_VALUATION', 'BUFFETT_MOAT'].includes(def.type)) {
-          fetchStockFundamentalsData(activePane);
-        }
-        if (def.type === 'MACRO_BUFFETT' && !activePane._macroBuffettData) {
-          fetchMacroBuffettData(activePane);
+        if (typeof state._fetchExtrasForIndicator === 'function') {
+          state._fetchExtrasForIndicator(activePane, def.type);
         }
         activePane.invalidateIndicatorCache();
         activePane.render();
@@ -15369,9 +15648,9 @@
           t.id,
           t.side,
           t.entryTime ? new Date(t.entryTime * 1000).toISOString() : '',
-          t.entryPrice.toFixed(4),
+          formatAssetPrice(Number(t.entryPrice || 0)),
           t.exitTime ? new Date(t.exitTime * 1000).toISOString() : '',
-          t.exitPrice.toFixed(4),
+          formatAssetPrice(Number(t.exitPrice || 0)),
           Number(t.sizeUsd || 0).toFixed(2),
           t.pnl.toFixed(2),
           t.pnlPct.toFixed(2),
@@ -15838,7 +16117,9 @@
     setInterval(async () => {
       if (document.hidden || _isPollingOb) return;
       const activePane = state.panes[state.activeSlotIndex];
-      const isObTabActive = document.getElementById('sb-panel-orderbook')?.classList.contains('active');
+      const sidebarEl = document.getElementById('studio-sidebar');
+      const isSidebarOpen = !!(sidebarEl && (window.innerWidth <= 900 ? sidebarEl.classList.contains('mobile-open') : !sidebarEl.classList.contains('collapsed')));
+      const isObTabActive = !!(isSidebarOpen && document.getElementById('sb-panel-orderbook')?.classList.contains('active'));
       if (activePane && (activePane.options.showOrderbookWalls || isObTabActive)) {
         _isPollingOb = true;
         try {

@@ -2,13 +2,26 @@
   "version": 2,
   "builds": [
     {
-      "src": "api/[!_]*.py",
+      "src": "api/onchain.py",
       "use": "@vercel/python",
       "config": {
         "includeFiles": [
-          "web/data/**"
+          "web/data/btc_lth_daily.json"
         ]
       }
+    },
+    {
+      "src": "api/yahoo.py",
+      "use": "@vercel/python",
+      "config": {
+        "includeFiles": [
+          "web/data/stock_fundamentals_snapshot.json"
+        ]
+      }
+    },
+    {
+      "src": "api/[!_]*.py",
+      "use": "@vercel/python"
     },
     {
       "src": "web/**",

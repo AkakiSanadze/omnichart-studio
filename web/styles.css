@@ -1,5 +1,8 @@
+@import url('/fonts/fonts.css');
+
 :root,
 body[data-theme="dark"] {
+  color-scheme: dark;
   --bg-main: #0b0e14;
   --bg-card: #151922;
   --bg-elevated: #181d28;
@@ -37,6 +40,7 @@ body[data-theme="dark"] {
 }
 
 body[data-theme="light"] {
+  color-scheme: light;
   --bg-main: #f0f3fa;
   --bg-card: #ffffff;
   --bg-elevated: #ffffff;
@@ -86,8 +90,10 @@ body[data-theme="light"] .native-modal::backdrop {
 }
 
 body[data-theme="oled"] {
+  color-scheme: dark;
   --bg-main: #000000;
   --bg-card: #08080a;
+  --bg-elevated: #101015;
   --bg-card-hover: #121216;
   --bg-header: #000000;
   --bg-glass: rgba(8, 8, 10, 0.92);
@@ -102,6 +108,7 @@ body[data-theme="oled"] {
 
   --color-btc: #f59e0b;
   --color-bullish: #00e676;
+  --color-bullish-soft: rgba(0, 230, 118, 0.15);
   --color-bearish: #ff1744;
   --color-bearish-soft: rgba(255, 23, 68, 0.15);
   --color-neutral: #ffab00;
@@ -114,8 +121,10 @@ body[data-theme="oled"] {
 }
 
 body[data-theme="cyberpunk"] {
+  color-scheme: dark;
   --bg-main: #070b19;
   --bg-card: #0e152e;
+  --bg-elevated: #141e42;
   --bg-card-hover: #172147;
   --bg-header: #060914;
   --bg-glass: rgba(14, 21, 46, 0.9);
@@ -130,6 +139,7 @@ body[data-theme="cyberpunk"] {
 
   --color-btc: #fbbf24;
   --color-bullish: #00ffc4;
+  --color-bullish-soft: rgba(0, 255, 196, 0.15);
   --color-bearish: #ff007f;
   --color-bearish-soft: rgba(255, 0, 127, 0.16);
   --color-neutral: #f59e0b;
@@ -142,8 +152,10 @@ body[data-theme="cyberpunk"] {
 }
 
 body[data-theme="bloomberg"] {
+  color-scheme: dark;
   --bg-main: #0a1226;
   --bg-card: #101c3b;
+  --bg-elevated: #15244a;
   --bg-card-hover: #172752;
   --bg-header: #080f21;
   --bg-glass: rgba(16, 28, 59, 0.9);
@@ -158,6 +170,7 @@ body[data-theme="bloomberg"] {
 
   --color-btc: #f59e0b;
   --color-bullish: #22c55e;
+  --color-bullish-soft: rgba(34, 197, 94, 0.15);
   --color-bearish: #ef4444;
   --color-bearish-soft: rgba(239, 68, 68, 0.15);
   --color-neutral: #f59e0b;
@@ -170,8 +183,10 @@ body[data-theme="bloomberg"] {
 }
 
 body[data-theme="emerald"] {
+  color-scheme: dark;
   --bg-main: #0f1715;
   --bg-card: #162420;
+  --bg-elevated: #1b2d28;
   --bg-card-hover: #1f332d;
   --bg-header: #0b1210;
   --bg-glass: rgba(22, 36, 32, 0.9);
@@ -186,6 +201,7 @@ body[data-theme="emerald"] {
 
   --color-btc: #fbbf24;
   --color-bullish: #2dd4bf;
+  --color-bullish-soft: rgba(45, 212, 191, 0.15);
   --color-bearish: #fb7185;
   --color-bearish-soft: rgba(251, 113, 133, 0.15);
   --color-neutral: #f59e0b;
@@ -3325,6 +3341,12 @@ body:not([data-theme="light"]) .tag-mtf {
   pointer-events: auto;
 }
 
+@media (min-width: 901px) {
+  .mobile-sheet-backdrop {
+    display: none !important;
+  }
+}
+
 /* Sheet gesture grabber handle */
 .sheet-grabber {
   width: 36px;
@@ -3885,11 +3907,17 @@ body:not([data-theme="light"]) .tag-mtf {
     left: 6px !important;
     max-width: calc(100% - 66px) !important;
     font-size: 0.72rem !important;
-    pointer-events: auto !important;
+    pointer-events: none !important;
     background: var(--bg-glass, rgba(11, 14, 20, 0.70)) !important;
     backdrop-filter: blur(8px) !important;
     border-radius: 6px !important;
     padding: 2px 6px !important;
+  }
+
+  .chart-legend .legend-symbol,
+  .chart-legend button,
+  .chart-legend .legend-ind-row {
+    pointer-events: auto !important;
   }
 
   .legend-main-row {
@@ -5907,6 +5935,12 @@ dialog::backdrop {
   scroll-snap-align: start;
 }
 
+@property --drawer-backdrop {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
 @supports (animation-timeline: scroll()) {
   .studio-drawer {
     timeline-scope: --studio-drawer-fade;
@@ -5916,12 +5950,6 @@ dialog::backdrop {
 
   .studio-drawer-scroller {
     scroll-timeline: --studio-drawer-fade x;
-  }
-
-  @property --drawer-backdrop {
-    syntax: '<number>';
-    inherits: true;
-    initial-value: 0;
   }
 
   @keyframes fade-studio-drawer-backdrop {
@@ -7396,6 +7424,62 @@ dialog.native-modal::backdrop {
   .ind-guide-signal-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* Light-mode WCAG contrast overrides for badges, borders & code blocks */
+body[data-theme="light"] .fdb-color-btn {
+  border-color: rgba(15, 23, 42, 0.35);
+}
+body[data-theme="light"] .ind-guide-formula-code {
+  background: #f1f5f9;
+  color: #0369a1;
+  border-color: #cbd5e1;
+}
+body[data-theme="light"] .ob-source-pill {
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+  border-color: rgba(37, 99, 235, 0.35);
+}
+body[data-theme="light"] .ob-source-pill.perp {
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.38);
+}
+body[data-theme="light"] .ob-source-pill.all {
+  background: rgba(126, 34, 206, 0.12);
+  color: #7e22ce;
+  border-color: rgba(126, 34, 206, 0.35);
+}
+body[data-theme="light"] .ob-source-pill.synth {
+  background: rgba(71, 85, 105, 0.12);
+  color: #334155;
+  border-color: rgba(71, 85, 105, 0.3);
+}
+body[data-theme="light"] .pred-badge-poly {
+  background: rgba(126, 34, 206, 0.12);
+  color: #6b21a8;
+  border-color: rgba(126, 34, 206, 0.35);
+}
+body[data-theme="light"] .pred-badge-kalshi {
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+  border-color: rgba(37, 99, 235, 0.35);
+}
+body[data-theme="light"] .bt-reason-pill {
+  background: rgba(71, 85, 105, 0.12);
+  color: #334155;
+}
+body[data-theme="light"] .bt-reason-pill.tp {
+  background: rgba(5, 150, 105, 0.14);
+  color: #047857;
+}
+body[data-theme="light"] .bt-reason-pill.sl {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+body[data-theme="light"] .bt-reason-pill.trail {
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
 }
 
 

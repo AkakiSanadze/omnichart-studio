@@ -21,6 +21,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 
@@ -35,7 +36,7 @@ from backend.database import (
     update_paper_trade_levels, close_paper_trade, update_paper_trade_journal,
     get_alerts, add_alert, delete_alert,
     reset_studio_data, VALID_RESET_CATEGORIES,
-    _UNSET
+    normalize_symbol, is_valid_symbol, _UNSET
 )
 from backend.market_data import (
     get_klines, get_orderbook_walls, get_watchlist_tickers,
@@ -84,12 +85,12 @@ def _adapt_round(val: float, ref_price: Optional[float] = None) -> float:
 
 
 # --- HTTP Server Communication Helpers ---
-def server_request(path: str, method: str = "GET", data: Optional[Dict[str, Any]] = None, timeout: float = 3.0) -> Optional[Dict[str, Any]]:
+def server_request(path: str, method: str = "GET", data: Optional[Dict[str, Any]] = None, timeout: float = 3.0) -> Any:
     url = f"{SERVER_BASE_URL}{path}"
     try:
         req_data = json.dumps(data).encode("utf-8") if data is not None else None
         headers = {"Accept": "application/json"}
-        if req_data:
+        if req_data is not None:
             headers["Content-Type"] = "application/json; charset=utf-8"
         req = urllib.request.Request(url, data=req_data, headers=headers, method=method)
         kwargs = {"timeout": timeout}
@@ -106,6 +107,51 @@ def server_request(path: str, method: str = "GET", data: Optional[Dict[str, Any]
         return {"_http_error": e.code, "error": err_msg}
     except Exception:
         return None
+
+
+def _is_http_error(resp: Any) -> bool:
+    return isinstance(resp, dict) and bool(resp.get("_http_error"))
+
+
+def _mutate_active_workspace(mutator_fn) -> bool:
+    """Update the active workspace via live HTTP API if reachable, else direct SQLite."""
+    live_wss = server_request("/api/workspaces")
+    if isinstance(live_wss, list) and live_wss:
+        active_ws = next((w for w in live_wss if w.get("isActive")), live_wss[0])
+        mutator_fn(active_ws)
+        res = server_request("/api/workspaces", method="POST", data=active_ws)
+        if _is_http_error(res):
+            print(f"Error: Server rejected workspace update ({res['_http_error']}): {res.get('error', '')}", file=sys.stderr)
+            sys.exit(2)
+        if res is not None:
+            return True
+    init_db()
+    workspaces = get_workspaces()
+    if workspaces:
+        active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0])
+        mutator_fn(active_ws)
+        save_workspace(active_ws)
+    return False
+
+
+def _ensure_pane_entry(panes: list, pane_idx: int) -> dict:
+    for p in panes:
+        if p.get("paneIndex") == pane_idx:
+            return p
+    new_pane = {
+        "paneIndex": pane_idx,
+        "symbol": "BTCUSDT",
+        "interval": "1h",
+        "chartType": "candles",
+        "scaleMode": "normal",
+        "showVolume": True,
+        "showVpvr": False,
+        "showOrderbookWalls": False,
+        "showTradeLines": True,
+        "indicators": [],
+    }
+    panes.append(new_pane)
+    return new_pane
 
 
 def send_browser_command(action: str, params: Optional[Dict[str, Any]] = None) -> bool:
@@ -391,7 +437,6 @@ def calc_sentiment_extreme(candles: List[Dict[str, Any]]) -> float:
 
 # --- Subcommand Handlers ---
 def cmd_state(args: argparse.Namespace):
-    init_db()
     live_resp = server_request("/api/agent/state")
     if live_resp and live_resp.get("ok"):
         if args.json:
@@ -399,6 +444,7 @@ def cmd_state(args: argparse.Namespace):
         else:
             ws = live_resp.get("activeWorkspace") or {}
             live = live_resp.get("liveBrowser") or {}
+            active_alerts = [a for a in (live_resp.get("alerts") or []) if a.get("active", 1)]
             print("\n=======================================================")
             print("⚡ OmniChart Studio State (Hermes Agent)")
             print("=======================================================")
@@ -409,15 +455,17 @@ def cmd_state(args: argparse.Namespace):
             else:
                 print("Live Browser    : No active browser session connected")
             print(f"Open Trades     : {len(live_resp.get('openTrades', []))}")
-            print(f"Active Alerts   : {len(live_resp.get('alerts', []))}")
+            print(f"Active Alerts   : {len(active_alerts)}")
             print("=======================================================\n")
         return
 
     # Fallback to direct SQLite read if server is offline
+    init_db()
     workspaces = get_workspaces()
     active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0] if workspaces else None)
     open_trades = get_paper_trades(status="OPEN")
     alerts = get_alerts()
+    active_alerts = [a for a in alerts if a.get("active", 1)]
     fallback_data = {
         "ok": True,
         "mode": "offline_db_direct",
@@ -431,13 +479,13 @@ def cmd_state(args: argparse.Namespace):
         print("\n⚡ OmniChart Studio State [Offline Database Direct Mode]")
         if active_ws:
             print(f"Workspace: {active_ws.get('name')} (Layout: {active_ws.get('layout')})")
-        print(f"Open Trades: {len(open_trades)} | Alerts: {len(alerts)}")
+        print(f"Open Trades: {len(open_trades)} | Active Alerts: {len(active_alerts)} (Total: {len(alerts)})")
 
 
 def cmd_market(args: argparse.Namespace):
     init_db()
     action = args.market_action
-    symbol = (args.symbol or "BTCUSDT").upper().strip()
+    symbol = normalize_symbol(args.symbol or "BTCUSDT") or "BTCUSDT"
 
     if action == "klines":
         res = get_klines(symbol=symbol, interval=args.tf or "1h", limit=args.limit or 50)
@@ -643,40 +691,33 @@ def cmd_market(args: argparse.Namespace):
 
 
 def cmd_chart(args: argparse.Namespace):
-    init_db()
     action = args.chart_action
 
     if action == "switch":
-        sym = (args.symbol or "BTCUSDT").upper().strip()
+        sym = normalize_symbol(args.symbol or "BTCUSDT")
+        if not is_valid_symbol(sym):
+            print(f"Error: Invalid symbol '{args.symbol}'", file=sys.stderr)
+            sys.exit(2)
         tf = args.tf or "1h"
         pane = args.pane if args.pane is not None else 0
         if pane < 0 or pane > 3:
             print(f"Error: --pane must be between 0 and 3 (got {pane})", file=sys.stderr)
             sys.exit(2)
 
-        # 1. Update in SQLite workspace
-        workspaces = get_workspaces()
-        if workspaces:
-            active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0])
-            panes = active_ws.get("panes", [])
-            for p in panes:
-                if p.get("paneIndex") == pane:
-                    p["symbol"] = sym
-                    p["interval"] = tf
-            save_workspace(active_ws)
+        def _mut_switch(ws):
+            panes = ws.setdefault("panes", [])
+            p = _ensure_pane_entry(panes, pane)
+            p["symbol"] = sym
+            p["interval"] = tf
 
-        # 2. Push live command to browser bridge
+        _mutate_active_workspace(_mut_switch)
         sent = send_browser_command("SWITCH_SYMBOL", {"symbol": sym, "interval": tf, "pane": pane})
         status = "Live browser updated ✅" if sent else "Saved to database (Browser offline)"
         print(f"Switched chart {pane} to {sym} ({tf}) -> {status}")
 
     elif action == "layout":
         l = args.layout_type
-        workspaces = get_workspaces()
-        if workspaces:
-            active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0])
-            active_ws["layout"] = l
-            save_workspace(active_ws)
+        _mutate_active_workspace(lambda ws: ws.__setitem__("layout", l))
         sent = send_browser_command("SET_LAYOUT", {"layout": l})
         print(f"Set layout to {l} -> {'Live browser updated ✅' if sent else 'Saved to DB'}")
 
@@ -686,14 +727,16 @@ def cmd_chart(args: argparse.Namespace):
         if pane_target is not None and (pane_target < 0 or pane_target > 3):
             print(f"Error: --pane must be between 0 and 3 (got {pane_target})", file=sys.stderr)
             sys.exit(2)
-        workspaces = get_workspaces()
-        if workspaces:
-            active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0])
-            panes = active_ws.get("panes", [])
-            for p in panes:
-                if pane_target is None or p.get("paneIndex") == pane_target:
+
+        def _mut_style(ws):
+            panes = ws.setdefault("panes", [])
+            if pane_target is not None:
+                _ensure_pane_entry(panes, pane_target)["chartType"] = ct
+            else:
+                for p in panes:
                     p["chartType"] = ct
-            save_workspace(active_ws)
+
+        _mutate_active_workspace(_mut_style)
         cmd_params = {"chartType": ct, "pane": pane_target if pane_target is not None else "all"}
         sent = send_browser_command("SET_CHART_TYPE", cmd_params)
         print(f"Set chart style to {ct} -> {'Live browser updated ✅' if sent else 'Saved to DB'}")
@@ -714,7 +757,54 @@ def cmd_chart(args: argparse.Namespace):
             "CVD_ABSORPTION", "VOL_SQUEEZE", "MC_B", "BTC_LTH_INFLATION",
             "STOCK_VALUATION", "BUFFETT_MOAT", "MACRO_BUFFETT",
         }
+        overlay_types = {
+            "EMA", "EMA_CROSS", "SMA", "WMA", "HMA", "BB", "KELTNER", "DONCHIAN",
+            "GAUSSIAN", "VWAP", "SUPERTREND", "APEX_CYCLE", "BTC_MACD_TRAIL",
+            "BTC_OBV_TREND", "BTC_SMA50_CROSS", "SAR", "ICHIMOKU", "PIVOTS",
+            "VPVR", "OB_WALLS", "LIQUIDITY_MAP", "EMA21_DIV", "SMC_PRO",
+            "ANCHORED_VWAP", "MTF_RADAR", "MC_A", "MC_SR", "MC_DBSI",
+            "MM_SESSION_LOCK", "HALVING_PROFIT", "BUFFETT_VALUE", "MTF_EMA",
+        }
+        valid_indicators = subpane_types | overlay_types
+        if ind_type not in valid_indicators:
+            print(f"Error: Unknown indicator type '{ind_type}'.", file=sys.stderr)
+            sys.exit(2)
+
         default_params_map = {
+            "EMA": {"length": 20, "color": "#3b82f6", "width": 1.8},
+            "EMA_CROSS": {"fast": 21, "slow": 55},
+            "SMA": {"length": 20, "color": "#06b6d4", "width": 1.8},
+            "WMA": {"length": 20, "color": "#14b8a6", "width": 1.8},
+            "HMA": {"length": 9, "color": "#8b5cf6", "width": 2.0},
+            "BB": {"length": 20, "mult": 2.0, "color": "#06b6d4"},
+            "KELTNER": {"length": 20, "mult": 1.5, "atrPeriod": 10, "color": "#3b82f6"},
+            "DONCHIAN": {"length": 20, "color": "#f59e0b"},
+            "GAUSSIAN": {"period": 144, "poles": 4, "mult": 1.414},
+            "VWAP": {"color": "#00e5ff", "width": 1.8},
+            "SUPERTREND": {"atrPeriod": 10, "factor": 3.0},
+            "APEX_CYCLE": {
+                "fastLen": 16, "slowLen": 50, "longTrail": 4.5, "euphoriaTrail": 5.5,
+                "euphoriaRsi": 75, "shortTrail": 2.8, "hmaLen": 34, "feePct": 0.06,
+                "showEmas": True, "showStatsHud": True, "showTradeLines": True,
+            },
+            "BTC_MACD_TRAIL": {
+                "fast": 10, "slow": 26, "signal": 9, "trailPct": 20,
+                "feePct": 0.06, "slippagePct": 0.02, "showHud": True,
+                "showTradeLines": True, "showTrail": True,
+            },
+            "BTC_OBV_TREND": {
+                "emaLength": 18, "trailPct": 0, "allowShort": False,
+                "feePct": 0.06, "slippagePct": 0.02, "showHud": True,
+                "showTradeLines": True, "showRegimeBg": True,
+            },
+            "BTC_SMA50_CROSS": {
+                "length": 50, "allowShort": True, "trailPct": 0,
+                "feePct": 0.06, "slippagePct": 0.02, "showHud": True,
+                "showTradeLines": True, "showFill": True,
+            },
+            "SAR": {"step": 0.02, "maxStep": 0.2},
+            "ICHIMOKU": {"conversionPeriods": 9, "basePeriods": 26, "spanPeriods": 52, "displacement": 26},
+            "PIVOTS": {"leftBars": 8, "rightBars": 8},
             "LIQUIDITY_MAP": {
                 "displayMode": "smart", "maxLevels": 4, "leverageTier": "all",
                 "showVoids": True, "showHud": True, "lookbackBars": 180,
@@ -732,13 +822,7 @@ def cmd_chart(args: argparse.Namespace):
                 "lookback": 120, "anchorMode": "both", "showBands": True, "showHud": True,
             },
             "MTF_RADAR": {"timeframes": ["15m", "1h", "4h", "1D", "1W"]},
-            "CVD_ABSORPTION": {"emaLength": 20, "showOnMainChart": True},
-            "VOL_SQUEEZE": {"length": 20, "bbMult": 2.0, "kcMult": 1.5, "showOnMainChart": True},
             "MC_A": {"showRibbon": True, "showHud": True},
-            "MC_B": {
-                "wtChannelLen": 9, "wtAvgLen": 12, "wtMaLen": 4,
-                "obLevel": 53, "osLevel": -53, "mfiLen": 60, "showOnMainChart": True,
-            },
             "MC_SR": {"pivotLen": 8, "showHud": True},
             "MC_DBSI": {"showHud": True},
             "MM_SESSION_LOCK": {
@@ -746,22 +830,41 @@ def cmd_chart(args: argparse.Namespace):
                 "timezone": "America/New_York", "lockWindowMode": "confirm_bar",
                 "showSessions": True, "showTradeLines": True, "showHud": True,
             },
+            "RSI": {"length": 14, "color": "#f7931a", "overbought": 70, "oversold": 30},
+            "STOCH": {"period": 14, "smoothK": 3, "smoothD": 3},
+            "STOCH_RSI": {"rsiPeriod": 14, "stochPeriod": 14, "kSmooth": 3, "dSmooth": 3},
             "KDJ": {
                 "period": 9, "signal": 3, "overbought": 80, "oversold": 20,
                 "kColor": "#f97316", "dColor": "#84cc16", "jColor": "#d946ef", "showBg": True,
             },
+            "MACD": {"fast": 12, "slow": 26, "signal": 9},
+            "CCI": {"length": 20},
+            "WILLIAMS_R": {"length": 14},
+            "ADX": {"length": 14},
+            "ATR": {"length": 14},
+            "MFI": {"length": 14},
+            "CMF": {"length": 20},
+            "CVD_ABSORPTION": {"emaLength": 20, "showOnMainChart": True},
+            "VOL_SQUEEZE": {"length": 20, "bbMult": 2.0, "kcMult": 1.5, "showOnMainChart": True},
+            "MC_B": {
+                "wtChannelLen": 9, "wtAvgLen": 12, "wtMaLen": 4,
+                "obLevel": 53, "osLevel": -53, "mfiLen": 60, "showOnMainChart": True,
+            },
+            "OPEN_INTEREST": {"color": "#06b6d4"},
+            "HALVING_PROFIT": {"profitStartWeeks": 40, "profitEndWeeks": 80, "dcaWeeks": 135},
+            "ADAPT_EFV": {"length": 21, "shortLength": 9, "longLength": 50, "energyType": "RSI", "freqType": "Price Change", "vibType": "Stochastic"},
+            "FRACTAL_HARMONIC": {"fastLength": 5, "slowLength": 20, "signalLength": 9, "rsiLength": 14, "cciLength": 20, "atrPeriod": 14},
+            "BOILING_POINT": {"minAccumulationDays": 240, "btcDominance": 55.0},
+            "BTC_CONFLUENCE": {"rsiLength": 14, "macdFast": 12, "macdSlow": 26, "macdSignal": 9, "stochLength": 14, "obLevel": 75, "osLevel": 25},
+            "BTC_CONFLUENCE_PI": {"rsiLength": 14, "useWeeklyData": True, "obLevel": 80, "osLevel": 20},
+            "GLOBAL_LIQUIDITY": {"smaLength": 14, "rocLength": 14},
+            "GLOBAL_M2": {"smaLength": 10},
+            "UVOV": {"length": 20, "overBought": 70, "overSold": 30},
+            "SENTIMENT_EXTREME": {"length": 20, "rsiLength": 14, "bloodLevel": 15, "tattooLevel": 85, "wickConfirm": True, "showOnMainChart": True},
             "BTC_LTH_INFLATION": {
                 "smoothDays": 365, "nominalSmaDays": 7, "showNominal": True, "showAccum": False,
-                "color": "#f7931a",
+                "color": "#f97316",
             },
-            "APEX_CYCLE": {
-                "cycleLen": 14, "smoothLen": 5, "showZones": True, "showStatsHud": True,
-            },
-            "BTC_MACD_TRAIL": {"fast": 12, "slow": 26, "signal": 9, "trailPct": 3.0},
-            "BTC_OBV_TREND": {"emaLen": 18, "trailPct": 3.0},
-            "BTC_SMA50_CROSS": {"smaLen": 50, "trailPct": 3.0},
-            "SENTIMENT_EXTREME": {"period": 14, "overbought": 80, "oversold": 20},
-            "HALVING_PROFIT": {"showZones": True, "showLabels": True},
             "BUFFETT_VALUE": {
                 "model": "adaptive", "marginOfSafetyPct": 25, "overvaluedPct": 35,
                 "requireQualityGuard": True, "requireTechConfirm": True,
@@ -776,47 +879,63 @@ def cmd_chart(args: argparse.Namespace):
             "MACRO_BUFFETT": {
                 "mode": "raw", "smaLength": 20, "undervaluedLevel": 85, "overvaluedLevel": 145,
             },
+            "MTF_EMA": {"period": 50, "color": "#f59e0b", "width": 2},
+            "MTF_RSI": {"period": 14, "color": "#a78bfa", "width": 1.8, "overbought": 70, "oversold": 30},
         }
         default_params = dict(default_params_map.get(ind_type, {}))
 
-        workspaces = get_workspaces()
-        if workspaces:
-            active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0])
-            panes = active_ws.get("panes", [])
-            for p in panes:
-                if p.get("paneIndex") == pane_idx:
-                    if ind_type == "VOLUME":
-                        p["showVolume"] = enable
-                        continue
-                    inds = p.get("indicators")
-                    if isinstance(inds, dict):
-                        inds[ind_type] = enable
-                    else:
-                        if not isinstance(inds, list):
-                            inds = []
-                            p["indicators"] = inds
-                        existing = next((item for item in inds if isinstance(item, dict) and str(item.get("type", "")).upper() == ind_type), None)
-                        if existing is not None:
-                            existing["enabled"] = enable
-                        elif enable:
-                            inds.append({
-                                "id": f"{ind_type.lower()}_cli",
-                                "type": ind_type,
-                                "overlay": ind_type not in subpane_types,
-                                "enabled": True,
-                                "params": default_params
-                            })
-            save_workspace(active_ws)
-        sent = send_browser_command("TOGGLE_INDICATOR", {
-            "type": ind_type,
-            "enable": enable,
-            "pane": pane_idx,
-            "params": default_params,
-        })
+        def _mut_ind(ws):
+            panes = ws.setdefault("panes", [])
+            p = _ensure_pane_entry(panes, pane_idx)
+            if ind_type == "VOLUME":
+                p["showVolume"] = enable
+                return
+            if ind_type == "VPVR":
+                p["showVpvr"] = enable
+                return
+            if ind_type == "OB_WALLS":
+                p["showOrderbookWalls"] = enable
+                return
+            inds = p.get("indicators")
+            if isinstance(inds, dict):
+                inds[ind_type] = enable
+            else:
+                if not isinstance(inds, list):
+                    inds = []
+                    p["indicators"] = inds
+                existing = next((item for item in inds if isinstance(item, dict) and str(item.get("type", "")).upper() == ind_type), None)
+                if existing is not None:
+                    existing["enabled"] = enable
+                elif enable:
+                    inds.append({
+                        "id": f"{ind_type.lower()}_cli",
+                        "type": ind_type,
+                        "overlay": ind_type not in subpane_types,
+                        "enabled": True,
+                        "params": default_params
+                    })
+
+        _mutate_active_workspace(_mut_ind)
+        if ind_type == "VOLUME":
+            sent = send_browser_command("SET_CHART_TYPE", {
+                "chartType": "VOLUME",
+                "enable": enable,
+                "pane": pane_idx,
+            })
+        else:
+            sent = send_browser_command("TOGGLE_INDICATOR", {
+                "type": ind_type,
+                "enable": enable,
+                "pane": pane_idx,
+                "params": default_params,
+            })
         print(f"Toggle indicator {ind_type} (enable={enable}) -> {'Live browser updated ✅' if sent else 'Saved to DB'}")
 
     elif action == "draw":
-        sym = (args.symbol or "BTCUSDT").upper().strip()
+        sym = normalize_symbol(args.symbol or "BTCUSDT")
+        if not is_valid_symbol(sym):
+            print(f"Error: Invalid symbol '{args.symbol}'", file=sys.stderr)
+            sys.exit(2)
         drw_type = args.draw_type.lower()
         p1 = float(args.price)
         if not math.isfinite(p1) or p1 <= 0:
@@ -861,13 +980,28 @@ def cmd_chart(args: argparse.Namespace):
             "style": {"color": color, "label": label, "lineWidth": 2.0},
             "points": points
         }
-        save_drawing(drawing_obj)
+        res_http = server_request("/api/drawings", method="POST", data=drawing_obj)
+        if _is_http_error(res_http):
+            print(f"Error: {res_http.get('error', '')}", file=sys.stderr)
+            sys.exit(2)
+        if res_http is None:
+            init_db()
+            save_drawing(drawing_obj)
         sent = send_browser_command("ADD_DRAWING", {"drawing": drawing_obj, "persisted": True})
         print(f"Drawing added [{drw_type}] {label} @ ${p1} on {sym} -> {'Live browser rendered ✅' if sent else 'Saved to DB'}")
 
     elif action == "clear-drawings":
-        sym = (args.symbol or "BTCUSDT").upper().strip()
-        delete_drawing(symbol=sym)
+        sym = normalize_symbol(args.symbol or "BTCUSDT")
+        if not is_valid_symbol(sym):
+            print(f"Error: Invalid symbol '{args.symbol}'", file=sys.stderr)
+            sys.exit(2)
+        res_http = server_request(f"/api/drawings?symbol={urllib.parse.quote(sym, safe='')}", method="DELETE")
+        if _is_http_error(res_http):
+            print(f"Error: {res_http.get('error', '')}", file=sys.stderr)
+            sys.exit(2)
+        if res_http is None:
+            init_db()
+            delete_drawing(symbol=sym)
         sent = send_browser_command("CLEAR_DRAWINGS", {"symbol": sym})
         print(f"Cleared drawings for {sym} -> {'Live browser updated ✅' if sent else 'Saved to DB'}")
 
@@ -878,11 +1012,20 @@ def cmd_chart(args: argparse.Namespace):
 
 
 def cmd_trade(args: argparse.Namespace):
-    init_db()
     action = args.trade_action
 
     if action == "list":
-        trades = get_paper_trades(status=args.status if args.status != "ALL" else None, symbol=args.symbol)
+        qs_parts = []
+        if args.status != "ALL":
+            qs_parts.append(f"status={urllib.parse.quote(args.status)}")
+        if args.symbol:
+            norm_s = normalize_symbol(args.symbol)
+            qs_parts.append(f"symbol={urllib.parse.quote(norm_s, safe='')}")
+        q_str = ("?" + "&".join(qs_parts)) if qs_parts else ""
+        trades = server_request(f"/api/trades{q_str}")
+        if trades is None or _is_http_error(trades):
+            init_db()
+            trades = get_paper_trades(status=args.status if args.status != "ALL" else None, symbol=args.symbol)
         if args.json:
             print(json.dumps(trades, indent=2, ensure_ascii=False))
         else:
@@ -894,7 +1037,10 @@ def cmd_trade(args: argparse.Namespace):
                 print(f"  #{t['id']} [{t['status']}] {t['side']} {t['symbol']} | Size: ${sz} | Entry: ${ep} | PnL: {pnl}")
 
     elif action == "open":
-        sym = (args.symbol or "BTCUSDT").upper().strip()
+        sym = normalize_symbol(args.symbol or "BTCUSDT")
+        if not is_valid_symbol(sym):
+            print(f"Error: Invalid symbol '{args.symbol}'", file=sys.stderr)
+            sys.exit(2)
         entry_p = float(args.entry) if args.entry is not None else 0.0
         if not entry_p:
             try:
@@ -914,11 +1060,17 @@ def cmd_trade(args: argparse.Namespace):
             "tpPrice": float(args.tp) if args.tp is not None else None,
             "sizeUsd": float(args.size) if args.size is not None else 1000.0
         }
-        try:
-            res = open_paper_trade(payload)
-        except ValueError as e:
-            print(f"Error: {e}", file=sys.stderr)
+        res = server_request("/api/trades/open", method="POST", data=payload)
+        if _is_http_error(res):
+            print(f"Error: {res.get('error', '')}", file=sys.stderr)
             sys.exit(2)
+        if res is None:
+            init_db()
+            try:
+                res = open_paper_trade(payload)
+            except ValueError as e:
+                print(f"Error: {e}", file=sys.stderr)
+                sys.exit(2)
         send_browser_command("RELOAD_ALL")
         ep_val = res.get('entryPrice') if res.get('entryPrice') is not None else res.get('entry_price', entry_p)
         print(f"Opened paper trade #{res.get('id')} on {payload['symbol']} ({payload['side']} @ ${ep_val})")
@@ -927,7 +1079,10 @@ def cmd_trade(args: argparse.Namespace):
         exit_p = float(args.exit_price) if args.exit_price is not None else None
         if exit_p is None:
             try:
-                all_t = get_paper_trades()
+                all_t = server_request("/api/trades")
+                if not isinstance(all_t, list):
+                    init_db()
+                    all_t = get_paper_trades()
                 matched = next((t for t in all_t if t["id"] == int(args.id)), None)
                 if matched:
                     sym = matched.get("symbol", "BTCUSDT")
@@ -941,11 +1096,17 @@ def cmd_trade(args: argparse.Namespace):
             exit_p = 0.0
 
         reason = args.reason or "CLI Close"
-        try:
-            res = close_paper_trade(int(args.id), exit_price=exit_p, reason=reason)
-        except ValueError as e:
-            print(f"Error: {e}", file=sys.stderr)
+        res = server_request("/api/trades/close", method="POST", data={"id": int(args.id), "exitPrice": exit_p, "reason": reason})
+        if _is_http_error(res):
+            print(f"Error: {res.get('error', '')}", file=sys.stderr)
             sys.exit(2)
+        if res is None:
+            init_db()
+            try:
+                res = close_paper_trade(int(args.id), exit_price=exit_p, reason=reason)
+            except ValueError as e:
+                print(f"Error: {e}", file=sys.stderr)
+                sys.exit(2)
         send_browser_command("RELOAD_ALL")
         pnl = res.get('realizedPnl') if res.get('realizedPnl') is not None else res.get('realized_pnl', 0.0)
         pnl_pct = res.get('realizedPnlPct') if res.get('realizedPnlPct') is not None else res.get('realized_pnl_pct', 0.0)
@@ -954,36 +1115,64 @@ def cmd_trade(args: argparse.Namespace):
     elif action == "update":
         sl_val = float(args.sl) if args.sl is not None else _UNSET
         tp_val = float(args.tp) if args.tp is not None else _UNSET
-        try:
-            ok = update_paper_trade_levels(
-                int(args.id),
-                sl_price=sl_val,
-                tp_price=tp_val
-            )
-        except ValueError as e:
-            print(f"Error: {e}", file=sys.stderr)
+        upd_body: Dict[str, Any] = {"id": int(args.id), "allowTrailing": True}
+        if sl_val is not _UNSET:
+            upd_body["slPrice"] = sl_val
+        if tp_val is not _UNSET:
+            upd_body["tpPrice"] = tp_val
+        res = server_request("/api/trades/update_levels", method="POST", data=upd_body)
+        if _is_http_error(res):
+            print(f"Error: {res.get('error', '')}", file=sys.stderr)
             sys.exit(2)
+        if res is None:
+            init_db()
+            try:
+                ok = update_paper_trade_levels(
+                    int(args.id),
+                    sl_price=sl_val,
+                    tp_price=tp_val,
+                    allow_trailing=True,
+                )
+            except ValueError as e:
+                print(f"Error: {e}", file=sys.stderr)
+                sys.exit(2)
+        else:
+            ok = bool(res.get("success"))
         send_browser_command("RELOAD_ALL")
         print(f"Updated trade #{args.id} levels (success={ok})")
 
     elif action == "journal":
         tag_arg = _UNSET if args.tag is None else args.tag
         notes_arg = _UNSET if args.notes is None else args.notes
-        try:
-            res = update_paper_trade_journal(int(args.id), setup_tag=tag_arg, notes=notes_arg)
-        except ValueError as e:
-            print(f"Error: {e}", file=sys.stderr)
+        j_body: Dict[str, Any] = {"id": int(args.id)}
+        if tag_arg is not _UNSET:
+            j_body["setupTag"] = tag_arg
+        if notes_arg is not _UNSET:
+            j_body["notes"] = notes_arg
+        res = server_request("/api/trades/journal", method="POST", data=j_body)
+        if _is_http_error(res):
+            print(f"Error: {res.get('error', '')}", file=sys.stderr)
             sys.exit(2)
+        if res is None:
+            init_db()
+            try:
+                res = update_paper_trade_journal(int(args.id), setup_tag=tag_arg, notes=notes_arg)
+            except ValueError as e:
+                print(f"Error: {e}", file=sys.stderr)
+                sys.exit(2)
         send_browser_command("RELOAD_ALL")
         print(f"Updated journal notes for trade #{args.id}")
 
 
 def cmd_alert(args: argparse.Namespace):
-    init_db()
     action = args.alert_action
 
     if action == "list":
-        alerts = get_alerts(symbol=args.symbol)
+        q_str = f"?symbol={urllib.parse.quote(normalize_symbol(args.symbol), safe='')}" if args.symbol else ""
+        alerts = server_request(f"/api/alerts{q_str}")
+        if alerts is None or _is_http_error(alerts):
+            init_db()
+            alerts = get_alerts(symbol=args.symbol)
         if args.json:
             print(json.dumps(alerts, indent=2, ensure_ascii=False))
         else:
@@ -993,6 +1182,10 @@ def cmd_alert(args: argparse.Namespace):
                 print(f"  #{a['id']} {a['symbol']} [{a['condition']}] @ ${target_p} ({a.get('message', '')})")
 
     elif action == "add":
+        sym = normalize_symbol(args.symbol or "BTCUSDT")
+        if not is_valid_symbol(sym):
+            print(f"Error: Invalid symbol '{args.symbol}'", file=sys.stderr)
+            sys.exit(2)
         cond = (args.condition or "PRICE_CROSS").strip().upper()
         is_indicator = cond.startswith(("APEX_", "RSI_", "EMA_", "MACD_", "SUPERTREND_", "BLOODBATH_", "TATTOO_", "BUFFETT_", "MOAT_", "MM_"))
         is_apex = cond.startswith("APEX_")
@@ -1002,7 +1195,7 @@ def cmd_alert(args: argparse.Namespace):
         tf = (getattr(args, "tf", "") or "").strip()
         repeat_mode = args.repeat or ("REPEAT" if is_apex else "ONCE")
         payload = {
-            "symbol": (args.symbol or "BTCUSDT").upper().strip(),
+            "symbol": sym,
             "condition": cond,
             "targetPrice": float(args.price) if args.price is not None else 0.0,
             "alertType": "INDICATOR" if is_indicator else "PRICE",
@@ -1012,7 +1205,13 @@ def cmd_alert(args: argparse.Namespace):
         }
         if tf:
             payload["config"] = {"interval": tf}
-        res = add_alert(payload)
+        res = server_request("/api/alerts", method="POST", data=payload)
+        if _is_http_error(res):
+            print(f"Error: {res.get('error', '')}", file=sys.stderr)
+            sys.exit(2)
+        if res is None:
+            init_db()
+            res = add_alert(payload)
         send_browser_command("RELOAD_ALL")
         if is_indicator:
             tf_tag = f" {tf}" if tf else ""
@@ -1021,7 +1220,15 @@ def cmd_alert(args: argparse.Namespace):
             print(f"Created alert #{res.get('id')} for {payload['symbol']} @ ${payload['targetPrice']}")
 
     elif action == "delete":
-        ok = delete_alert(int(args.id))
+        res = server_request(f"/api/alerts?id={int(args.id)}", method="DELETE")
+        if _is_http_error(res):
+            print(f"Error: {res.get('error', '')}", file=sys.stderr)
+            sys.exit(2)
+        if res is None:
+            init_db()
+            ok = delete_alert(int(args.id))
+        else:
+            ok = bool(res.get("success"))
         send_browser_command("RELOAD_ALL")
         print(f"Deleted alert #{args.id} (success={ok})")
 
@@ -1246,14 +1453,17 @@ def cmd_predictions(args: argparse.Namespace):
             sys.exit(2)
         tf = args.tf or "1h"
         pane = args.pane if args.pane is not None else 0
-        workspaces = get_workspaces()
-        if workspaces:
-            active_ws = next((w for w in workspaces if w.get("isActive")), workspaces[0])
-            for p in active_ws.get("panes", []):
-                if p.get("paneIndex") == pane:
-                    p["symbol"] = sym
-                    p["interval"] = tf
-            save_workspace(active_ws)
+        if pane < 0 or pane > 3:
+            print(f"Error: --pane must be between 0 and 3 (got {pane})", file=sys.stderr)
+            sys.exit(2)
+
+        def _mut_pred(ws):
+            panes = ws.setdefault("panes", [])
+            p = _ensure_pane_entry(panes, pane)
+            p["symbol"] = sym
+            p["interval"] = tf
+
+        _mutate_active_workspace(_mut_pred)
         sent_sym = send_browser_command("SWITCH_SYMBOL", {"symbol": sym, "interval": tf, "pane": pane})
         send_browser_command("OPEN_DOCK_TAB", {"tab": "predictions"})
         print(f"Opened prediction contract {sym} ({tf}) -> {'Live browser updated ✅' if sent_sym else 'Saved to DB'}")

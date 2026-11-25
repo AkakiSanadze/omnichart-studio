@@ -38,7 +38,8 @@ from backend.database import (
     update_paper_trade_levels, close_paper_trade, update_paper_trade_journal,
     get_alerts, add_alert, mark_alert_triggered, delete_alert,
     get_watchlist, add_watchlist_symbol, remove_watchlist_symbol, reorder_watchlist,
-    save_custom_dataset, export_full_backup, import_full_backup, reset_studio_data, _UNSET
+    save_custom_dataset, export_full_backup, import_full_backup, reset_studio_data,
+    normalize_symbol, _UNSET
 )
 from backend.market_data import (
     get_klines, get_orderbook_walls, get_watchlist_tickers, parse_imported_candles,
@@ -61,6 +62,8 @@ from api.sync import _handle_sync_data
 from api.yahoo import (
     get_quotes_batch as yf_get_quotes,
     get_klines_data as yf_get_klines,
+    _allow_http_refresh as yf_allow_http_refresh,
+    _is_likely_non_equity_symbol as yf_is_non_equity,
     SYMBOL_REGEX as YF_SYMBOL_REGEX,
     ALLOWED_RANGES as YF_ALLOWED_RANGES
 )
@@ -121,6 +124,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         return host in _allowed_local_netlocs(srv_port)
 
     def _is_safe_origin(self) -> bool:
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch_site == "cross-site":
+            return False
         origin = self.headers.get("Origin")
         if not origin:
             referer = self.headers.get("Referer")
@@ -226,7 +232,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return self._send_json({"error": "Forbidden Origin"}, status=HTTPStatus.FORBIDDEN)
 
         parsed = urlparse(self.path)
-        path = parsed.path
+        path = parsed.path.rstrip("/") or "/" if parsed.path.startswith("/api/") else parsed.path
         qs = parse_qs(parsed.query)
 
         try:
@@ -239,7 +245,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 )
 
             elif path == "/api/klines":
-                symbol = qs.get("symbol", ["BTCUSDT"])[0].upper().strip()
+                symbol = normalize_symbol(qs.get("symbol", ["BTCUSDT"])[0])
                 if not is_valid_symbol(symbol):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 interval = qs.get("interval", ["1h"])[0]
@@ -249,7 +255,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json(res)
 
             elif path == "/api/orderbook":
-                symbol = qs.get("symbol", ["BTCUSDT"])[0].upper().strip()
+                symbol = normalize_symbol(qs.get("symbol", ["BTCUSDT"])[0])
                 if not is_valid_symbol(symbol):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 limit = max(1, min(1000, int(qs.get("limit", ["100"])[0])))
@@ -271,7 +277,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             elif path == "/api/drawings":
                 symbol = qs.get("symbol", [None])[0]
                 if symbol:
-                    symbol = symbol.upper().strip()
+                    symbol = normalize_symbol(symbol)
                     if not is_valid_symbol(symbol):
                         return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 res = get_drawings(symbol=symbol)
@@ -284,7 +290,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             elif path == "/api/trades":
                 symbol = qs.get("symbol", [None])[0]
                 if symbol:
-                    symbol = symbol.upper().strip()
+                    symbol = normalize_symbol(symbol)
                     if not is_valid_symbol(symbol):
                         return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 status = qs.get("status", [None])[0]
@@ -294,7 +300,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             elif path == "/api/alerts":
                 symbol = qs.get("symbol", [None])[0]
                 if symbol:
-                    symbol = symbol.upper().strip()
+                    symbol = normalize_symbol(symbol)
                     if not is_valid_symbol(symbol):
                         return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 res = get_alerts(symbol=symbol)
@@ -315,12 +321,17 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json(res)
 
             elif path == "/api/onchain/btc-lth-inflation":
-                force_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                want_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                force_refresh = want_refresh and yf_allow_http_refresh("onchain:btc_lth")
                 try:
                     smooth_days = int(qs.get("smoothDays", [365])[0])
                 except (ValueError, TypeError):
-                    smooth_days = 365
-                res = get_btc_lth_inflation(force_refresh=force_refresh, smooth_days=smooth_days)
+                    return self._send_json({"ok": False, "error": "Invalid smoothDays parameter"}, status=HTTPStatus.BAD_REQUEST)
+                try:
+                    nominal_sma_days = int(qs.get("nominalSmaDays", [7])[0])
+                except (ValueError, TypeError):
+                    return self._send_json({"ok": False, "error": "Invalid nominalSmaDays parameter"}, status=HTTPStatus.BAD_REQUEST)
+                res = get_btc_lth_inflation(force_refresh=force_refresh, smooth_days=smooth_days, nominal_sma_days=nominal_sma_days)
                 return self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY)
 
             elif path == "/api/predictions":
@@ -336,7 +347,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     )
                     return self._send_json(res)
                 elif action == "klines":
-                    symbol = qs.get("symbol", [""])[0].upper().strip()
+                    symbol = normalize_symbol(qs.get("symbol", [""])[0])
                     if not is_prediction_symbol(symbol) or not is_valid_symbol(symbol):
                         return self._send_json({"error": "Invalid prediction symbol"}, status=HTTPStatus.BAD_REQUEST)
                     interval = qs.get("interval", ["1h"])[0]
@@ -345,7 +356,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     res = fetch_prediction_klines(symbol=symbol, interval=interval, limit=limit, end_time=end_time)
                     return self._send_json(res)
                 elif action == "orderbook":
-                    symbol = qs.get("symbol", [""])[0].upper().strip()
+                    symbol = normalize_symbol(qs.get("symbol", [""])[0])
                     if not is_prediction_symbol(symbol) or not is_valid_symbol(symbol):
                         return self._send_json({"error": "Invalid prediction symbol"}, status=HTTPStatus.BAD_REQUEST)
                     limit = max(1, min(500, int(qs.get("limit", ["100"])[0])))
@@ -360,16 +371,18 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 elif action == "quote":
                     raw_syms = qs.get("symbols", [None])[0]
                     if raw_syms:
-                        syms = [s.strip().upper() for s in raw_syms.split(",") if is_prediction_symbol(s) and is_valid_symbol(s)]
+                        syms = [normalize_symbol(s) for s in raw_syms.split(",") if is_prediction_symbol(s) and is_valid_symbol(s)]
                         futs = [_PRED_EXECUTOR.submit(fetch_prediction_quote, s) for s in syms[:30]]
                         quotes = [f.result() for f in futs]
                         return self._send_json(quotes)
-                    symbol = qs.get("symbol", [""])[0].upper().strip()
+                    symbol = normalize_symbol(qs.get("symbol", [""])[0])
                     if not is_prediction_symbol(symbol) or not is_valid_symbol(symbol):
                         return self._send_json({"error": "Invalid prediction symbol"}, status=HTTPStatus.BAD_REQUEST)
                     return self._send_json(fetch_prediction_quote(symbol))
                 elif action == "confluence":
-                    symbol = qs.get("symbol", [""])[0].upper().strip()
+                    symbol = normalize_symbol(qs.get("symbol", [""])[0])
+                    if symbol and not is_valid_symbol(symbol):
+                        return self._send_json({"error": "Invalid symbol parameter"}, status=HTTPStatus.BAD_REQUEST)
                     return self._send_json(get_prediction_confluence(symbol))
                 return self._send_json({"error": f"Unknown predictions action: {action}"}, status=HTTPStatus.BAD_REQUEST)
 
@@ -377,7 +390,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 now_ms = int(time.time() * 1000)
                 with _AGENT_LOCK:
                     cmds = [c for c in _AGENT_CMD_QUEUE if (now_ms - c.get("timestamp", 0)) <= _AGENT_CMD_TTL_MS]
-                    _AGENT_CMD_QUEUE.clear()
+                    if self.command != "HEAD":
+                        _AGENT_CMD_QUEUE.clear()
                 return self._send_json({"ok": True, "commands": cmds}, extra_headers=[("Cache-Control", "no-store")])
 
             elif path == "/api/agent/state":
@@ -417,33 +431,34 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 if _get_vapid_data:
                     data, status = _get_vapid_data()
                     return self._send_json(data, status=int(status), extra_headers=[("Cache-Control", "no-store")])
-                key = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
-                if not key:
-                    return self._send_json({"error": "VAPID not configured"}, status=HTTPStatus.INTERNAL_SERVER_ERROR, extra_headers=[("Cache-Control", "no-store")])
-                return self._send_json({"publicKey": key}, extra_headers=[("Cache-Control", "no-store")])
+                return self._send_json({"error": "push-vapid module unavailable"}, status=HTTPStatus.NOT_IMPLEMENTED, extra_headers=[("Cache-Control", "no-store")])
 
             elif path == "/api/fundamentals":
-                symbol = (qs.get("symbol", [""])[0] or "").strip().upper()
-                if not symbol or ".." in symbol or not YF_SYMBOL_REGEX.match(symbol):
+                symbol = normalize_symbol(qs.get("symbol", [""])[0] or "")
+                if not symbol or ".." in symbol or len(symbol) > 80 or (not yf_is_non_equity(symbol) and not YF_SYMBOL_REGEX.match(symbol)):
                     return self._send_json({"error": "Invalid or missing symbol parameter"}, status=HTTPStatus.BAD_REQUEST)
-                force_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                want_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                force_refresh = want_refresh and yf_allow_http_refresh(f"fund:{symbol}")
                 res = get_stock_fundamentals(symbol, force_refresh=force_refresh)
                 return self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY)
 
             elif path == "/api/macro/buffett":
-                force_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                want_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                force_refresh = want_refresh and yf_allow_http_refresh("macro_buffett")
                 res = get_macro_buffett_indicator(force_refresh=force_refresh)
                 return self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY)
 
             elif path == "/api/yahoo":
-                force_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                want_refresh = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
                 if "macro_buffett" in qs:
+                    force_refresh = want_refresh and yf_allow_http_refresh("macro_buffett")
                     res = get_macro_buffett_indicator(force_refresh=force_refresh)
                     return self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY)
                 if "fundamentals" in qs:
-                    fund_sym = (qs.get("fundamentals", [""])[0] or "").strip().upper()
-                    if not fund_sym or ".." in fund_sym or not YF_SYMBOL_REGEX.match(fund_sym):
+                    fund_sym = normalize_symbol(qs.get("fundamentals", [""])[0] or "")
+                    if not fund_sym or ".." in fund_sym or len(fund_sym) > 80 or (not yf_is_non_equity(fund_sym) and not YF_SYMBOL_REGEX.match(fund_sym)):
                         return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
+                    force_refresh = want_refresh and yf_allow_http_refresh(f"fund:{fund_sym}")
                     res = get_stock_fundamentals(fund_sym, force_refresh=force_refresh)
                     return self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY)
                 if "quote" in qs:
@@ -499,7 +514,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return self._send_json({"error": "Forbidden Origin"}, status=HTTPStatus.FORBIDDEN)
 
         parsed = urlparse(self.path)
-        path = parsed.path
+        path = parsed.path.rstrip("/") or "/" if parsed.path.startswith("/api/") else parsed.path
 
         try:
             body = self._read_json_body()
@@ -517,7 +532,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 raw_sym = body.get("symbol")
                 if raw_sym is not None and not isinstance(raw_sym, str):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
-                sym = (raw_sym or "BTCUSDT").upper().strip()
+                sym = normalize_symbol(raw_sym or "BTCUSDT")
                 if not is_valid_symbol(sym):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 body["symbol"] = sym
@@ -532,7 +547,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 raw_sym = body.get("symbol")
                 if raw_sym is not None and not isinstance(raw_sym, str):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
-                sym = (raw_sym or "BTCUSDT").upper().strip()
+                sym = normalize_symbol(raw_sym or "BTCUSDT")
                 if not is_valid_symbol(sym):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 body["symbol"] = sym
@@ -544,7 +559,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 entry_p = body["entryPrice"] if "entryPrice" in body else (body["entry_price"] if "entry_price" in body else _UNSET)
                 sl_p = body["slPrice"] if "slPrice" in body else (body["sl_price"] if "sl_price" in body else _UNSET)
                 tp_p = body["tpPrice"] if "tpPrice" in body else (body["tp_price"] if "tp_price" in body else _UNSET)
-                ok = update_paper_trade_levels(trade_id, entry_price=entry_p, sl_price=sl_p, tp_price=tp_p)
+                allow_trailing = bool(body.get("allowTrailing", body.get("allow_trailing", True)))
+                ok = update_paper_trade_levels(trade_id, entry_price=entry_p, sl_price=sl_p, tp_price=tp_p, allow_trailing=allow_trailing)
                 return self._send_json({"success": ok})
 
             elif path == "/api/trades/close":
@@ -572,7 +588,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 raw_sym = body.get("symbol", "BTCUSDT") if "symbol" not in body else body.get("symbol")
                 if not isinstance(raw_sym, str):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
-                sym = raw_sym.upper().strip()
+                sym = normalize_symbol(raw_sym)
                 if not is_valid_symbol(sym):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 body["symbol"] = sym
@@ -588,7 +604,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 raw_sym = body.get("symbol")
                 if not isinstance(raw_sym, str):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
-                symbol = raw_sym.upper().strip()
+                symbol = normalize_symbol(raw_sym)
                 if not is_valid_symbol(symbol):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 name = body.get("displayName") if "displayName" in body else body.get("display_name")
@@ -705,7 +721,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             return self._send_json({"error": "Forbidden Origin"}, status=HTTPStatus.FORBIDDEN)
 
         parsed = urlparse(self.path)
-        path = parsed.path
+        path = parsed.path.rstrip("/") or "/" if parsed.path.startswith("/api/") else parsed.path
         qs = parse_qs(parsed.query)
 
         try:
@@ -723,7 +739,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 if not drawing_id and not symbol:
                     return self._send_json({"error": "Missing id or symbol parameter"}, status=HTTPStatus.BAD_REQUEST)
                 if symbol:
-                    symbol = symbol.upper().strip()
+                    symbol = normalize_symbol(symbol)
                     if not is_valid_symbol(symbol):
                         return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 deleted = delete_drawing(drawing_id=drawing_id, symbol=symbol)
@@ -754,7 +770,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"success": ok})
 
             elif path == "/api/watchlist":
-                symbol = qs.get("symbol", [""])[0].upper().strip()
+                symbol = normalize_symbol(qs.get("symbol", [""])[0])
                 if not is_valid_symbol(symbol):
                     return self._send_json({"error": "Invalid symbol format"}, status=HTTPStatus.BAD_REQUEST)
                 ok = remove_watchlist_symbol(symbol)

@@ -31,12 +31,20 @@ from backend.market_data import (
 class TestOmniChartStudio(unittest.TestCase):
     def setUp(self):
         self.tmp_fd, self.tmp_db = tempfile.mkstemp(suffix=".db")
+        self._old_db_env = os.environ.get("OMNICHART_DB_PATH")
+        os.environ["OMNICHART_DB_PATH"] = self.tmp_db
         init_db(self.tmp_db)
 
     def tearDown(self):
+        if self._old_db_env is None:
+            os.environ.pop("OMNICHART_DB_PATH", None)
+        else:
+            os.environ["OMNICHART_DB_PATH"] = self._old_db_env
         os.close(self.tmp_fd)
-        if os.path.exists(self.tmp_db):
-            os.remove(self.tmp_db)
+        for ext in ("", "-wal", "-shm"):
+            p = self.tmp_db + ext
+            if os.path.exists(p):
+                os.remove(p)
 
     # 1. Database & Workspaces
     def test_database_init_and_workspaces(self):
@@ -227,6 +235,15 @@ class TestOmniChartStudio(unittest.TestCase):
         self.assertEqual(al1["triggered"], 1)
         self.assertEqual(al1["trigger_count"], 1)
 
+        # Verify cooldown blocks immediate repeat trigger until cooldown expires
+        ok_cooldown = mark_alert_triggered(rsi_alert["id"], db_path=self.tmp_db)
+        self.assertFalse(ok_cooldown)
+
+        from backend.database import get_db_connection
+        with get_db_connection(self.tmp_db) as conn:
+            conn.execute("UPDATE alerts SET triggered_at = '2020-01-01T00:00:00Z' WHERE id = ?", (rsi_alert["id"],))
+            conn.commit()
+
         # Second trigger (after cooldown)
         ok2 = mark_alert_triggered(rsi_alert["id"], db_path=self.tmp_db)
         self.assertTrue(ok2)
@@ -322,7 +339,8 @@ class TestOmniChartStudio(unittest.TestCase):
 
     # 10. Yahoo Quotes & Watchlist
     def test_yahoo_quotes_fetching(self):
-        from backend.market_data import get_watchlist_tickers, _fetch_yahoo_single_quote
+        from backend.market_data import get_watchlist_tickers
+        from api.yahoo import get_single_quote
         from unittest.mock import patch
 
         fake_yahoo_resp = {
@@ -338,13 +356,13 @@ class TestOmniChartStudio(unittest.TestCase):
                 }]
             }
         }
-        with patch("backend.market_data._http_get_json", return_value=fake_yahoo_resp):
+        with patch("api.yahoo._fetch_yahoo_chart", return_value=fake_yahoo_resp):
             # Test single quote fetcher
-            res = _fetch_yahoo_single_quote("SPY")
+            res = get_single_quote("SPY")
             self.assertIsInstance(res, dict)
             self.assertEqual(res["symbol"], "SPY")
             self.assertEqual(res["price"], 585.50)
-            self.assertAlmostEqual(res["changePct"], 0.95, places=2)
+            self.assertAlmostEqual(res["changePercent"], 0.95, places=2)
 
             # Test watchlist tickers integration
             tickers = get_watchlist_tickers(db_path=self.tmp_db)

@@ -126,21 +126,21 @@
 
     // ==================== 2. PRO & INSTITUTIONAL OVERLAYS ====================
     g('ind-apex-cycle', 'APEX_CYCLE', '⚡ BTC Apex Cycle Strategy (Adaptive)', 'custom', 'Strategy Engine', {
-      summary: 'ადაპტური ტრენდ-სტრატეგია სწრაფი/ნელი EMA-ებით, Trailing Stop-ით, Euphoria ტარგეტებით და Live Win-Rate HUD-ით.',
-      concept: 'შექმნილია ბიტკოინის და ძლიერი ტრენდული აქტივების დიდი ტალღების დასაჭერად. იყენებს HMA ტრენდის ფილტრს, სწრაფი და ნელი EMA-ების კვეთას და დინამიურ Trailing Stop-ს, ხოლო ეიფორიის (მაღალი RSI) ზონაში ავიწროებს სტოპს მოგების დასაცავად.',
+      summary: 'ადაპტური ტრენდ-სტრატეგია სწრაფი/ნელი EMA-ებით (1D+ რეჟიმში) ან HMA(34)-ით (<1D რეჟიმში), ATR-ზე დაფუძნებული Euphoria Trail გაფართოებით და Live Win-Rate HUD-ით.',
+      concept: 'ინტრადეი (<1D) ტაიმფრეიმებზე იყენებს სწრაფ HMA(34) ტრენდის იმპულსს, ხოლო მაღალ ტაიმფრეიმებზე (1D+) — Fast/Slow EMA(16/50) კვეთას. დინამიური ATR Trailing Stop ეიფორიის ზონაში (მაღალი RSI) აფართოებს სტოპ-ბუფერს (4.5x → 5.5x ATR), რათა ძლიერი პარაბოლური რალის ხმაურმა ადრე არ ამოგვაგდოს.',
       visualAnatomy: [
-        { color: '#10b981', label: 'მწვანე ისრები და სტატუს-ხაზი', meaning: 'LONG შესვლა და დინამიური Trailing Stop-ის დაცვის ხაზი.' },
+        { color: '#10b981', label: 'მწვანე ისრები და სტატუს-ხაზი', meaning: 'LONG შესვლა და დინამიური ATR Trailing Stop-ის დაცვის ხაზი.' },
         { color: '#ef4444', label: 'წითელი ისრები / TP ნიშნულები', meaning: 'SHORT/EXIT სიგნალი ან ეიფორიული მოგების დაფიქსირება.' },
         { color: '#f59e0b', label: 'Performance HUD', meaning: 'ჩარტზე აჩვენებს Win Rate-ს, Net Profit-ს და Profit Factor-ს რეალურ დროში.' }
       ],
-      bullish: '🟢 სწრაფი EMA კვეთს ნელს ზემოთ HMA ტრენდის თანხლებით (LONG BUY).',
-      bearish: '🔴 ფასი ტეხს Trailing Stop-ს ან ჩნდება Short Cross + მაღალი RSI ეიფორიის მოჭერა.',
+      bullish: '🟢 ინტრადეი HMA(34) ფერის შეცვლა ზემოთ (<1D) ან სწრაფი EMA(16) კვეთს EMA(50)-ს ზემოთ (1D+) LONG სიგნალით.',
+      bearish: '🔴 ფასი ტეხს ATR Trailing Stop-ს ან ჩნდება Short Cross / ეიფორიული TP გამოსვლა.',
       warning: '⚠️ ვიწრო გვერდითა რეინჯში (Chop) ყოველთვის გადაამოწმეთ ADX ≥ 20-ით ან SuperTrend-ით.',
-      formula: 'Adaptive EMA(16/50) + HMA(34) ტრენდის ფილტრი + % Trailing Stop + Euphoria RSI Guard.',
+      formula: '<1D: HMA(34) Impulse | 1D+: EMA(16/50) Cross + ATR Trail (4.5x → 5.5x Euphoria RSI Guard).',
       paramsGuide: [
-        { name: 'Fast / Slow EMA', desc: 'შესვლის სიჩქარე (16 / 50 ნაგულისხმევი).' },
-        { name: 'Long / Short / Euphoria Trail %', desc: 'Trailing Stop-ის დაშორება პროცენტებში.' },
-        { name: 'Euphoria RSI', desc: 'RSI ზღვარი, რომლის ზემოთ სტოპი უფრო მჭიდრო ხდება.' }
+        { name: 'Fast / Slow EMA', desc: 'შესვლის სიჩქარე 1D+ რეჟიმში (16 / 50 ნაგულისხმევი).' },
+        { name: 'Long / Short / Euphoria ATR Mult', desc: 'Trailing Stop-ის ATR მამრავლი და ეიფორიის ზონის გაფართოება (4.5x → 5.5x).' },
+        { name: 'Euphoria RSI', desc: 'RSI ზღვარი, რომლის ზემოთ სტოპი ადაპტურად ფართოვდება (4.5x → 5.5x ATR) პარაბოლური სვიპების ასაცილებლად.' }
       ],
       bestTimeframes: '4h / 1D / 1W',
       bestCombo: 'LIQUIDITY_MAP + SENTIMENT_EXTREME',
@@ -233,17 +233,17 @@
     }),
 
     g('ind-ema21-div', 'EMA21_DIV', '🎯 EMA 21 Stretch & Divergence (Top & Bottom)', 'custom', 'Mean Reversion', {
-      summary: 'იჭერს ფასის ექსტრემალურ გაჭიმვას EMA(21)-დან პლუს RSI კლასიკურ დივერგენციას მწვერვალებისა (SELL DIV) და ფსკერებისთვის (BUY DIV).',
-      concept: 'როცა ფასი EMA(21)-ს ისტორიულ 90-ე+ პერცენტილზე მეტად სცილდება, რეზინის ლენტივით იჭიმება. თუ ამ დროს ფასი ახალ პიკს აკეთებს, ხოლო RSI უფრო დაბალს (Divergence) — ეს მაღალი ალბათობის შებრუნების წერტილია.',
+      summary: 'იჭერს ფასის ექსტრემალურ %-ულ გაჭიმვას EMA(21)-დან პლუს საკუთარი % Stretch მრუდის დივერგენციას მწვერვალებისა (SELL DIV) და ფსკერებისთვის (BUY DIV).',
+      concept: 'როცა ფასი EMA(21)-ს ისტორიულ 90-ე+ პერცენტილზე მეტად სცილდება, რეზინის ლენტივით იჭიმება. თუ ამ დროს ფასი ახალ პიკს აკეთებს, ხოლო თვითონ % Stretch ((Close − EMA21) / EMA21) უფრო დაბალ პიკს ტოვებს — ეს იმპულსის ამოწურვისა და შებრუნების ძლიერი სიგნალია.',
       visualAnatomy: [
-        { color: '#ef4444', label: 'TP1 / SELL DIV (წითელი)', meaning: 'TP1 = ადრეული გადაჭიმვის გაფრთხილება; SELL DIV = დადასტურებული დათვური დივერგენცია.' },
-        { color: '#10b981', label: 'DIP1 / BUY DIV (მწვანე)', meaning: 'DIP1 = ღრმა ჩამოწევა EMA21-ის ქვემოთ; BUY DIV = ხარული დივერგენცია ფსკერზე.' },
+        { color: '#ef4444', label: 'TP1 / SELL DIV (წითელი)', meaning: 'TP1 = ადრეული გადაჭიმვის გაფრთხილება; SELL DIV = ფასის HH და Stretch %-ის LH დათვური დივერგენცია.' },
+        { color: '#10b981', label: 'DIP1 / BUY DIV (მწვანე)', meaning: 'DIP1 = ღრმა ჩამოწევა EMA21-ის ქვემოთ; BUY DIV = ფასის LL და Stretch %-ის HL ხარული დივერგენცია.' },
         { color: '#f59e0b', label: 'Stretch Glow', meaning: 'ზონის მსუბუქი ნათება, როცა დაშორება EMA21-დან ექსტრემალურ პერცენტილს აჭარბებს.' }
       ],
-      bullish: '🟢 BUY DIV სიგნალი: ფასი ღრმად არის EMA21-ის ქვემოთ, მაგრამ RSI აკეთებს Higher Low-ს.',
-      bearish: '🔴 SELL DIV სიგნალი: ფასი გადაჭიმულია EMA21-ის ზემოთ, მაგრამ RSI აკეთებს Lower High-ს.',
+      bullish: '🟢 BUY DIV სიგნალი: ფასი ღრმად არის EMA21-ის ქვემოთ (Lower Low), მაგრამ Stretch % აკეთებს Higher Low-ს.',
+      bearish: '🔴 SELL DIV სიგნალი: ფასი გადაჭიმულია EMA21-ის ზემოთ (Higher High), მაგრამ Stretch % აკეთებს Lower High-ს.',
       warning: '⚠️ ძლიერი პარაბოლური რალის დროს TP1 შეიძლება ადრე გაჩნდეს — ელოდეთ SELL DIV-ს ან მინ. 12% კლების/სტრუქტურის დადასტურებას.',
-      formula: 'Stretch = (Close - EMA21) / EMA21 × 100 ≥ Historical Percentile(90%) + RSI(14) Divergence.',
+      formula: 'Stretch % = (Close - EMA21) / EMA21 × 100 ≥ Historical Percentile(90%) + Price vs Stretch % Divergence.',
       paramsGuide: [
         { name: 'Signal Mode', desc: 'ორივე (Top & Bottom), მხოლოდ SELL, ან მხოლოდ BUY.' },
         { name: 'Extreme Percentile (60–99%)', desc: 'რამდენად იშვიათი უნდა იყოს გაჭიმვა (90% = მხოლოდ ტოპ 10% ექსტრემუმი).' },
@@ -380,18 +380,18 @@
     }),
 
     g('ind-mm-session-lock', 'MM_SESSION_LOCK', '🔒 Market Maker Session Lock (Playbook #11)', 'custom', 'Intraday Institutional', {
-      summary: 'სესიის გახსნის პირველ N წუთში აფიქსირებს Market Maker High/Low დიაპაზონს და უშვებს Sweep-Fakeout სეტაპებს.',
-      concept: 'ნიუ-იორკის ან ლონდონის სესიის გახსნის პირველ 30–60 წუთში Market Maker-ები აკეთებენ საწყის დიაპაზონს (Initial Balance). როცა ფასი ატყუებს ტრეიდერებს ამ დიაპაზონის გატეხვით და უკან ბრუნდება — ჩნდება ზუსტი 1R+ სეტაპი.',
+      summary: '17:00–17:00 NY სავაჭრო დღის ფარგლებში კაუზალურად ზომავს დღის High/Low „ჩაკეტვას“ 30/60/90 წუთის გადაუახლებლობის შემდეგ და ამოწმებს Fade სტატისტიკას.',
+      concept: 'MM Playbook #11 ამოწმებს ჰიპოთეზას: როდესაც 17:00–17:00 America/New_York სავაჭრო დღის High ან Low უძლებს 30/60/90 წუთს განახლების გარეშე, ხდება თუ არა ის 17:00 როლოვერამდე დღის ფაქტობრივი ექსტრემუმი და აქვს თუ არა საწინააღმდეგო Fade შესვლას უპირატესობა No-Wait და Random ბენჩმარკებთან შედარებით.',
       visualAnatomy: [
-        { color: '#38bdf8', label: 'Session Box (საწყისი დიაპაზონი)', meaning: 'სესიის პირველი lockMinutes წუთის მაქსიმუმი და მინიმუმი.' },
-        { color: '#10b981 / #ef4444', label: 'Entry / TP / SL ხაზები', meaning: 'დაფიქსირებული შესვლის, Stop-Loss და Target R დონეები.' }
+        { color: '#38bdf8', label: 'Asia / London / NY Windows', meaning: 'სესიური Killzone ფანჯრებისა და ექსტრემუმების დროითი განაწილება.' },
+        { color: '#10b981 / #ef4444', label: 'Lock H / Lock L & 1R Setup', meaning: 'პირველი ჩაკეტილი დღიური High/Low-ს დადასტურების ბარზე დაფიქსირებული 1-tick SL და N-R TP.' }
       ],
-      bullish: '🟢 სესიის საწყისი Low-ს ცრუ ჩატეხვა და სწრაფი დაბრუნება ბოქსის შიგნით/ზემოთ.',
-      bearish: '🔴 სესიის საწყისი High-ს ცრუ გარღვევა (Sweep) და უკან დაბრუნება.',
-      warning: '⚠️ გათვლილია ინტრადეი სესიებზე (5m / 15m) America/New_York ან სასურველ დროის ზონაში. დღიურ გრაფიკზე აზრი არ აქვს.',
-      formula: 'NY Session Initial Range (09:30 + lockMinutes) → Sweep Detection → R:R Target Projection.',
+      bullish: '🟢 LOCK L (Long Fade): დღის მიმდინარე Low გაძლო lockMinutes წუთი განახლების გარეშე (1-tick SL Low-ს ქვემოთ).',
+      bearish: '🔴 LOCK H (Short Fade): დღის მიმდინარე High გაძლო lockMinutes წუთი განახლების გარეშე (1-tick SL High-ს ზემოთ).',
+      warning: '⚠️ ეს არის ემპირიული სტატისტიკური ვალიდატორი ინტრადეი სანთლებზე (5m / 15m) America/New_York დროით; გამორიცხავს არასრულ დღეებს.',
+      formula: '17:00–17:00 NY Day + Lock Confirmation (30/60/90m Unbroken Extreme) → 1-Tick SL / Target-R Fade + Survival Rate.',
       paramsGuide: [
-        { name: 'Lock Minutes', desc: 'საწყისი დიაპაზონის ფორმირების დრო (30 ან 60 წუთი).' },
+        { name: 'Lock Minutes', desc: 'ექსტრემუმის გადაუახლებლობის კაუზალური ფანჯარა (30, 60 ან 90 წუთი).' },
         { name: 'Target R / Tick Buffer', desc: 'მიზნობრივი Risk-Reward (მაგ. 1.0R) და ბუფერი სტოპისთვის.' },
         { name: 'Timezone', desc: 'სესიის საორიენტაციო დროის ზონა (ნაგულისხმევი America/New_York).' }
       ],
@@ -796,11 +796,11 @@
       summary: 'ბიტკოინის ჰალვინგების თარიღებზე დაფუძნებული დროითი ზონები: DCA დაგროვების და Profit-Taking ფანჯრები.',
       concept: 'ისტორიულად BTC აღწევს ციკლის პიკს ჰალვინგიდან ~40–80 კვირაში, ხოლო საუკეთესო დაგროვების ფანჯარა იწყება ~135-ე კვირას (ან Bear ფსკერზე).',
       visualAnatomy: [
-        { color: '#10b981', label: 'მწვანე ზონა (DCA Window)', meaning: 'ისტორიული დაგროვების ფანჯარა ჰალვინგის წინ/ფსკერზე.' },
-        { color: '#ef4444', label: 'წითელი/ოქროსფერი ზონა (Profit Window)', meaning: 'პოსტ-ჰალვინგური 40–80 კვირის გაყიდვის ფანჯარა.' }
+        { color: '#10b981', label: 'მწვანე ზონა (Profit Window)', meaning: 'პოსტ-ჰალვინგური 40–80 კვირის ისტორიული მოგების ფიქსაციის (Profit-Taking) ფანჯარა.' },
+        { color: '#f59e0b', label: 'ყვითელი/ქარვისფერი ზონა (DCA Window)', meaning: 'დაგროვების (DCA Accumulation) ფანჯარა ჰალვინგიდან ~135+ კვირაში / ბულ ციკლის წინ.' }
       ],
-      bullish: '🟢 ფასის შესვლა DCA დროით ზონაში.',
-      bearish: '🔴 ფასის ყოფნა 40–80 კვირის Profit-Taking ფანჯარაში მაღალ RSI-სთან ერთად.',
+      bullish: '🟢 ფასის შესვლა ყვითელ DCA დაგროვების დროით ზონაში.',
+      bearish: '🔴 ფასის ყოფნა მწვანე 40–80 კვირის Profit-Taking ფანჯარაში მაღალ RSI-სთან ერთად.',
       warning: '⚠️ ეს არის დროითი კომპასი კრიპტო ციკლებისთვის (მხოლოდ BTC/კრიპტო, მაღალ TF-ზე).',
       formula: 'Days/Weeks Since Official BTC Halving Events (2012, 2016, 2020, 2024).',
       paramsGuide: [
@@ -1242,29 +1242,29 @@
       diagramKind: 'btc_cycle'
     }),
 
-    g('ind-global-liquidity', 'GLOBAL_LIQUIDITY', 'Global Liquidity Index for Crypto', 'custom', 'Liquidity Impulse', {
-      summary: 'აფასებს ფასისა და მოცულობის აგრეგირებულ ლიკვიდურობის იმპულსსა და ცვლილების ტემპს (0–100).',
-      concept: 'ბიტკოინი და რისკ-აქტივები ყველაზე მგრძნობიარეა ლიკვიდურობის ცვლილების მიმართ. ლიკვიდურობის ზრდა უსწრებს ფასის ტრენდს.',
-      visualAnatomy: [{ color: '#10b981', label: 'Liquidity Index (20–80)', meaning: 'მზარდი ინდექსი = ლიკვიდურობის გაფართოება (Risk-On).' }],
+    g('ind-global-liquidity', 'GLOBAL_LIQUIDITY', 'Global Liquidity Index for Crypto [Synthetic Proxy]', 'custom', 'Liquidity Impulse', {
+      summary: 'SYNTHETIC PROXY: ალგორითმული პროქსი მოდელი, რომელიც ჩარტის ფასის 90-ბარიან დინამიკასა და 4-წლიან სინუსოიდალურ ციკლზე აფასებს პირობით ლიკვიდურობის იმპულსს (0–100).',
+      concept: 'ბიტკოინი და რისკ-აქტივები მგრძნობიარეა ლიკვიდურობის ცვლილების მიმართ. შენიშვნა: ეს ინდიკატორი არ იტვირთავს გარე ფედერალურ ბალანსს — ის აგებს დეტერმინისტულ ალგორითმულ პროქსის.',
+      visualAnatomy: [{ color: '#10b981', label: 'Liquidity Index (20–80)', meaning: 'მზარდი პროქსი ინდექსი = ექსპანსიური ციკლის ფაზა.' }],
       bullish: '🟢 20-ზე ქვემოდან ამობრუნება ან 50-ის ზემოთ გარღვევა.',
-      bearish: '🔴 80-ის ზემოდან ჩამოტეხვა (ლიკვიდურობის შეკუმშვა).',
-      warning: '⚠️ მაღალ TF-ზე (1D/1W) უკეთესად აჩვენებს ლიკვიდურობის ტალღებს.',
-      formula: 'ROC & SMA Composite Liquidity Expansion Score (0..100).',
+      bearish: '🔴 80-ის ზემოდან ჩამოტეხვა (პროქსი ლიკვიდურობის შეკუმშვა).',
+      warning: '⚠️ SYNTHETIC PROXY: ეფუძნება ფასის რელატიურ მასშტაბირებასა და ციკლურ ტალღას (არა რეალურ CB ბალანსს). მაღალ TF-ზე (1D/1W) გამოიყენეთ მხოლოდ ორიენტირად.',
+      formula: 'ROC & SMA Algorithmic Cycle Proxy Score (0..100).',
       paramsGuide: [{ name: 'SMA / ROC Length', desc: 'საშუალოს და ტემპის პერიოდები (14 / 14).' }],
       bestTimeframes: '1D / 1W',
       bestCombo: 'GLOBAL_M2 + GAUSSIAN',
-      style: 'Liquidity Macro',
+      style: 'Liquidity Macro (Proxy)',
       diagramKind: 'btc_cycle'
     }),
 
-    g('ind-global-m2', 'GLOBAL_M2', 'Global M2 Money Supply (10 SMA)', 'custom', 'Monetary Proxy', {
-      summary: 'გლობალური ფულის მასის (M2) გაფართოების პროქსი ინდექსი 10-პერიოდიანი SMA-ით.',
-      concept: 'როცა ცენტრალური ბანკები ზრდიან M2 ფულის მიწოდებას, ბაზრები (~95–100 დონის ზემოთ) გადადის ზრდის რეჟიმში; შემცირებისას — იწყება წნევა.',
-      visualAnatomy: [{ color: '#38bdf8', label: 'M2 Proxy & 10 SMA', meaning: '100-ის ზემოთ = ექსპანსია; <95 = შემცირება.' }],
-      bullish: '🟢 M2 ხაზი კვეთს თავის 10 SMA-ს ზემოთ.',
-      bearish: '🔴 M2 ჩამოდის 10 SMA-სა და 100-ის ქვემოთ.',
-      warning: '⚠️ გამოიყენეთ გრძელვადიანი Risk-On / Risk-Off კონტექსტისთვის.',
-      formula: 'Indexed Monetary Expansion Oscillator with 10-Period SMA.',
+    g('ind-global-m2', 'GLOBAL_M2', 'Global M2 Money Supply (10 SMA) [Synthetic Proxy]', 'custom', 'Monetary Proxy', {
+      summary: 'SYNTHETIC PROXY: გლობალური ფულის მასის (M2) დეტერმინისტული ალგორითმული პროქსი-ტრაექტორია 10-პერიოდიანი SMA-ით.',
+      concept: 'ასახავს 2017 წლიდან მოყოლებულ სინთეზურ M2 მაკრო-ექსპანსიას/შეკუმშვას და 10-პერიოდიანი SMA-ის კვეთას. შენიშვნა: არ წარმოადგენს ცენტრალური ბანკების ცოცხალ FRED API სერიას.',
+      visualAnatomy: [{ color: '#38bdf8', label: 'M2 Proxy & 10 SMA', meaning: '100-ის ზემოთ = პირობითი ექსპანსია; <95 = შეკუმშვა.' }],
+      bullish: '🟢 M2 პროქსი კვეთს თავის 10 SMA-ს ზემოთ.',
+      bearish: '🔴 M2 პროქსი ჩამოდის 10 SMA-სა და 100-ის ქვემოთ.',
+      warning: '⚠️ SYNTHETIC PROXY: სინთეზური დროითი პროქსი მრუდი (არ იყენებს გარე ცენტრალური ბანკის API-ს). რეალური მაკროსთვის იხილეთ Macro Buffett Indicator.',
+      formula: 'Deterministic Time-Indexed M2 Proxy Oscillator with 10-Period SMA.',
       paramsGuide: [{ name: 'M2 SMA Period', desc: 'ნაგულისხმევი 10.' }],
       bestTimeframes: '1D / 1W / 1M',
       bestCombo: 'MACRO_BUFFETT + BTC_CONFLUENCE',

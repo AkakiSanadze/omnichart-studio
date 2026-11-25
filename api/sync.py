@@ -10,10 +10,11 @@ import urllib.parse
 import urllib.request
 
 from api._common import (
-    MAX_BODY_BYTES,
+    MAX_GIST_RAW_BYTES,
     PayloadTooLargeError,
     _get_ssl_context,
     build_cors_headers,
+    is_valid_github_token,
     read_wsgi_body,
     wsgi_json_response,
     wsgi_method_not_allowed,
@@ -27,7 +28,7 @@ def _handle_sync_data(req_data: dict):
 
     action = req_data.get("action")
     token = req_data.get("token")
-    if not token or not isinstance(token, str) or not token.strip():
+    if not is_valid_github_token(token):
         return {"ok": False, "error": "არასწორი ტოკენი"}, 401
 
     token = token.strip()
@@ -139,8 +140,8 @@ def _handle_sync_data(req_data: dict):
                         },
                     )
                     with urllib.request.urlopen(raw_req, timeout=20, context=_get_ssl_context()) as raw_resp:
-                        raw_bytes = raw_resp.read(MAX_BODY_BYTES + 1)
-                        if len(raw_bytes) > MAX_BODY_BYTES:
+                        raw_bytes = raw_resp.read(MAX_GIST_RAW_BYTES + 1)
+                        if len(raw_bytes) > MAX_GIST_RAW_BYTES:
                             return {"ok": False, "error": "Synced gist exceeds size limit"}, 413
                         content = raw_bytes.decode("utf-8")
 

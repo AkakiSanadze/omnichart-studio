@@ -81,7 +81,10 @@ def _init_cache_db(db_path: str) -> sqlite3.Connection:
     db_dir = os.path.dirname(db_path)
     if db_dir:
         os.makedirs(db_dir, exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=15.0)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA busy_timeout=15000;")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS klines_cache (
@@ -136,21 +139,27 @@ def _fetch_binance_chunk(symbol: str, tf: str, start_ms: int, end_ms: int) -> li
         f"&symbol={urllib.parse.quote(sym)}&interval={bybit_tf}"
         f"&start={start_ms}&end={end_ms}&limit=1000"
     )
-    res = _http_get_json(b_url, timeout=12.0)
-    rows = ((res or {}).get("result") or {}).get("list") or []
-    out = []
-    for k in reversed(rows):
-        out.append((
-            sym,
-            tf,
-            int(k[0]) // 1000,
-            float(k[1]),
-            float(k[2]),
-            float(k[3]),
-            float(k[4]),
-            float(k[5]),
-        ))
-    return out
+    for attempt in range(2):
+        try:
+            res = _http_get_json(b_url, timeout=12.0)
+            rows = ((res or {}).get("result") or {}).get("list") or []
+            out = []
+            for k in reversed(rows):
+                out.append((
+                    sym,
+                    tf,
+                    int(k[0]) // 1000,
+                    float(k[1]),
+                    float(k[2]),
+                    float(k[3]),
+                    float(k[4]),
+                    float(k[5]),
+                ))
+            return out
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.4)
+    return []
 
 
 def fetch_historical_klines(
@@ -239,7 +248,7 @@ def fetch_historical_klines(
                                 """,
                                 chunk_rows,
                             )
-                            conn.commit()
+                    conn.commit()
 
         cursor = conn.execute(
             """
@@ -437,7 +446,22 @@ def analyze_mm_playbook(
     tf_min = tf_sec // 60
     tz = ZoneInfo(tz_name)
     if tick_size is None:
-        tick_size = DEFAULT_TICK_SIZE.get(symbol.upper(), 0.01)
+        if symbol.upper() in DEFAULT_TICK_SIZE:
+            tick_size = DEFAULT_TICK_SIZE[symbol.upper()]
+        elif candles:
+            mid_p = float(candles[len(candles) // 2].get("close") or 0.0)
+            if mid_p <= 0:
+                tick_size = 0.01
+            elif mid_p < 0.001:
+                tick_size = 1e-7
+            elif mid_p < 0.1:
+                tick_size = 1e-5
+            elif mid_p < 10.0:
+                tick_size = 1e-3
+            else:
+                tick_size = 0.01
+        else:
+            tick_size = 0.01
 
     sessions = {
         "Asia": (2000, 2300),
@@ -923,16 +947,18 @@ def format_markdown_report(results: dict[str, dict], comparison: list[dict]) -> 
     return "\n".join(lines)
 
 
-def _parse_date_to_ts(date_str: str | None) -> int | None:
+def _parse_date_to_ts(date_str: str | None, end_of_day: bool = False) -> int | None:
     if not date_str:
         return None
     d = dt.datetime.strptime(date_str.strip(), "%Y-%m-%d").replace(tzinfo=dt.timezone.utc)
+    if end_of_day:
+        d = d + dt.timedelta(days=1) - dt.timedelta(seconds=1)
     return int(d.timestamp())
 
 
 def run_mm_playbook_cli(args: argparse.Namespace) -> None:
-    start_ts = _parse_date_to_ts(args.start)
-    end_ts = _parse_date_to_ts(args.end)
+    start_ts = _parse_date_to_ts(args.start, end_of_day=False)
+    end_ts = _parse_date_to_ts(args.end, end_of_day=True)
     symbols = [s.strip().upper() for s in (args.symbols or "").split(",") if s.strip()]
     if not symbols:
         print("Error: --symbols must contain at least one symbol (e.g. BTCUSDT)", file=sys.stderr)
@@ -958,9 +984,9 @@ def run_mm_playbook_cli(args: argparse.Namespace) -> None:
             seed=args.seed,
         )
 
-    btc_res = results.get("BTCUSDT") or next(iter(results.values()))
+    btc_res = results.get("BTCUSDT")
     eth_res = results.get("ETHUSDT")
-    comparison = build_validation_comparison(btc_res, eth_res) if "BTCUSDT" in results else []
+    comparison = build_validation_comparison(btc_res, eth_res) if btc_res else []
 
     if args.json:
         print(json.dumps({"results": results, "validation_comparison": comparison}, indent=2))

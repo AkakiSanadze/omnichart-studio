@@ -2,20 +2,33 @@
  * OmniChart Studio - Service Worker for PWA (Offline & Fast App Shell Loading)
  */
 
-const CACHE_NAME = 'omnichart-pwa-v68';
-const API_CACHE_NAME = 'omnichart-api-v68';
+const CACHE_NAME = 'omnichart-pwa-v69';
+const API_CACHE_NAME = 'omnichart-api-v69';
 const API_CACHE_MAX_ENTRIES = 80;
 const STATIC_ASSETS = [
   '/',
   '/index.html',
-  '/styles.css?v=68',
-  '/indicator_guides.js?v=68',
-  '/app.js?v=68',
-  '/chart_engine.js?v=68',
-  '/indicators_engine.js?v=68',
-  '/strategy_tester.js?v=68',
-  '/pro_features.js?v=68',
-  '/venice_ai.js?v=68',
+  '/fonts/fonts.css',
+  '/fonts/jakarta-cyrillic-ext.woff2',
+  '/fonts/jakarta-latin-ext.woff2',
+  '/fonts/jakarta-latin.woff2',
+  '/fonts/jakarta-vietnamese.woff2',
+  '/fonts/jetbrains-cyrillic-ext.woff2',
+  '/fonts/jetbrains-cyrillic.woff2',
+  '/fonts/jetbrains-greek.woff2',
+  '/fonts/jetbrains-latin-ext.woff2',
+  '/fonts/jetbrains-latin.woff2',
+  '/fonts/jetbrains-vietnamese.woff2',
+  '/styles.css?v=69',
+  '/indicator_guides.js?v=69',
+  '/app.js?v=69',
+  '/chart_engine.js?v=69',
+  '/indicators_engine.js?v=69',
+  '/strategy_tester.js?v=69',
+  '/pro_features.js?v=69',
+  '/venice_ai.js?v=69',
+  '/data/btc_lth_daily.json',
+  '/data/stock_fundamentals_snapshot.json',
   '/manifest.json',
   '/icons/icon.svg',
   '/icons/icon-192.png',
@@ -28,6 +41,7 @@ const STATIC_ASSETS = [
 const NO_CACHE_API_PREFIXES = [
   '/api/agent/',
   '/api/orderbook',
+  '/api/futures',
   '/api/status',
   '/api/backup',
   '/api/restore',
@@ -70,6 +84,7 @@ async function invalidateApiCacheForMutation(pathname) {
         (pathname.startsWith('/api/drawings') && kPath.startsWith('/api/drawings')) ||
         (pathname.startsWith('/api/workspaces') && kPath.startsWith('/api/workspaces')) ||
         (pathname.startsWith('/api/alerts') && kPath.startsWith('/api/alerts')) ||
+        (pathname.startsWith('/api/scripts') && kPath.startsWith('/api/scripts')) ||
         (pathname.startsWith('/api/datasets') && (kPath.startsWith('/api/datasets') || kPath.startsWith('/api/klines')))
       ) {
         await cache.delete(k);
@@ -149,10 +164,10 @@ self.addEventListener('fetch', (event) => {
   // 1. Navigation / HTML pages (Network First with Cache Fallback)
   if (req.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html')) {
     event.respondWith(
-      fetch(req).then((networkRes) => {
+      fetch(req, { cache: 'no-cache' }).then((networkRes) => {
         if (networkRes && networkRes.status === 200) {
           const clone = networkRes.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)));
         }
         return networkRes;
       }).catch(async () => {
@@ -177,10 +192,12 @@ self.addEventListener('fetch', (event) => {
       fetch(req).then((networkRes) => {
         if (networkRes && networkRes.status === 200) {
           const clone = networkRes.clone();
-          caches.open(API_CACHE_NAME).then(async (cache) => {
-            await cache.put(req, clone);
-            await trimCache(cache, API_CACHE_MAX_ENTRIES);
-          });
+          event.waitUntil(
+            caches.open(API_CACHE_NAME).then(async (cache) => {
+              await cache.put(req, clone);
+              await trimCache(cache, API_CACHE_MAX_ENTRIES);
+            })
+          );
         }
         return networkRes;
       }).catch(async () => {
@@ -197,15 +214,16 @@ self.addEventListener('fetch', (event) => {
     url.pathname.endsWith('.css') ||
     url.pathname.endsWith('.js') ||
     url.pathname.endsWith('.json') ||
+    url.pathname.endsWith('.woff2') ||
     url.pathname.endsWith('.png') ||
     url.pathname.endsWith('.svg') ||
     url.pathname.includes('/icons/')
   ) {
     event.respondWith(
-      fetch(req).then((networkRes) => {
+      fetch(req, { cache: 'no-cache' }).then((networkRes) => {
         if (networkRes && networkRes.status === 200) {
           const clone = networkRes.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)));
         }
         return networkRes;
       }).catch(async () => {
@@ -227,10 +245,12 @@ self.addEventListener('fetch', (event) => {
 
 self.addEventListener('push', (event) => {
   let data = {};
-  try {
-    data = event.data.json();
-  } catch (e) {
-    data = { title: 'OmniChart Studio', body: event.data ? event.data.text() : '' };
+  if (event.data) {
+    try {
+      data = event.data.json();
+    } catch (e) {
+      data = { title: 'OmniChart Studio', body: event.data.text() };
+    }
   }
   const tag = data.tag || `omnichart-alert-${Date.now()}`;
   event.waitUntil(

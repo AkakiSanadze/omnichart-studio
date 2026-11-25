@@ -7,11 +7,22 @@ import ipaddress
 import json
 import os
 import posixpath
+import re
 import ssl
 import urllib.parse
 from http import HTTPStatus
 
 MAX_BODY_BYTES = 4 * 1024 * 1024  # 4 MB (within Vercel 4.5 MB limit)
+MAX_GIST_RAW_BYTES = 10 * 1024 * 1024  # 10 MB cap for truncated Gist raw_url downloads
+_GH_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-\.]{1,255}$")
+
+
+def is_valid_github_token(token: str) -> bool:
+    """Validate that a GitHub PAT contains only safe ASCII header token characters."""
+    if not isinstance(token, str):
+        return False
+    t = token.strip()
+    return bool(t and _GH_TOKEN_RE.match(t))
 
 _CACHED_SSL_CTX = None
 
@@ -112,10 +123,12 @@ def build_cors_headers(environ: dict, allowed_methods: str, restricted: bool = F
     allow_origin = None
     vary_origin = False
 
+    allow_local_fallback = os.environ.get("VERCEL_ENV", "").strip().lower() != "production"
+
     if allowed_set:
         vary_origin = True
         norm_origin = origin.rstrip("/")
-        if norm_origin and (norm_origin in allowed_set or _is_local_origin(origin)):
+        if norm_origin and (norm_origin in allowed_set or (allow_local_fallback and _is_local_origin(origin))):
             allow_origin = origin
     elif restricted:
         vary_origin = True
@@ -125,7 +138,7 @@ def build_cors_headers(environ: dict, allowed_methods: str, restricted: bool = F
             if val:
                 derived.add((val if val.startswith("http") else f"https://{val}").rstrip("/"))
         norm_origin = origin.rstrip("/")
-        if norm_origin and (norm_origin in derived or _is_local_origin(origin)):
+        if norm_origin and (norm_origin in derived or (allow_local_fallback and _is_local_origin(origin))):
             allow_origin = origin
     else:
         allow_origin = "*"

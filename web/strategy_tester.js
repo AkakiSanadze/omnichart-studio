@@ -90,13 +90,32 @@
   }
 
   function buildCausalHtfCandles(candles, higherTF) {
+    if (Engine && typeof Engine.buildCausalHtfCandles === 'function') {
+      return Engine.buildCausalHtfCandles(candles, higherTF);
+    }
+    const raw = String(higherTF || '').trim();
+    const low = raw.toLowerCase();
     const tfSec = Engine.getTfSeconds ? Engine.getTfSeconds(higherTF) : 3600;
+    const getBucketStart = (t) => {
+      if (raw === '1M' || low === '1mo' || low === '1month') {
+        const dt = new Date(t * 1000);
+        return Math.floor(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), 1) / 1000);
+      }
+      if (raw === '3M') {
+        const dt = new Date(t * 1000);
+        return Math.floor(Date.UTC(dt.getUTCFullYear(), Math.floor(dt.getUTCMonth() / 3) * 3, 1) / 1000);
+      }
+      if (raw === '1W' || low === '1w' || low === 'w') {
+        return Math.floor((t + 259200) / 604800) * 604800 - 259200;
+      }
+      return Math.floor(t / tfSec) * tfSec;
+    };
     const buckets = [];
     let curBucket = null;
     let curBucketKey = null;
     for (let i = 0; i < candles.length; i++) {
       const c = candles[i];
-      const key = Math.floor(Number(c.time) / tfSec) * tfSec;
+      const key = getBucketStart(Number(c.time));
       if (curBucketKey !== key) {
         if (curBucket) buckets.push(curBucket);
         curBucketKey = key;
@@ -133,8 +152,8 @@
       for (const shp of res.shapes) {
         if (!shp || !Array.isArray(shp.conditions)) continue;
         const txt = String(shp.text || '').toUpperCase();
-        const hasBuy = txt.includes('BUY') || txt.includes('LONG') || txt.includes('BULL') || txt.includes('DIP') || txt.includes('DCA');
-        const hasSell = txt.includes('SELL') || txt.includes('SHORT') || txt.includes('BEAR') || txt.includes('TP') || txt.includes('PROFIT') || txt.includes('TATTOO');
+        const hasBuy = /\b(?:BUY|LONG|BULL|DIP|DCA)\b/.test(txt);
+        const hasSell = /\b(?:SELL|SHORT|BEAR|TP\d*|TAKE\s*PROFIT|PROFIT|TATTOO)\b/.test(txt);
         let isBuy = hasBuy && !hasSell;
         let isSell = hasSell && !hasBuy;
         if (!isBuy && !isSell) {
@@ -813,8 +832,9 @@
         const n = candles.length;
         const out = makeSignalArrays(n);
         const res = Engine.calculateSmartMoneyConcepts(candles, p);
-        if (!res || !res.success || !Array.isArray(res.structureEvents)) return out;
-        for (const ev of res.structureEvents) {
+        const events = Array.isArray(res?.allStructureEvents) ? res.allStructureEvents : res?.structureEvents;
+        if (!res || !res.success || !Array.isArray(events)) return out;
+        for (const ev of events) {
           if (!ev || ev.toBar == null || ev.toBar < 0 || ev.toBar >= n) continue;
           if (signalMode === 'choch_only' && ev.type !== 'CHoCH') continue;
           if (ev.side === 'BULL') out.buySignals[ev.toBar] = true;
@@ -1451,7 +1471,8 @@
       computeSignals(candles, p, _m, context) {
         const n = candles.length;
         const out = makeSignalArrays(n);
-        const ls = Engine.calculateLongShortRatio(candles, context?.futuresMetrics?.lsRatio || []);
+        const lsPoints = context?.futuresMetrics?.longShortRatio || context?.futuresMetrics?.lsRatio || [];
+        const ls = Engine.calculateLongShortRatio(candles, lsPoints, { symbol: context?.symbol });
         const ratios = ls.ratios || [];
         const lo = Number(p.lowRatio) || 0.85;
         const hi = Number(p.highRatio) || 1.6;
@@ -2123,7 +2144,7 @@
     let currentPosition = null;
     let pendingSignal = null; // { type: 'LONG' | 'SHORT' | 'CLOSE' }
 
-    function closePositionAtPrice(rawExitPrice, exitTime, reason) {
+    function closePositionAtPrice(rawExitPrice, exitTime, reason, exitBar = null) {
       if (!currentPosition) return;
       const isLong = currentPosition.side === 'LONG';
       const exitPrice = isLong ? rawExitPrice * (1 - slippageRate) : rawExitPrice * (1 + slippageRate);
@@ -2133,9 +2154,10 @@
         : (currentPosition.entryPrice - exitPrice) * currentPosition.qty;
       let netPnl = grossPnl - currentPosition.entryFee - exitFee;
       const marginUsd = currentPosition.marginUsd;
-      if (leverage > 1 && reason === 'Liquidation') {
+      const canLiquidate = leverage > 1 || (!isLong && leverage >= 1);
+      if (canLiquidate && reason === 'Liquidation') {
         netPnl = -marginUsd;
-      } else if (leverage > 1 && netPnl < -marginUsd) {
+      } else if (canLiquidate && netPnl < -marginUsd) {
         netPnl = -marginUsd;
         reason = 'Liquidation';
       }
@@ -2153,6 +2175,8 @@
         side: currentPosition.side,
         entryPrice: currentPosition.entryPrice,
         exitPrice,
+        entryBar: currentPosition.entryBar,
+        exitBar,
         entryTime: currentPosition.entryTime,
         exitTime,
         sizeUsd: Math.round(currentPosition.notionalUsd * 100) / 100,
@@ -2172,7 +2196,7 @@
       const rawEntry = Number(c.open);
       const entryPrice = isLong ? rawEntry * (1 + slippageRate) : rawEntry * (1 - slippageRate);
       const marginUsd = sizeMode === 'pct_equity'
-        ? Math.max(1, equity * Math.min(100, sizeValue) / 100)
+        ? Math.min(equity, Math.max(1, equity * Math.min(100, sizeValue) / 100))
         : Math.min(equity, sizeValue);
       const notionalUsd = marginUsd * leverage;
       const qty = notionalUsd / Math.max(1e-12, entryPrice);
@@ -2204,7 +2228,7 @@
 
       // Isolated margin liquidation price where grossPnl - entryFee - exitFee == -marginUsd
       let liqPrice = null;
-      if (leverage > 1 && qty > 0) {
+      if (qty > 0 && (leverage > 1 || (!isLong && leverage >= 1))) {
         if (isLong) {
           liqPrice = Math.max(1e-12, (entryPrice * (1 - 1 / leverage) + entryPrice * feeRate) / Math.max(1e-6, (1 - feeRate) * (1 - slippageRate)));
         } else {
@@ -2215,6 +2239,7 @@
       currentPosition = {
         side,
         entryPrice,
+        entryBar: barIdx,
         entryTime: c.time,
         qty,
         marginUsd,
@@ -2235,17 +2260,17 @@
       // 1. Execute pending signal at current bar's OPEN (zero look-ahead)
       if (pendingSignal) {
         if (pendingSignal.type === 'CLOSE' && currentPosition) {
-          closePositionAtPrice(Number(c.open), c.time, 'Signal Exit');
+          closePositionAtPrice(Number(c.open), c.time, 'Signal Exit', i);
         } else if (pendingSignal.type === 'LONG') {
           if (currentPosition && currentPosition.side === 'SHORT') {
-            closePositionAtPrice(Number(c.open), c.time, flipOnReverse ? 'Signal Flip' : 'Signal Exit');
+            closePositionAtPrice(Number(c.open), c.time, flipOnReverse ? 'Signal Flip' : 'Signal Exit', i);
             if (flipOnReverse) openPositionAtBar('LONG', i);
           } else if (!currentPosition) {
             openPositionAtBar('LONG', i);
           }
         } else if (pendingSignal.type === 'SHORT') {
           if (currentPosition && currentPosition.side === 'LONG') {
-            closePositionAtPrice(Number(c.open), c.time, flipOnReverse ? 'Signal Flip' : 'Signal Exit');
+            closePositionAtPrice(Number(c.open), c.time, flipOnReverse ? 'Signal Flip' : 'Signal Exit', i);
             if (flipOnReverse) openPositionAtBar('SHORT', i);
           } else if (!currentPosition) {
             openPositionAtBar('SHORT', i);
@@ -2278,13 +2303,13 @@
         const stopHit = effStop !== null && ((isLong && lo <= effStop) || (!isLong && hi >= effStop));
 
         if (liqHit && (!stopHit || (isLong ? (op <= currentPosition.liqPrice || currentPosition.liqPrice > effStop) : (op >= currentPosition.liqPrice || currentPosition.liqPrice < effStop)))) {
-          closePositionAtPrice(currentPosition.liqPrice, c.time, 'Liquidation');
+          closePositionAtPrice(currentPosition.liqPrice, c.time, 'Liquidation', i);
         } else if (stopHit) {
           const fill = isLong ? Math.min(op, effStop) : Math.max(op, effStop);
-          closePositionAtPrice(fill, c.time, stopLabel);
+          closePositionAtPrice(fill, c.time, stopLabel, i);
         } else if (currentPosition.tpPrice !== null && ((isLong && hi >= currentPosition.tpPrice) || (!isLong && lo <= currentPosition.tpPrice))) {
           const fill = isLong ? Math.max(op, currentPosition.tpPrice) : Math.min(op, currentPosition.tpPrice);
-          closePositionAtPrice(fill, c.time, 'Take Profit');
+          closePositionAtPrice(fill, c.time, 'Take Profit', i);
         } else if (currentPosition.trailDistPct > 0) {
           // Advance trailing stop at bar close after surviving intra-bar stop check
           if (isLong && hi > currentPosition.bestPrice) {
@@ -2299,7 +2324,7 @@
 
       // 3. Force close at end of test dataset
       if (i === endIdx && currentPosition) {
-        closePositionAtPrice(Number(c.close), c.time, 'End of Dataset');
+        closePositionAtPrice(Number(c.close), c.time, 'End of Dataset', i);
       }
 
       // 4. Evaluate signals on bar close for next bar's open
@@ -2505,7 +2530,7 @@
   }
 
   function _runSingleSweepStep(baseConfig, candles, preCtx, paramName, val) {
-    const cfg = JSON.parse(JSON.stringify(baseConfig));
+    const cfg = structuredClone(baseConfig);
     if (paramName === 'slValue' || paramName === 'tpValue' || paramName === 'trailingStopPct') {
       cfg[paramName] = val;
       if (paramName === 'slValue' && cfg.slMode === 'off') cfg.slMode = 'pct';
@@ -2556,8 +2581,11 @@
       return { success: false, error: 'Invalid optimization range' };
     }
     const preCtx = _prepareSweepContext(baseConfig, candles, context, paramName);
-    if (baseConfig.strategyId === 'current_editor' && (paramName === 'slValue' || paramName === 'tpValue' || paramName === 'trailingStopPct')) {
-      const sig = await evaluateIndicatorSignalsAsync('current_editor', candles, baseConfig.params || {}, null, preCtx);
+    const sid = String(baseConfig.strategyId || '');
+    const isCustomScript = sid === 'current_editor' || sid.startsWith('CUSTOM:');
+    const isRiskParam = paramName === 'slValue' || paramName === 'tpValue' || paramName === 'trailingStopPct';
+    if (isCustomScript && isRiskParam) {
+      const sig = await evaluateIndicatorSignalsAsync(sid, candles, baseConfig.params || {}, baseConfig.signalMode || null, preCtx);
       if (sig && sig.error) return { success: false, error: sig.error };
       preCtx._precomputedSignals = sig;
     }
@@ -2567,8 +2595,20 @@
       if (typeof opts.isCancelled === 'function' && opts.isCancelled()) break;
       const endChunk = Math.min(i + chunkSize, values.length);
       for (let k = i; k < endChunk; k++) {
-        const row = _runSingleSweepStep(baseConfig, candles, preCtx, paramName, values[k]);
-        if (row) results.push(row);
+        if (isCustomScript && !isRiskParam) {
+          if (typeof opts.isCancelled === 'function' && opts.isCancelled()) break;
+          const cfg = structuredClone(baseConfig);
+          cfg.params = cfg.params || {};
+          cfg.params[paramName] = values[k];
+          const stepCtx = Object.assign({}, preCtx, { _precomputedSignals: null });
+          const sig = await evaluateIndicatorSignalsAsync(sid, candles, cfg.params, cfg.signalMode || null, stepCtx);
+          if (sig && sig.error) continue;
+          const row = _runSingleSweepStep(cfg, candles, Object.assign(stepCtx, { _precomputedSignals: sig }), paramName, values[k]);
+          if (row) results.push(row);
+        } else {
+          const row = _runSingleSweepStep(baseConfig, candles, preCtx, paramName, values[k]);
+          if (row) results.push(row);
+        }
       }
       if (typeof opts.onProgress === 'function') opts.onProgress(endChunk, values.length);
       await new Promise(r => setTimeout(r, 0));

@@ -26,7 +26,7 @@ if _BASE_DIR not in sys.path:
     sys.path.insert(0, _BASE_DIR)
 
 import backend.database as _db
-from backend.database import get_custom_dataset, get_custom_dataset_symbols, get_custom_datasets_batch, get_watchlist
+from backend.database import get_custom_dataset, get_custom_dataset_symbols, get_custom_datasets_batch, get_watchlist, normalize_symbol
 from api._common import _get_ssl_context
 from api.onchain import (
     _fetch_live_bgeometrics as _api_fetch_live_bgeometrics,
@@ -319,23 +319,80 @@ def fetch_yahoo_klines(symbol: str, interval: str = "1h", limit: int = 500, end_
     return candles[-lim:]
 
 
-def fetch_geckoterminal_klines(network: str, pool_address: str, interval: str = "1h", limit: int = 500) -> list:
+def fetch_binance_futures_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: int = None) -> list:
+    sym = symbol.upper().strip()
+    tf = BINANCE_INTERVALS.get(interval, "1h")
+    lim = max(1, min(int(limit), 1000))
+    req_lim_base = max(10, lim)
+    if interval in ("5d", "5D"):
+        req_lim = min(req_lim_base * 5, 1000)
+    elif interval in ("45m", "3h"):
+        req_lim = min(req_lim_base * 3, 1000)
+    elif interval in ("2w", "2W"):
+        req_lim = min(req_lim_base * 2, 1000)
+    elif interval in ("3M", "6M", "1y", "1Y"):
+        req_lim = 1000
+    else:
+        req_lim = req_lim_base
+
+    url = f"https://fapi.binance.com/fapi/v1/klines?symbol={urllib.parse.quote(sym)}&interval={tf}&limit={req_lim}"
+    if end_time:
+        millis = int(end_time) * 1000 if int(end_time) < 1e11 else int(end_time)
+        url += f"&endTime={millis}"
+    raw = _http_get_json(url, timeout=6.0)
+    candles = []
+    for k in raw:
+        candles.append({
+            "time": int(k[0]) // 1000,
+            "open": float(k[1]),
+            "high": float(k[2]),
+            "low": float(k[3]),
+            "close": float(k[4]),
+            "volume": float(k[5])
+        })
+    candles = aggregate_candles(candles, interval)
+    return candles[-lim:]
+
+
+def _crypto_to_yahoo_symbol(sym: str) -> str:
+    s = (sym or "").upper().strip()
+    for quote in ("USDT", "USDC", "BUSD", "FDUSD"):
+        if s.endswith(quote) and len(s) > len(quote):
+            return f"{s[:-len(quote)]}-USD"
+    if s.endswith("BTC") and len(s) > 3:
+        return f"{s[:-3]}-BTC"
+    return s
+
+
+def fetch_geckoterminal_klines(network: str, pool_address: str, interval: str = "1h", limit: int = 500, end_time: int = None) -> list:
     """Fetch real OHLCV candles from CoinGecko / GeckoTerminal DEX API."""
     lim = max(1, min(int(limit), 1000))
     timeframe, agg = _GECKO_TF_MAP.get(interval, ("hour", 1))
-    cache_key = f"gt_klines:{network}:{pool_address}:{interval}:{timeframe}:{agg}:{lim}"
+    et_sec = None
+    if end_time is not None:
+        try:
+            et_v = int(float(end_time))
+            et_sec = et_v // 1000 if et_v > 100000000000 else et_v
+        except (ValueError, TypeError):
+            et_sec = None
+    cache_key = f"gt_klines:{network}:{pool_address}:{interval}:{timeframe}:{agg}:{lim}:{et_sec or ''}"
     cached = _cache_get(cache_key, 12.0)
     if cached:
         return cached
 
     req_limit = min(max(20, lim * 2), 1000)
     url = f"https://api.geckoterminal.com/api/v2/networks/{network}/pools/{pool_address}/ohlcv/{timeframe}?aggregate={agg}&limit={req_limit}"
+    if et_sec is not None:
+        url += f"&before_timestamp={et_sec}"
     res = _http_get_json(url, timeout=7.0)
     bars = (((res or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
     candles = []
     for b in reversed(bars):
+        t_val = int(b[0])
+        if et_sec is not None and t_val > et_sec:
+            continue
         candles.append({
-            "time": int(b[0]),
+            "time": t_val,
             "open": float(b[1]),
             "high": float(b[2]),
             "low": float(b[3]),
@@ -437,8 +494,8 @@ def _get_custom_symbols_cached(db_path: str = None) -> set:
 
 
 def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: int = None, db_path: str = None) -> dict:
-    raw_sym = symbol.upper().strip()
-    sym = SYMBOL_ALIASES.get(raw_sym, raw_sym)
+    norm_sym = normalize_symbol(symbol)
+    sym = SYMBOL_ALIASES.get(norm_sym.upper(), norm_sym) if ":" not in norm_sym else norm_sym
     tf = interval.strip() if interval else "1h"
     lim = max(1, min(int(limit), 1000))
 
@@ -489,7 +546,7 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: in
             except Exception:
                 pass
         try:
-            candles = fetch_geckoterminal_klines(cfg["network"], cfg["pool_address"], tf, lim)
+            candles = fetch_geckoterminal_klines(cfg["network"], cfg["pool_address"], tf, lim, end_time=end_time_sec)
             if isinstance(candles, list):
                 dex_provider_ok = True
                 dex_last_source = dex_last_source or "GECKOTERMINAL"
@@ -539,9 +596,19 @@ def get_klines(symbol: str, interval: str = "1h", limit: int = 500, end_time: in
                 return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BYBIT", "candles": candles})
         except Exception:
             pass
-        # Crypto fallback to Yahoo (e.g. BTC-USD style if ever passed)
         try:
-            candles = fetch_yahoo_klines(sym, tf, lim, end_time=end_time_sec)
+            candles = fetch_binance_futures_klines(sym, tf, lim, end_time=end_time_sec)
+            if isinstance(candles, list):
+                any_provider_ok = True
+                last_ok_source = last_ok_source or "BINANCE_FUTURES"
+            if candles:
+                return _cache_set(cache_key, {"symbol": sym, "interval": tf, "source": "BINANCE_FUTURES", "candles": candles})
+        except Exception:
+            pass
+        # Crypto fallback to Yahoo (convert BTCUSDT -> BTC-USD)
+        try:
+            yf_sym = _crypto_to_yahoo_symbol(sym)
+            candles = fetch_yahoo_klines(yf_sym, tf, lim, end_time=end_time_sec)
             if isinstance(candles, list):
                 any_provider_ok = True
                 last_ok_source = last_ok_source or "YAHOO"
@@ -644,8 +711,8 @@ def _fetch_futures_depth_walls(sym: str):
 
 
 def get_orderbook_walls(symbol: str = "BTCUSDT", limit: int = 1000) -> dict:
-    raw_sym = (symbol or "BTCUSDT").upper().strip()
-    sym = SYMBOL_ALIASES.get(raw_sym, raw_sym)
+    norm_sym = normalize_symbol(symbol or "BTCUSDT") or "BTCUSDT"
+    sym = SYMBOL_ALIASES.get(norm_sym.upper(), norm_sym) if ":" not in norm_sym else norm_sym
     lim = max(1, min(int(limit), 1000))
     cache_key = f"ob:{sym}:{lim}"
     cached = _cache_get(cache_key, _CACHE_TTL["orderbook"])
@@ -777,40 +844,6 @@ def _analyze_orderbook(symbol: str, bids: list, asks: list, source: str = "BINAN
 
 
 # --- 3. Watchlist Live Tickers ---
-
-def _fetch_yahoo_single_quote(symbol: str) -> dict:
-    sym = symbol.upper().strip()
-    try:
-        url = (
-            f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}"
-            f"?interval=1d&range=1d&includePrePost=false"
-        )
-        data = _http_get_json(url, timeout=5.0)
-        res_list = (data.get("chart") or {}).get("result") or []
-        if not res_list:
-            return {"symbol": sym, "price": None, "changePct": None, "high24h": None, "low24h": None, "volume24h": None}
-        meta = res_list[0].get("meta") or {}
-        price = meta.get("regularMarketPrice")
-        prev = meta.get("chartPreviousClose") or meta.get("previousClose")
-        if price is None:
-            quote_obj = ((res_list[0].get("indicators") or {}).get("quote") or [{}])[0] or {}
-            valid_closes = [c for c in (quote_obj.get("close") or []) if c is not None]
-            price = valid_closes[-1] if valid_closes else None
-        p = round(float(price), 4) if price is not None else None
-        chg = 0.0
-        if p is not None and prev and float(prev) > 0:
-            chg = round(((p - float(prev)) / float(prev) * 100.0), 2)
-        return {
-            "symbol": sym,
-            "price": p,
-            "changePct": chg,
-            "high24h": meta.get("regularMarketDayHigh"),
-            "low24h": meta.get("regularMarketDayLow"),
-            "volume24h": meta.get("regularMarketVolume")
-        }
-    except Exception:
-        return {"symbol": sym, "price": None, "changePct": None, "high24h": None, "low24h": None, "volume24h": None}
-
 
 def _fetch_bybit_single_quote(symbol: str = "VVVUSDT") -> dict:
     sym = symbol.upper().strip()
@@ -994,10 +1027,12 @@ def get_watchlist_tickers(db_path: str = None) -> list:
         except Exception:
             pass
 
-    # Single batched SQLite query for any unmatched symbols that might be custom datasets
+    # Single batched SQLite query ONLY for unmatched symbols that actually have custom datasets
+    custom_syms_set = _get_custom_symbols_cached(db_path=db_path)
     unmatched_syms = [
         item["symbol"] for item in wl
-        if item["symbol"] not in binance_map
+        if item["symbol"] in custom_syms_set
+        and item["symbol"] not in binance_map
         and item["symbol"] not in dex_crypto_map
         and item["symbol"] not in yahoo_map
         and item["symbol"] not in pred_map
@@ -1365,16 +1400,17 @@ def _load_snapshot_btc_lth_daily():
     return None
 
 
-def get_btc_lth_inflation(force_refresh: bool = False, smooth_days: int = 365, db_path: str = None, allow_snapshot: bool = True) -> dict:
+def get_btc_lth_inflation(force_refresh: bool = False, smooth_days: int = 365, db_path: str = None, allow_snapshot: bool = True, nominal_sma_days: int = 7) -> dict:
     """Return cached or freshly fetched BTC Long-Term Holder Market Inflation Rate daily dataset."""
     smooth_w = max(7, min(730, int(smooth_days or 365)))
+    nom_w = max(1, min(90, int(nominal_sma_days or 7)))
     mem_key = f"btc_lth_raw_v1:{db_path or 'default'}"
 
     now_ts = int(time.time())
     if not force_refresh:
         mem_cached = _cache_get(mem_key, ttl=300.0)
         if mem_cached and mem_cached.get("points"):
-            computed = compute_btc_lth_inflation_metrics(mem_cached["points"], smooth_days=smooth_w)
+            computed = compute_btc_lth_inflation_metrics(mem_cached["points"], smooth_days=smooth_w, nominal_sma_days=nom_w)
             return {
                 "ok": True,
                 "symbol": "BTC",
@@ -1395,7 +1431,7 @@ def get_btc_lth_inflation(force_refresh: bool = False, smooth_days: int = 365, d
             if pts and age < _ONCHAIN_LTH_TTL_SEC:
                 entry = {"points": pts, "source": "BGEOMETRICS_CACHE", "stale": False, "updatedAt": db_cached["updatedTs"]}
                 _cache_set(mem_key, entry)
-                computed = compute_btc_lth_inflation_metrics(pts, smooth_days=smooth_w)
+                computed = compute_btc_lth_inflation_metrics(pts, smooth_days=smooth_w, nominal_sma_days=nom_w)
                 return {
                     "ok": True,
                     "symbol": "BTC",
@@ -1419,7 +1455,7 @@ def get_btc_lth_inflation(force_refresh: bool = False, smooth_days: int = 365, d
             )
             entry = {"points": fresh_pts, "source": "BGEOMETRICS", "stale": False, "updatedAt": now_ts}
             _cache_set(mem_key, entry)
-            computed = compute_btc_lth_inflation_metrics(fresh_pts, smooth_days=smooth_w)
+            computed = compute_btc_lth_inflation_metrics(fresh_pts, smooth_days=smooth_w, nominal_sma_days=nom_w)
             return {
                 "ok": True,
                 "symbol": "BTC",
@@ -1436,7 +1472,7 @@ def get_btc_lth_inflation(force_refresh: bool = False, smooth_days: int = 365, d
                 stale_pts = db_cached["payload"]["points"]
                 entry = {"points": stale_pts, "source": "BGEOMETRICS_STALE_CACHE", "stale": True, "updatedAt": db_cached["updatedTs"]}
                 _cache_set(mem_key, entry)
-                computed = compute_btc_lth_inflation_metrics(stale_pts, smooth_days=smooth_w)
+                computed = compute_btc_lth_inflation_metrics(stale_pts, smooth_days=smooth_w, nominal_sma_days=nom_w)
                 return {
                     "ok": True,
                     "symbol": "BTC",
@@ -1455,7 +1491,7 @@ def get_btc_lth_inflation(force_refresh: bool = False, smooth_days: int = 365, d
                     snap_pts = snap["points"]
                     entry = {"points": snap_pts, "source": "BGEOMETRICS_SNAPSHOT", "stale": True, "updatedAt": snap["updatedAt"]}
                     _cache_set(mem_key, entry)
-                    computed = compute_btc_lth_inflation_metrics(snap_pts, smooth_days=smooth_w)
+                    computed = compute_btc_lth_inflation_metrics(snap_pts, smooth_days=smooth_w, nominal_sma_days=nom_w)
                     return {
                         "ok": True,
                         "symbol": "BTC",
@@ -1516,7 +1552,7 @@ def get_stock_fundamentals(
                 return res
 
         try:
-            fresh = _yf_get_stock_fundamentals(sym, force_refresh=force_refresh)
+            fresh = _yf_get_stock_fundamentals(sym, force_refresh=force_refresh, allow_snapshot=False)
             if fresh.get("ok") and fresh.get("source") not in ("UNAVAILABLE",):
                 if fresh.get("isEquity") and not fresh.get("stale"):
                     _db.set_onchain_cache(
@@ -1590,7 +1626,7 @@ def get_macro_buffett_indicator(
                 return res
 
         try:
-            fresh = _yf_get_macro_buffett(force_refresh=force_refresh)
+            fresh = _yf_get_macro_buffett(force_refresh=force_refresh, allow_snapshot=False)
             if fresh.get("ok") and fresh.get("points"):
                 if not fresh.get("stale"):
                     _db.set_onchain_cache(

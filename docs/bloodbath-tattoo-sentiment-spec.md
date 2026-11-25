@@ -2,9 +2,9 @@
 
 ## Overview
 Adds the **Bloodbath & Tattoo Sentiment Index (`SENTIMENT_EXTREME`)** to OmniChart Studio:
-a 5-pillar contrarian extreme sentiment oscillator (`0 – 100`) designed to pinpoint:
-1. **🩸 Bloodbath / Capitulation (`≤ 15`)**: Panic selling climax, statistical dislocation ($Z < -2.2\sigma$), and volume/volatility shock with lower-wick absorption or momentum reversal hook.
-2. **💀 Tattoo Euphoria (`≥ 85`)**: Parabolic mania, multi-oscillator saturation, extreme stretch from averages ($Z > +2.2\sigma$) with upper-wick rejection or momentum rollover hook.
+a 4-pillar contrarian extreme sentiment oscillator (`0 – 100`) — augmented with live/synthetic derivatives confirmation (Funding Rate + Long/Short Ratio) — designed to pinpoint:
+1. **🩸 Bloodbath / Capitulation (`≤ 15`)**: Panic selling climax, statistical dislocation ($Z < -2.2\sigma$), and volume/volatility shock with lower-wick absorption or momentum reversal hook (thresholds: `<= 15` default production trigger, with `< 30` fear accumulation band).
+2. **💀 Tattoo Euphoria (`≥ 85`)**: Parabolic mania, multi-oscillator saturation, extreme stretch from averages ($Z > +2.2\sigma$) with upper-wick rejection or momentum rollover hook (thresholds: `>= 85` default production trigger, with `> 70` greed warning band).
 
 ## Architecture
 - Sub-pane 0–100 oscillator with 5 colored sentiment tiers:

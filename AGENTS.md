@@ -89,8 +89,8 @@ When the user has OmniChart Studio open in their browser (`http://127.0.0.1:8788
 ./omnichart trade list --status OPEN
 ./omnichart trade list --status CLOSED --json
 
-# Open a new paper trade (Market or Limit with SL and TP)
-./omnichart trade open --symbol BTCUSDT --side BUY --size 1000 --entry 80200 --sl 78500 --tp 84000
+# Open a new paper trade (MARKET, LIMIT, STOP, or STOP_LIMIT with optional SL and TP)
+./omnichart trade open --symbol BTCUSDT --side BUY --size 1000 --order-type LIMIT --entry 80200 --sl 78500 --tp 84000
 ./omnichart trade open --symbol SOLUSDT --side SELL --size 500 --order-type MARKET
 
 # Close an open trade by ID
@@ -108,8 +108,8 @@ When the user has OmniChart Studio open in their browser (`http://127.0.0.1:8788
 # List all active alerts
 ./omnichart alert list
 
-# Add new alert (PRICE_CROSS, CROSS_ABOVE, CROSS_BELOW, RSI_ABOVE, MM_LOCK_HIGH, etc., optional --tf and --repeat)
-./omnichart alert add --symbol BTCUSDT --condition PRICE_CROSS --price 85000 --tf 1h --repeat REPEAT --message "BTC 85k Breakout"
+# Add new alert (PRICE_CROSS, CROSS_ABOVE, CROSS_BELOW, RSI_ABOVE, RSI_BELOW, MM_LOCK_HIGH, MM_LOCK_LOW, etc., optional --tf and --repeat)
+./omnichart alert add --symbol BTCUSDT --condition CROSS_ABOVE --price 85000 --tf 1h --repeat REPEAT --message "BTC 85k Breakout"
 
 # Delete alert by ID
 ./omnichart alert delete --id 1
@@ -133,6 +133,6 @@ export VENICE_API_KEY="vapi_..."
 ## 🔒 Security & Architecture Rules for Agents
 - **Local API Key Isolation**: Venice API keys reside **only** on the user's client machine (`__venice_local_api_key` in `localStorage` or `__venice_session_api_key` in `sessionStorage`). They are **never** included in cloud backups, GitHub Gist sync payloads, or committed repository files.
 - **Cloud Sync Privacy Guard**: GitHub Gist Cloud Sync (`setupCloudSync`) filters secret-like storage keys (`SECRET_KEY_RE`), supports session-only GitHub PATs (`#sync-session-only` in `sessionStorage`), excludes `ocs.ai_chat_history` by default unless the user opts in via `#sync-include-ai-history`, performs `updated_at` conflict detection + `__sqliteBackup ↔ ocs.*` bidirectional sync, and preserves `ocs.sync_gist_id` on `404`.
-- **Python stdlib only**: Any additions to `backend/` and `api/` must use standard Python 3.12 libraries. No third-party pip dependencies required to start the app or run tests.
+- **Python stdlib only**: Any additions to `backend/` and `api/` must use standard Python 3.12 libraries. No third-party pip dependencies are required to start the local server (`./start_server.sh`) or run tests (`requirements.txt` lists `pywebpush==2.0.1` solely as an optional Vercel serverless Web Push dependency).
 - **Worker-Sandboxed Script Execution**: Custom Pine/JS indicators in the browser execute via `IndicatorsEngine.runCustomScriptAsync` inside an isolated Blob Web Worker with a timeout; `IndicatorsEngine.runCustomScript` freezes candle inputs for synchronous/Node contexts.
 - **Browser State Synchronization & Hotkeys**: Whenever a command is issued via `./omnichart chart ...`, the bridge persists state to SQLite *and* queues a command for the browser poller (`/api/agent/poll`, including immediate `visibilitychange` polls and `SET_CHART_TYPE` `VOLUME`/`all` support). Desktop UI supports collapsible right sidebar (`#btn-toggle-sidebar` / `Alt+B`) and non-conflicting `Alt+<key>` drawing shortcuts.

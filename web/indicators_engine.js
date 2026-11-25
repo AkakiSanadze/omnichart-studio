@@ -24,12 +24,18 @@ const IndicatorsEngine = (function () {
   function getOHLC4(candles) { return candles.map(c => (c.open + c.high + c.low + c.close) / 4); }
 
   // --- 1. Basic Moving Averages ---
+  function _normPeriod(period) {
+    const p = Math.floor(Number(period));
+    return (Number.isFinite(p) && p > 0) ? p : 0;
+  }
+
   function sma(series, period) {
     if (!series || !series.length) return [];
     const n = series.length;
     const res = new Array(n).fill(null);
-    if (period <= 0) return res;
-    const buffer = new Float64Array(period);
+    const p = _normPeriod(period);
+    if (p <= 0) return res;
+    const buffer = new Float64Array(p);
     let bufIndex = 0;
     let validCount = 0;
     let sum = 0;
@@ -41,7 +47,7 @@ const IndicatorsEngine = (function () {
         sum = 0;
         continue;
       }
-      if (validCount < period) {
+      if (validCount < p) {
         buffer[bufIndex] = v;
         sum += v;
         validCount++;
@@ -49,9 +55,9 @@ const IndicatorsEngine = (function () {
         sum += v - buffer[bufIndex];
         buffer[bufIndex] = v;
       }
-      bufIndex = (bufIndex + 1) % period;
-      if (validCount === period) {
-        res[i] = sum / period;
+      bufIndex = (bufIndex + 1) % p;
+      if (validCount === p) {
+        res[i] = sum / p;
       }
     }
     return res;
@@ -61,8 +67,9 @@ const IndicatorsEngine = (function () {
     if (!series || !series.length) return [];
     const n = series.length;
     const res = new Array(n).fill(null);
-    if (period <= 0) return res;
-    const k = 2 / (period + 1);
+    const p = _normPeriod(period);
+    if (p <= 0) return res;
+    const k = 2 / (p + 1);
     let prevEma = null;
 
     // Find first valid window for seed
@@ -73,10 +80,10 @@ const IndicatorsEngine = (function () {
       if (v === null || v === undefined || isNaN(v)) continue;
       sum += v;
       count++;
-      if (count === period) {
-        prevEma = sum / period;
+      if (count === p) {
+        prevEma = sum / p;
         res[i] = prevEma;
-      } else if (count > period) {
+      } else if (count > p) {
         prevEma = (v - prevEma) * k + prevEma;
         res[i] = prevEma;
       }
@@ -88,8 +95,9 @@ const IndicatorsEngine = (function () {
     if (!series || !series.length) return [];
     const n = series.length;
     const res = new Array(n).fill(null);
-    if (!period || period <= 0) return res;
-    const denom = (period * (period + 1)) / 2;
+    const p = _normPeriod(period);
+    if (p <= 0) return res;
+    const denom = (p * (p + 1)) / 2;
     let plainSum = 0;
     let weightedSum = 0;
     let validCount = 0;
@@ -101,16 +109,16 @@ const IndicatorsEngine = (function () {
         validCount = 0;
         continue;
       }
-      if (validCount < period) {
+      if (validCount < p) {
         validCount++;
         plainSum += v;
         weightedSum += v * validCount;
-        if (validCount === period) {
+        if (validCount === p) {
           res[i] = weightedSum / denom;
         }
       } else {
-        const drop = series[i - period];
-        weightedSum = weightedSum - plainSum + v * period;
+        const drop = series[i - p];
+        weightedSum = weightedSum - plainSum + v * p;
         plainSum = plainSum - drop + v;
         res[i] = weightedSum / denom;
       }
@@ -118,22 +126,23 @@ const IndicatorsEngine = (function () {
     return res;
   }
 
-  // Standard Deviation (O(N) sliding window with fallback variance clamp)
+  // Standard Deviation (two-pass window for numerical stability)
   function stdev(series, period) {
     if (!series || !series.length) return [];
     const n = series.length;
     const res = new Array(n).fill(null);
-    if (!period || period <= 0) return res;
-    const ma = sma(series, period);
-    for (let i = period - 1; i < n; i++) {
+    const p = _normPeriod(period);
+    if (p <= 0) return res;
+    const ma = sma(series, p);
+    for (let i = p - 1; i < n; i++) {
       const avg = ma[i];
       if (avg === null) continue;
       let varianceSum = 0;
-      for (let j = 0; j < period; j++) {
+      for (let j = 0; j < p; j++) {
         const diff = series[i - j] - avg;
         varianceSum += diff * diff;
       }
-      res[i] = Math.sqrt(varianceSum / period);
+      res[i] = Math.sqrt(varianceSum / p);
     }
     return res;
   }
@@ -142,16 +151,17 @@ const IndicatorsEngine = (function () {
     if (!series || !series.length) return [];
     const n = series.length;
     const res = new Array(n).fill(null);
-    if (!len || len <= 0) return res;
+    const p = _normPeriod(len);
+    if (p <= 0) return res;
     const deque = [];
     for (let i = 0; i < n; i++) {
-      while (deque.length > 0 && deque[0] <= i - len) deque.shift();
+      while (deque.length > 0 && deque[0] <= i - p) deque.shift();
       const v = series[i];
       if (v !== null && v !== undefined && !isNaN(v)) {
         while (deque.length > 0 && series[deque[deque.length - 1]] <= v) deque.pop();
         deque.push(i);
       }
-      if (i >= len - 1 && deque.length > 0) {
+      if (i >= p - 1 && deque.length > 0) {
         res[i] = series[deque[0]];
       }
     }
@@ -162,16 +172,17 @@ const IndicatorsEngine = (function () {
     if (!series || !series.length) return [];
     const n = series.length;
     const res = new Array(n).fill(null);
-    if (!len || len <= 0) return res;
+    const p = _normPeriod(len);
+    if (p <= 0) return res;
     const deque = [];
     for (let i = 0; i < n; i++) {
-      while (deque.length > 0 && deque[0] <= i - len) deque.shift();
+      while (deque.length > 0 && deque[0] <= i - p) deque.shift();
       const v = series[i];
       if (v !== null && v !== undefined && !isNaN(v)) {
         while (deque.length > 0 && series[deque[deque.length - 1]] >= v) deque.pop();
         deque.push(i);
       }
-      if (i >= len - 1 && deque.length > 0) {
+      if (i >= p - 1 && deque.length > 0) {
         res[i] = series[deque[0]];
       }
     }
@@ -179,10 +190,13 @@ const IndicatorsEngine = (function () {
   }
 
   function change(series, length = 1) {
+    if (!series || !series.length) return [];
     const res = new Array(series.length).fill(null);
-    for (let i = length; i < series.length; i++) {
+    const p = _normPeriod(length);
+    if (p <= 0) return res;
+    for (let i = p; i < series.length; i++) {
       const cur = series[i];
-      const prev = series[i - length];
+      const prev = series[i - p];
       if (cur !== null && prev !== null && !isNaN(cur) && !isNaN(prev)) {
         res[i] = cur - prev;
       }
@@ -233,17 +247,19 @@ const IndicatorsEngine = (function () {
   function stoch(src, highSeries, lowSeries, length = 14) {
     const n = src.length;
     const res = new Array(n).fill(null);
+    const p = _normPeriod(length);
+    if (p <= 0) return res;
     const highs = Array.isArray(highSeries) ? highSeries : src;
     const lows = Array.isArray(lowSeries) ? lowSeries : src;
     for (let i = 0; i < n; i++) {
-      if (i < length - 1) {
+      if (i < p - 1) {
         res[i] = null;
         continue;
       }
       let maxH = -Infinity;
       let minL = Infinity;
       let valid = true;
-      for (let j = 0; j < length; j++) {
+      for (let j = 0; j < p; j++) {
         const h = highs[i - j];
         const l = lows[i - j];
         if (h === null || l === null || isNaN(h) || isNaN(l)) {
@@ -345,20 +361,22 @@ const IndicatorsEngine = (function () {
   function correlation(s1, s2, period = 30) {
     const n = s1.length;
     const res = new Array(n).fill(null);
-    for (let i = period - 1; i < n; i++) {
+    const p = _normPeriod(period);
+    if (p <= 0) return res;
+    for (let i = p - 1; i < n; i++) {
       let sum1 = 0, sum2 = 0;
       let valid = true;
-      for (let j = 0; j < period; j++) {
+      for (let j = 0; j < p; j++) {
         const v1 = s1[i - j], v2 = s2[i - j];
         if (v1 === null || v2 === null || isNaN(v1) || isNaN(v2)) { valid = false; break; }
         sum1 += v1;
         sum2 += v2;
       }
       if (!valid) continue;
-      const mean1 = sum1 / period;
-      const mean2 = sum2 / period;
+      const mean1 = sum1 / p;
+      const mean2 = sum2 / p;
       let num = 0, den1 = 0, den2 = 0;
-      for (let j = 0; j < period; j++) {
+      for (let j = 0; j < p; j++) {
         const d1 = s1[i - j] - mean1;
         const d2 = s2[i - j] - mean2;
         num += d1 * d2;
@@ -527,17 +545,18 @@ const IndicatorsEngine = (function () {
     if (!series || !series.length) return [];
     const n = series.length;
     const res = new Array(n).fill(null);
-    if (!period || period <= 0) return res;
+    const p = _normPeriod(period);
+    if (p <= 0) return res;
 
-    // Find first contiguous block of (period + 1) valid finite values
+    // Find first contiguous block of (p + 1) valid finite values
     let runLen = 0;
     let firstValidIdx = -1;
     for (let k = 0; k < n; k++) {
       const v = series[k];
       if (v !== null && v !== undefined && !isNaN(v)) {
         runLen++;
-        if (runLen === period + 1) {
-          firstValidIdx = k - period;
+        if (runLen === p + 1) {
+          firstValidIdx = k - p;
           break;
         }
       } else {
@@ -551,7 +570,7 @@ const IndicatorsEngine = (function () {
     let gains = 0;
     let losses = 0;
     const startIdx = firstValidIdx + 1;
-    const initialEnd = firstValidIdx + period;
+    const initialEnd = firstValidIdx + p;
 
     for (let i = startIdx; i <= initialEnd; i++) {
       const diff = series[i] - series[i - 1];
@@ -559,8 +578,8 @@ const IndicatorsEngine = (function () {
       losses += diff < 0 ? -diff : 0;
     }
 
-    let avgG = gains / period;
-    let avgL = losses / period;
+    let avgG = gains / p;
+    let avgL = losses / p;
 
     if (avgL === 0) {
       res[initialEnd] = avgG === 0 ? 50 : 100;
@@ -583,8 +602,8 @@ const IndicatorsEngine = (function () {
       const l = diff < 0 ? -diff : 0;
 
       // Smoothed Wilder's method
-      avgG = (avgG * (period - 1) + g) / period;
-      avgL = (avgL * (period - 1) + l) / period;
+      avgG = (avgG * (p - 1) + g) / p;
+      avgL = (avgL * (p - 1) + l) / p;
 
       if (avgL === 0) {
         res[i] = avgG === 0 ? 50 : 100;
@@ -744,9 +763,47 @@ const IndicatorsEngine = (function () {
     };
   }
 
+  function _isRegexStart(src, slashIdx) {
+    let j = slashIdx - 1;
+    while (j >= 0 && /\s/.test(src[j])) j--;
+    if (j < 0) return true;
+    const prev = src[j];
+    if (prev === '+' || prev === '-') {
+      return !(j > 0 && src[j - 1] === prev);
+    }
+    if ('([{,;:=?!~&|^*/%<>'.includes(prev)) return true;
+    if (/[A-Za-z_$]/.test(prev)) {
+      let end = j + 1;
+      while (j >= 0 && /[A-Za-z0-9_$]/.test(src[j])) j--;
+      const word = src.slice(j + 1, end);
+      return ['return', 'throw', 'case', 'delete', 'void', 'typeof', 'in', 'instanceof', 'new', 'else', 'do', 'await', 'yield', 'of'].includes(word);
+    }
+    return false;
+  }
+
+  function _scanRegexLiteralEnd(src, slashIdx) {
+    let k = slashIdx + 1;
+    let inClass = false;
+    const len = src.length;
+    while (k < len) {
+      const ch = src[k];
+      if (ch === '\\') { k += 2; continue; }
+      if (ch === '[') { inClass = true; k++; continue; }
+      if (ch === ']' && inClass) { inClass = false; k++; continue; }
+      if (ch === '/' && !inClass) {
+        k++;
+        while (k < len && /[a-z]/i.test(src[k])) k++;
+        return k;
+      }
+      if (ch === '\n' || ch === '\r') return k;
+      k++;
+    }
+    return len;
+  }
+
   function _hasBlockedEscapeToken(code) {
     const raw = String(code || '');
-    // 1) Strip comments while preserving code, strings, and template ${...} expressions
+    // 1) Strip comments while preserving code, strings, regex literals, and template ${...} expressions
     let noComments = '';
     let i = 0;
     const n = raw.length;
@@ -762,6 +819,12 @@ const IndicatorsEngine = (function () {
         const endC = raw.indexOf('*/', i + 2);
         noComments += ' ';
         i = endC === -1 ? n : endC + 2;
+        continue;
+      }
+      if (ch === '/' && _isRegexStart(raw, i)) {
+        const rxEnd = _scanRegexLiteralEnd(raw, i);
+        noComments += raw.slice(i, rxEnd);
+        i = rxEnd;
         continue;
       }
       if (ch === '"' || ch === "'") {
@@ -785,13 +848,19 @@ const IndicatorsEngine = (function () {
       i++;
     }
 
-    // 2) Replace string literal bodies with "" while preserving template ${...} expressions
+    // 2) Replace string literal & regex literal bodies while preserving template ${...} expressions
     function stripPlainStrings(src) {
       let out = '';
       let k = 0;
       const len = src.length;
       while (k < len) {
         const c = src[k];
+        if (c === '/' && _isRegexStart(src, k)) {
+          const rxEnd = _scanRegexLiteralEnd(src, k);
+          out += '/(?:)/';
+          k = rxEnd;
+          continue;
+        }
         if (c === '"' || c === "'") {
           const q = c;
           out += '""';
@@ -845,18 +914,63 @@ const IndicatorsEngine = (function () {
       return out;
     }
 
+    // Extract decoded string literals and join concatenated adjacent literals (without concatenating bare identifiers)
+    function extractJoinedStrings(src) {
+      const decodeLit = (body) => body
+        .replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+        .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+        .replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+        .replace(/\\(["'`\\])/g, '$1');
+      let out = '';
+      let k = 0;
+      const len = src.length;
+      while (k < len) {
+        const c = src[k];
+        if (c === '/' && _isRegexStart(src, k)) {
+          k = _scanRegexLiteralEnd(src, k);
+          continue;
+        }
+        if (c === '"' || c === "'" || c === '`') {
+          let buf = '';
+          while (k < len && (src[k] === '"' || src[k] === "'" || src[k] === '`')) {
+            const q = src[k++];
+            const start = k;
+            while (k < len) {
+              if (src[k] === '\\') { k += 2; continue; }
+              if (src[k] === q) break;
+              k++;
+            }
+            buf += decodeLit(src.slice(start, k));
+            if (k < len && src[k] === q) k++;
+            let j = k;
+            while (j < len && /\s/.test(src[j])) j++;
+            if (j < len && src[j] === '+') {
+              j++;
+              while (j < len && /\s/.test(src[j])) j++;
+              if (j < len && (src[j] === '"' || src[j] === "'" || src[j] === '`')) {
+                k = j;
+                continue;
+              }
+            }
+            break;
+          }
+          out += ' ' + buf + ' ';
+          continue;
+        }
+        k++;
+      }
+      return out;
+    }
+
     const stripped = stripPlainStrings(noComments);
-    // 3) Check concatenated/escaped string literals (e.g. "const"+"ructor") and identifiers
-    const decodedStrings = noComments
-      .replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-      .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
-      .replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
-      .replace(/["'`]\s*\+\s*["'`]/g, '')
-      .replace(/["'`]/g, '');
+    const decodedStrings = extractJoinedStrings(noComments);
 
     const blockedPropRe = /\b(?:constructor|__proto__|prototype|getPrototypeOf|setPrototypeOf|defineProperty|getOwnPropertyDescriptor)\b/;
-    if (blockedPropRe.test(stripped) || /(?:constructor|__proto__|prototype|getPrototypeOf|setPrototypeOf)/.test(decodedStrings)) {
+    if (blockedPropRe.test(stripped) || /(?:constructor|__proto__|prototype|getPrototypeOf|setPrototypeOf|defineProperty|getOwnPropertyDescriptor)/.test(decodedStrings)) {
       return 'Access to constructor/__proto__/prototype is blocked in sandbox';
+    }
+    if (/\bthis\b/.test(stripped)) {
+      return 'Access to "this" is blocked in sandbox';
     }
     if (/\b(?:Reflect|eval|Function|AsyncFunction|GeneratorFunction)\b/.test(stripped)) {
       return 'Access to dynamic code execution / Reflect is blocked in sandbox';
@@ -904,6 +1018,10 @@ const IndicatorsEngine = (function () {
           if (c === '/' && s[p + 1] === '*') {
             const endC = s.indexOf('*/', p + 2);
             p = endC === -1 ? slen : endC + 2;
+            continue;
+          }
+          if (c === '/' && _isRegexStart(s, p)) {
+            p = _scanRegexLiteralEnd(s, p);
             continue;
           }
           if (c === '"' || c === "'" || c === '`') {
@@ -969,6 +1087,13 @@ const IndicatorsEngine = (function () {
           }
           out += src.slice(i, endComment + 2);
           i = endComment + 2;
+          continue;
+        }
+        // RegExp literal
+        if (ch === '/' && _isRegexStart(out, out.length)) {
+          const endRegex = _scanRegexLiteralEnd(src, i);
+          out += src.slice(i, endRegex);
+          i = endRegex;
           continue;
         }
         // Single/double quoted strings
@@ -1183,10 +1308,69 @@ const IndicatorsEngine = (function () {
     return null;
   }
 
+  function _inferTimeframeInfo(candles) {
+    if (!candles || candles.length < 2) {
+      return { period: 'D', multiplier: 1, isintraday: false, isdaily: true, isweekly: false, ismonthly: false, isminutes: false, isseconds: false };
+    }
+    const diffs = [];
+    const lim = Math.min(candles.length, 30);
+    for (let i = 1; i < lim; i++) {
+      const d = Number(candles[i].time) - Number(candles[i - 1].time);
+      if (Number.isFinite(d) && d > 0) diffs.push(d);
+    }
+    if (!diffs.length) {
+      return { period: 'D', multiplier: 1, isintraday: false, isdaily: true, isweekly: false, ismonthly: false, isminutes: false, isseconds: false };
+    }
+    diffs.sort((a, b) => a - b);
+    const med = diffs[Math.floor(diffs.length / 2)];
+    if (med >= 25 * 86400) {
+      const months = Math.max(1, Math.round(med / (30.4375 * 86400)));
+      return { period: months === 1 ? 'M' : `${months}M`, multiplier: months, isintraday: false, isdaily: false, isweekly: false, ismonthly: true, isminutes: false, isseconds: false };
+    }
+    if (med >= 6 * 86400) {
+      const weeks = Math.max(1, Math.round(med / 604800));
+      return { period: weeks === 1 ? 'W' : `${weeks}W`, multiplier: weeks, isintraday: false, isdaily: false, isweekly: true, ismonthly: false, isminutes: false, isseconds: false };
+    }
+    if (med >= 86400) {
+      const days = Math.max(1, Math.round(med / 86400));
+      return { period: days === 1 ? 'D' : `${days}D`, multiplier: days, isintraday: false, isdaily: true, isweekly: false, ismonthly: false, isminutes: false, isseconds: false };
+    }
+    const mins = Math.max(1, Math.round(med / 60));
+    return { period: String(mins), multiplier: mins, isintraday: true, isdaily: false, isweekly: false, ismonthly: false, isminutes: true, isseconds: false };
+  }
+
+  function _formatPineNumber(val, fmt) {
+    if (val === null || val === undefined || (typeof val === 'number' && !Number.isFinite(val))) return '';
+    if (typeof val !== 'number') return String(val);
+    const f = String(fmt || '').trim();
+    if (f === 'format.percent') return `${val.toFixed(2)}%`;
+    if (f === 'format.volume') {
+      const av = Math.abs(val);
+      if (av >= 1e9) return `${(val / 1e9).toFixed(2)}B`;
+      if (av >= 1e6) return `${(val / 1e6).toFixed(2)}M`;
+      if (av >= 1e3) return `${(val / 1e3).toFixed(2)}K`;
+      return Number.isInteger(val) ? String(val) : val.toFixed(2);
+    }
+    if (f === 'format.mintick') {
+      const av = Math.abs(val);
+      if (av > 0 && av < 0.01) return val.toFixed(6).replace(/\.?0+$/, '');
+      if (av > 0 && av < 1) return val.toFixed(4).replace(/\.?0+$/, '');
+      return val.toFixed(2);
+    }
+    const hashMatch = f.match(/^#*\.(#+|0+)$/);
+    if (hashMatch) {
+      return val.toFixed(hashMatch[1].length);
+    }
+    if (Number.isInteger(val)) return String(val);
+    const av = Math.abs(val);
+    if (av > 0 && av < 1) return Number(val.toFixed(6)).toString();
+    return Number(val.toFixed(4)).toString();
+  }
+
   // --- 5. Pine-Script Style Custom DSL Sandbox ---
   function runCustomScript(code, candles, params = {}, timeoutMs = 1500) {
     if (!candles || candles.length === 0) {
-      return { success: true, overlay: false, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [] };
+      return { success: true, overlay: false, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: [] };
     }
 
     const rawCode = String(code || '');
@@ -1481,17 +1665,71 @@ const IndicatorsEngine = (function () {
         delete: () => {}
       },
       request: {
-        security: (ticker, tf, expr) => 55.0
+        security: (ticker, tf, expr) => {
+          const htfTf = String(tf || '1D').trim() || '1D';
+          const htfCandles = buildCausalHtfCandles(candles, htfTf);
+          if (!htfCandles.length) return new Array(candles.length).fill(null);
+          if (typeof expr === 'function') {
+            const hCloses = getCloses(htfCandles);
+            const hCtx = {
+              candles: htfCandles,
+              close: hCloses,
+              open: getOpens(htfCandles),
+              high: getHighs(htfCandles),
+              low: getLows(htfCandles),
+              volume: getVolumes(htfCandles),
+              hl2: getHL2(htfCandles),
+              hlc3: getHLC3(htfCandles),
+              ohlc4: getOHLC4(htfCandles),
+              ta: {
+                sma: (s, l) => sma(s, l),
+                ema: (s, l) => ema(s, l),
+                rsi: (s, l = 14) => rsi(s, l),
+                highest: (s, l) => highest(s, l),
+                lowest: (s, l) => lowest(s, l)
+              }
+            };
+            const out = expr(hCtx);
+            return Array.isArray(out) ? alignHtfSeries(candles, htfCandles, out, htfTf) : out;
+          }
+          if (Array.isArray(expr)) {
+            if (expr.length === htfCandles.length) {
+              return alignHtfSeries(candles, htfCandles, expr, htfTf);
+            }
+            if (expr.length === candles.length) {
+              const hSeries = new Array(htfCandles.length).fill(null);
+              let hi = 0;
+              for (let j = 0; j < candles.length && hi < htfCandles.length; j++) {
+                const ct = Number(candles[j].time);
+                while (hi + 1 < htfCandles.length && ct >= _getBarEndTime(htfCandles[hi].time, htfTf)) {
+                  hi++;
+                }
+                if (ct >= htfCandles[hi].time && ct < _getBarEndTime(htfCandles[hi].time, htfTf)) {
+                  hSeries[hi] = expr[j];
+                }
+              }
+              return alignHtfSeries(candles, htfCandles, hSeries, htfTf);
+            }
+            return expr;
+          }
+          const key = String(expr || 'close').toLowerCase();
+          let hSeries;
+          if (key === 'rsi') hSeries = rsi(getCloses(htfCandles), 14);
+          else if (key === 'open') hSeries = getOpens(htfCandles);
+          else if (key === 'high') hSeries = getHighs(htfCandles);
+          else if (key === 'low') hSeries = getLows(htfCandles);
+          else if (key === 'volume') hSeries = getVolumes(htfCandles);
+          else if (key === 'hl2') hSeries = getHL2(htfCandles);
+          else if (key === 'hlc3') hSeries = getHLC3(htfCandles);
+          else if (key === 'ohlc4') hSeries = getOHLC4(htfCandles);
+          else hSeries = getCloses(htfCandles);
+          return alignHtfSeries(candles, htfCandles, hSeries, htfTf);
+        }
       },
-      timeframe: {
-        isdaily: true,
-        isweekly: false,
-        ismonthly: false,
-        period: 'D'
-      },
-      timestamp: (y, m, d) => Math.floor(new Date(Date.UTC(y, m - 1, d)).getTime() / 1000),
+      timeframe: _inferTimeframeInfo(candles),
+      timestamp: (y, m, d, hr = 0, mn = 0, sec = 0) => Math.floor(Date.UTC(y, m - 1, d, hr, mn, sec) / 1000),
       str: {
-        tostring: (val) => String(typeof val === 'number' ? val.toFixed(2) : val)
+        tostring: (val, fmt) => _formatPineNumber(val, fmt)
       },
 
       // Plotting outputs
@@ -1701,7 +1939,13 @@ const IndicatorsEngine = (function () {
       ].join('\n');
       const blob = new Blob([workerBootstrap], { type: 'application/javascript' });
       const blobUrl = URL.createObjectURL(blob);
-      const w = new Worker(blobUrl);
+      let w;
+      try {
+        w = new Worker(blobUrl);
+      } catch (workerErr) {
+        try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+        throw workerErr;
+      }
       _scriptWorkerBlobUrl = blobUrl;
       w.onmessage = (ev) => {
         if (_scriptWorkerBlobUrl) {
@@ -1727,7 +1971,7 @@ const IndicatorsEngine = (function () {
 
   function runCustomScriptAsync(code, candles, params = {}, timeoutMs = 1500) {
     if (!candles || candles.length === 0) {
-      return Promise.resolve({ success: true, overlay: false, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [] });
+      return Promise.resolve({ success: true, overlay: false, plots: [], hlines: [], bands: [], shapes: [], lines: [], labels: [], fills: [], bgcolors: [], alertConditions: [], buySignals: [], sellSignals: [], closeSignals: [] });
     }
     const rawCode = String(code || '');
     const trimmed = rawCode.trim();
@@ -1793,6 +2037,11 @@ const IndicatorsEngine = (function () {
     return { k, d, rsi: rsiVals };
   }
 
+  /**
+   * Computes Ichimoku Cloud components.
+   * Note: spanA/spanB are projected forward by `displacement`, whereas `lagging` (Chikou Span)
+   * is stored unshifted at the current bar index (shifted back only at draw time) to avoid future lookahead.
+   */
   function ichimoku(candles, convLen = 9, baseLen = 26, spanBLen = 52, displacement = 26) {
     const len = candles.length;
     const tenkan = new Array(len).fill(null);
@@ -1935,6 +2184,7 @@ const IndicatorsEngine = (function () {
 
   // Donchian Channels: Upper = Highest High(period), Lower = Lowest Low(period), Middle = (Upper+Lower)/2
   function donchianChannels(candles, period = 20) {
+    period = _normPeriod(period, 20);
     const upper = new Array(candles.length).fill(null);
     const lower = new Array(candles.length).fill(null);
     const middle = new Array(candles.length).fill(null);
@@ -2165,7 +2415,9 @@ const IndicatorsEngine = (function () {
     if (!Array.isArray(series) || series.length === 0) return [];
     const n = series.length;
     const res = new Array(n).fill(null);
-    if (!Number.isFinite(period) || period <= 0 || n < period) return res;
+    if (!Number.isFinite(Number(period)) || Number(period) <= 0) return res;
+    period = _normPeriod(period, 14);
+    if (n < period) return res;
 
     let count = 0;
     let sum = 0;
@@ -2198,6 +2450,7 @@ const IndicatorsEngine = (function () {
 
   // ADX / DMI (Average Directional Index - Wilder's RMA)
   function adx(candles, period = 14) {
+    period = _normPeriod(period, 14);
     const n = candles.length;
     const plusDI = new Array(n).fill(null);
     const minusDI = new Array(n).fill(null);
@@ -2253,6 +2506,7 @@ const IndicatorsEngine = (function () {
 
   // CCI (Commodity Channel Index)
   function cci(candles, period = 20) {
+    period = _normPeriod(period, 20);
     const res = new Array(candles.length).fill(null);
     const tp = candles.map(c => (c.high + c.low + c.close) / 3);
     const tpSma = sma(tp, period);
@@ -2272,6 +2526,7 @@ const IndicatorsEngine = (function () {
 
   // Williams %R
   function williamsR(candles, period = 14) {
+    period = _normPeriod(period, 14);
     const res = new Array(candles.length).fill(null);
     for (let i = period - 1; i < candles.length; i++) {
       let maxH = -Infinity;
@@ -2289,6 +2544,7 @@ const IndicatorsEngine = (function () {
 
   // MFI (Money Flow Index)
   function mfi(candles, period = 14) {
+    period = _normPeriod(period, 14);
     const res = new Array(candles.length).fill(null);
     const tp = candles.map(c => (c.high + c.low + c.close) / 3);
 
@@ -2329,6 +2585,7 @@ const IndicatorsEngine = (function () {
 
   // Chaikin Money Flow (CMF)
   function cmf(candles, period = 20) {
+    period = _normPeriod(period, 20);
     const res = new Array(candles.length).fill(null);
     const mfv = new Array(candles.length).fill(0);
     const vols = new Array(candles.length).fill(0);
@@ -2977,6 +3234,8 @@ const IndicatorsEngine = (function () {
     return {
       success: true,
       overlay: false,
+      isSyntheticProxy: true,
+      sourceTag: 'SYNTHETIC_PROXY',
       plots: [
         { name: 'Global Liquidity Index', color: '#eab308', width: 2, series: normLiq },
         { name: 'Liquidity Oscillator', color: '#4169e1', width: 1.5, series: osc }
@@ -3028,6 +3287,8 @@ const IndicatorsEngine = (function () {
     return {
       success: true,
       overlay: false,
+      isSyntheticProxy: true,
+      sourceTag: 'SYNTHETIC_PROXY',
       plots: [
         { name: 'Global M2 (Trillions USD)', color: '#2563eb', width: 2, series: m2Scaled },
         { name: `${smaLen} SMA`, color: '#f97316', width: 2, series: sma10 }
@@ -3522,10 +3783,33 @@ const IndicatorsEngine = (function () {
 
   // --- 10. Crypto Derivatives Financial Metrics ---
 
-  function calculateFundingRate(candles, fundingPoints = []) {
-    if (!candles || candles.length === 0) return { rates: [], currentRate: 0 };
+  function isCryptoLikeSymbol(symbol) {
+    const raw = String(symbol || '').trim();
+    if (!raw) return true;
+    const up = raw.toUpperCase();
+    if (up.startsWith('POLY:') || up.startsWith('PM:') || up.startsWith('KALSHI:') || up.startsWith('KL:') || up.startsWith('DEX:')) return false;
+    if (up.includes('.') || up.startsWith('^') || up.includes('=')) return false;
+    if (/^[A-Z0-9]{2,12}-(USD|USDT|USDC|EUR|GBP|BTC|ETH)$/.test(up)) return true;
+    if (/(USDT|USDC|BUSD|FDUSD|TUSD|USDE|PERP)$/.test(up) && up.length >= 6) return true;
+    if (/(BTC|ETH|SOL|BNB)$/.test(up) && up.length >= 6 && !/^(NYSE|NASDAQ|AMEX)/.test(up)) return true;
+    return false;
+  }
+
+  function calculateFundingRate(candles, fundingPoints = [], opts = {}) {
+    if (!candles || candles.length === 0) return { rates: [], currentRate: null, unavailable: false, isEstimated: false };
+    const sym = opts && typeof opts === 'object' ? opts.symbol : '';
+    if (sym && !isCryptoLikeSymbol(sym)) {
+      return {
+        rates: new Array(candles.length).fill(null),
+        currentRate: null,
+        unavailable: true,
+        reason: 'CRYPTO_ONLY',
+        isEstimated: false
+      };
+    }
     const n = candles.length;
     const rates = new Array(n).fill(0.0001);
+    let isEstimated = false;
 
     if (Array.isArray(fundingPoints) && fundingPoints.length > 0) {
       let fIdx = 0;
@@ -3542,6 +3826,7 @@ const IndicatorsEngine = (function () {
         }
       }
     } else {
+      isEstimated = true;
       // Deterministic synthetic funding rate (mean 0.01%, 8h cycle oscillations)
       for (let i = 0; i < n; i++) {
         rates[i] = 0.0001 + 0.00015 * Math.sin(i / 6.0);
@@ -3550,15 +3835,30 @@ const IndicatorsEngine = (function () {
 
     return {
       rates,
-      currentRate: rates[n - 1] ?? 0.0001
+      currentRate: rates[n - 1] ?? 0.0001,
+      unavailable: false,
+      isEstimated
     };
   }
 
-  function calculateOpenInterest(candles, oiPoints = []) {
-    if (!candles || candles.length === 0) return { values: [], usdValues: [], currentOI: 0, currentUsd: 0 };
+  function calculateOpenInterest(candles, oiPoints = [], opts = {}) {
+    if (!candles || candles.length === 0) return { values: [], usdValues: [], currentOI: null, currentUsd: null, unavailable: false, isEstimated: false };
+    const sym = opts && typeof opts === 'object' ? opts.symbol : '';
+    if (sym && !isCryptoLikeSymbol(sym)) {
+      return {
+        values: new Array(candles.length).fill(null),
+        usdValues: new Array(candles.length).fill(null),
+        currentOI: null,
+        currentUsd: null,
+        unavailable: true,
+        reason: 'CRYPTO_ONLY',
+        isEstimated: false
+      };
+    }
     const n = candles.length;
     const values = new Array(n).fill(0);
     const usdValues = new Array(n).fill(0);
+    let isEstimated = false;
 
     if (Array.isArray(oiPoints) && oiPoints.length > 0) {
       let oIdx = 0;
@@ -3577,6 +3877,7 @@ const IndicatorsEngine = (function () {
         }
       }
     } else {
+      isEstimated = true;
       const base = 25000;
       for (let i = 0; i < n; i++) {
         const oiVal = base * (1.0 + 0.15 * Math.sin(i / 8.0) + 0.05 * Math.cos(i / 3.0));
@@ -3589,16 +3890,31 @@ const IndicatorsEngine = (function () {
       values,
       usdValues,
       currentOI: values[n - 1] ?? 0,
-      currentUsd: usdValues[n - 1] ?? 0
+      currentUsd: usdValues[n - 1] ?? 0,
+      unavailable: false,
+      isEstimated
     };
   }
 
-  function calculateLongShortRatio(candles, lsPoints = []) {
-    if (!candles || candles.length === 0) return { ratios: [], longPcts: [], shortPcts: [], currentRatio: 1.0 };
+  function calculateLongShortRatio(candles, lsPoints = [], opts = {}) {
+    if (!candles || candles.length === 0) return { ratios: [], longPcts: [], shortPcts: [], currentRatio: null, unavailable: false, isEstimated: false };
+    const sym = opts && typeof opts === 'object' ? opts.symbol : '';
+    if (sym && !isCryptoLikeSymbol(sym)) {
+      return {
+        ratios: new Array(candles.length).fill(null),
+        longPcts: new Array(candles.length).fill(null),
+        shortPcts: new Array(candles.length).fill(null),
+        currentRatio: null,
+        unavailable: true,
+        reason: 'CRYPTO_ONLY',
+        isEstimated: false
+      };
+    }
     const n = candles.length;
     const ratios = new Array(n).fill(1.0);
     const longPcts = new Array(n).fill(0.5);
     const shortPcts = new Array(n).fill(0.5);
+    let isEstimated = false;
 
     if (Array.isArray(lsPoints) && lsPoints.length > 0) {
       let lIdx = 0;
@@ -3617,6 +3933,7 @@ const IndicatorsEngine = (function () {
         }
       }
     } else {
+      isEstimated = true;
       for (let i = 0; i < n; i++) {
         const r = 1.20 + 0.25 * Math.sin(i / 10.0);
         const lp = r / (r + 1.0);
@@ -3630,7 +3947,9 @@ const IndicatorsEngine = (function () {
       ratios,
       longPcts,
       shortPcts,
-      currentRatio: ratios[n - 1] ?? 1.0
+      currentRatio: ratios[n - 1] ?? 1.0,
+      unavailable: false,
+      isEstimated
     };
   }
 
@@ -4164,22 +4483,83 @@ const IndicatorsEngine = (function () {
     return 3600;
   }
 
+  function _getBucketStartTime(barTimeSec, higherTF) {
+    const raw = String(higherTF || '').trim();
+    const low = raw.toLowerCase();
+    const t = Number(barTimeSec);
+    if (raw === '1M' || low === '1mo' || low === '1month') {
+      const dt = new Date(t * 1000);
+      return Math.floor(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), 1) / 1000);
+    }
+    if (raw === '3M') {
+      const dt = new Date(t * 1000);
+      const qm = Math.floor(dt.getUTCMonth() / 3) * 3;
+      return Math.floor(Date.UTC(dt.getUTCFullYear(), qm, 1) / 1000);
+    }
+    if (raw === '6M') {
+      const dt = new Date(t * 1000);
+      const hm = Math.floor(dt.getUTCMonth() / 6) * 6;
+      return Math.floor(Date.UTC(dt.getUTCFullYear(), hm, 1) / 1000);
+    }
+    if (raw === '1Y' || low === '1y') {
+      const dt = new Date(t * 1000);
+      return Math.floor(Date.UTC(dt.getUTCFullYear(), 0, 1) / 1000);
+    }
+    if (raw === '1W' || low === '1w' || low === 'w') {
+      // Monday 00:00 UTC (epoch t=0 is Thursday 1970-01-01, so t=345600 is Mon 1970-01-05)
+      return Math.floor((t + 259200) / 604800) * 604800 - 259200;
+    }
+    const sec = Math.max(60, getTfSeconds(higherTF));
+    return Math.floor(t / sec) * sec;
+  }
+
+  function buildCausalHtfCandles(candles, higherTF) {
+    if (!Array.isArray(candles) || candles.length === 0) return [];
+    const htfCandles = [];
+    let cur = null;
+    for (let i = 0; i < candles.length; i++) {
+      const c = candles[i];
+      const bucket = _getBucketStartTime(c.time, higherTF);
+      if (!cur || cur.time !== bucket) {
+        if (cur) htfCandles.push(cur);
+        cur = {
+          time: bucket,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+          volume: c.volume || 0
+        };
+      } else {
+        if (c.high > cur.high) cur.high = c.high;
+        if (c.low < cur.low) cur.low = c.low;
+        cur.close = c.close;
+        cur.volume += (c.volume || 0);
+      }
+    }
+    if (cur) htfCandles.push(cur);
+    return htfCandles;
+  }
+
   function _getBarEndTime(barTimeSec, higherTF) {
     const raw = String(higherTF || '').trim();
+    const low = raw.toLowerCase();
     const t = Number(barTimeSec);
-    if (raw === '1M' || raw.toLowerCase() === '1mo' || raw.toLowerCase() === '1month') {
+    if (raw === '1M' || low === '1mo' || low === '1month') {
       const dt = new Date(t * 1000);
       return Math.floor(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 1) / 1000);
     }
     if (raw === '3M') {
       const dt = new Date(t * 1000);
-      return Math.floor(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 3, 1) / 1000);
+      const qm = Math.floor(dt.getUTCMonth() / 3) * 3;
+      return Math.floor(Date.UTC(dt.getUTCFullYear(), qm + 3, 1) / 1000);
     }
     if (raw === '6M') {
       const dt = new Date(t * 1000);
-      return Math.floor(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 6, 1) / 1000);
+      const hm = Math.floor(dt.getUTCMonth() / 6) * 6;
+      return Math.floor(Date.UTC(dt.getUTCFullYear(), hm + 6, 1) / 1000);
     }
-    if (raw === '1Y' || raw.toLowerCase() === '1y') {
+    if (raw === '1Y' || low === '1y') {
       const dt = new Date(t * 1000);
       return Math.floor(Date.UTC(dt.getUTCFullYear() + 1, 0, 1) / 1000);
     }
@@ -4539,6 +4919,20 @@ const IndicatorsEngine = (function () {
         pendingAction = -1;
         pendingSignalBar = i;
       }
+
+      // Track intra-trade worst mark-to-market drawdown on open positions
+      if (activeTrade && activeTrade.entryPrice > 0) {
+        const isLong = activeTrade.side === 'LONG';
+        const worstRaw = isLong ? lows[i] : highs[i];
+        const worstExit = isLong ? worstRaw * (1 - slip) : worstRaw * (1 + slip);
+        const worstGross = isLong
+          ? (worstExit - activeTrade.entryPrice) / activeTrade.entryPrice
+          : (activeTrade.entryPrice - worstExit) / activeTrade.entryPrice;
+        const worstFee = feeRate + (worstExit / activeTrade.entryPrice) * feeRate;
+        const mtmMult = Math.max(0.0001, equityMult * (1 + worstGross - worstFee));
+        const mtmDd = peakMult > 0 ? ((peakMult - mtmMult) / peakMult) * 100 : 0;
+        if (mtmDd > maxDrawdownPct) maxDrawdownPct = mtmDd;
+      }
     }
 
     // If an exit signal fired on the final forming/closed bar, preview its mark-to-market exit PnL
@@ -4784,7 +5178,12 @@ const IndicatorsEngine = (function () {
 
       // 1. Execute any pending orders from the PREVIOUS bar's close at CURRENT bar's OPEN (no look-ahead)
       if (pendingSignal) {
-        if (pendingSignal.action === 'CLOSE' && currentPosition) {
+        const shouldClose = currentPosition && (
+          pendingSignal.action === 'CLOSE' ||
+          (pendingSignal.action === 'ENTER_LONG' && currentPosition.side === 'SHORT') ||
+          (pendingSignal.action === 'ENTER_SHORT' && currentPosition.side === 'LONG')
+        );
+        if (shouldClose) {
           const rawExit = c.open;
           const isLong = currentPosition.side === 'LONG';
           const exitPrice = isLong ? rawExit * (1 - slippagePct) : rawExit * (1 + slippagePct);
@@ -4814,23 +5213,24 @@ const IndicatorsEngine = (function () {
             pnlPct: Math.round(pnlPct * 100) / 100,
             feePaid: Math.round((currentPosition.entryFee + exitFee) * 100) / 100,
             equityAfter: Math.round(equity * 100) / 100,
-            reason: 'Signal Exit'
+            reason: pendingSignal.action === 'CLOSE' ? 'Signal Exit' : 'Signal Flip'
           });
           currentPosition = null;
         }
 
-        if ((pendingSignal.action === 'ENTER_LONG' || pendingSignal.action === 'ENTER_SHORT') && !currentPosition) {
+        if ((pendingSignal.action === 'ENTER_LONG' || pendingSignal.action === 'ENTER_SHORT') && !currentPosition && equity > 0) {
           const isLong = pendingSignal.action === 'ENTER_LONG';
           const rawEntry = c.open;
           const entryPrice = isLong ? rawEntry * (1 + slippagePct) : rawEntry * (1 - slippagePct);
-          const qty = tradeSizeUsd / entryPrice;
-          const entryFee = tradeSizeUsd * feeRate;
+          const effectiveSize = Math.min(tradeSizeUsd, equity);
+          const qty = effectiveSize / entryPrice;
+          const entryFee = effectiveSize * feeRate;
           currentPosition = {
             side: isLong ? 'LONG' : 'SHORT',
             entryPrice,
             entryTime: c.time,
             qty,
-            sizeUsd: tradeSizeUsd,
+            sizeUsd: effectiveSize,
             entryFee
           };
         }
@@ -4870,10 +5270,12 @@ const IndicatorsEngine = (function () {
       // 3. Evaluate new signals at current bar's close for execution at next bar's open
       if (i < candles.length - 1) {
         if (currentPosition) {
-          const shouldClose = (currentPosition.side === 'LONG' && (sellSignals[i] || closeSignals[i])) ||
-                              (currentPosition.side === 'SHORT' && (buySignals[i] || closeSignals[i]));
-          if (shouldClose) {
-            pendingSignal = { action: 'CLOSE', signalBarIndex: i };
+          if (currentPosition.side === 'LONG') {
+            if (sellSignals[i]) pendingSignal = { action: 'ENTER_SHORT', signalBarIndex: i };
+            else if (closeSignals[i]) pendingSignal = { action: 'CLOSE', signalBarIndex: i };
+          } else {
+            if (buySignals[i]) pendingSignal = { action: 'ENTER_LONG', signalBarIndex: i };
+            else if (closeSignals[i]) pendingSignal = { action: 'CLOSE', signalBarIndex: i };
           }
         } else {
           if (buySignals[i]) {
@@ -5736,6 +6138,7 @@ const IndicatorsEngine = (function () {
       orderBlocks: activeObs,
       fvgs: selectedFvgs,
       structureEvents: recentEvents,
+      allStructureEvents: structureEvents,
       summary: {
         trend,
         curPrice,
@@ -5830,17 +6233,21 @@ const IndicatorsEngine = (function () {
       const lo = Number(c.low);
       const cl = Number(c.close);
       const op = Number(c.open);
-      // Evaluate against causal VWAP built up to bar i-1 (before updating anchor with bar i)
+      // Advance causal VWAP states on every bar > anchor (including bars 1..2), gate signals on barsSince >= 3
+      const vLo = (causalLoState && barsSinceLo >= 1 && (anchorMode === 'both' || anchorMode === 'low'))
+        ? causalStep(causalLoState, c)
+        : null;
+      const vHi = (causalHiState && barsSinceHi >= 1 && (anchorMode === 'both' || anchorMode === 'high'))
+        ? causalStep(causalHiState, c)
+        : null;
       if (i >= searchStart + 3) {
-        if (causalLoState && barsSinceLo >= 3 && (anchorMode === 'both' || anchorMode === 'low')) {
-          const v = causalStep(causalLoState, c);
-          if (lo <= v * 1.003 && cl > v && cl > op && Number(candles[i - 1].close) >= v * 0.992) {
+        if (vLo !== null && barsSinceLo >= 3) {
+          if (lo <= vLo * 1.003 && cl > vLo && cl > op && Number(candles[i - 1].close) >= vLo * 0.992) {
             bounceSignals[i] = true;
           }
         }
-        if (causalHiState && barsSinceHi >= 3 && (anchorMode === 'both' || anchorMode === 'high')) {
-          const v = causalStep(causalHiState, c);
-          if (hi >= v * 0.997 && cl < v && cl < op && Number(candles[i - 1].close) <= v * 1.008) {
+        if (vHi !== null && barsSinceHi >= 3) {
+          if (hi >= vHi * 0.997 && cl < vHi && cl < op && Number(candles[i - 1].close) <= vHi * 1.008) {
             rejectSignals[i] = true;
           }
         }
@@ -6883,6 +7290,39 @@ const IndicatorsEngine = (function () {
       return { dayKey, isWeekend, hr, hhmm };
     }
 
+    function getNyRolloverUtcSec(yr, mo, dy) {
+      // Exact UTC epoch for NY rolloverHour:00 on civil date (yr, mo, dy)
+      let guess = Math.floor(Date.UTC(yr, mo - 1, dy, rolloverHour + 4, 0, 0) / 1000);
+      for (let iter = 0; iter < 3; iter++) {
+        const parts = dtf.formatToParts(new Date(guess * 1000));
+        let py = 0, pm = 0, pd = 0, ph = 0, pmn = 0;
+        for (let k = 0; k < parts.length; k++) {
+          const pt = parts[k];
+          if (pt.type === 'year') py = parseInt(pt.value, 10);
+          else if (pt.type === 'month') pm = parseInt(pt.value, 10);
+          else if (pt.type === 'day') pd = parseInt(pt.value, 10);
+          else if (pt.type === 'hour') ph = parseInt(pt.value, 10) % 24;
+          else if (pt.type === 'minute') pmn = parseInt(pt.value, 10);
+        }
+        const dayDiff = Math.round((Date.UTC(yr, mo - 1, dy) - Date.UTC(py, pm - 1, pd)) / 86400000);
+        const minDiff = dayDiff * 1440 + (rolloverHour - ph) * 60 - pmn;
+        if (minDiff === 0) break;
+        guess += minDiff * 60;
+      }
+      return guess;
+    }
+
+    function expectedBarsForNyDay(dayKeyStr) {
+      const [yStr, mStr, dStr] = dayKeyStr.split('-');
+      const yr = parseInt(yStr, 10);
+      const mo = parseInt(mStr, 10);
+      const dy = parseInt(dStr, 10);
+      const prev = new Date(Date.UTC(yr, mo - 1, dy - 1));
+      const dayOpenUtcSec = getNyRolloverUtcSec(prev.getUTCFullYear(), prev.getUTCMonth() + 1, prev.getUTCDate());
+      const dayCloseUtcSec = getNyRolloverUtcSec(yr, mo, dy);
+      return Math.max(4, Math.round((dayCloseUtcSec - dayOpenUtcSec) / tfSec));
+    }
+
     function inWindow(hhmm, start, end) {
       return start < end ? (hhmm >= start && hhmm < end) : (hhmm >= start || hhmm < end);
     }
@@ -7027,7 +7467,7 @@ const IndicatorsEngine = (function () {
           break;
         }
       }
-      const isComplete = contiguous && indices.length >= minCompleteBars;
+      const isComplete = contiguous && indices.length >= expectedBarsForNyDay(key);
       if (isComplete) {
         validDays++;
         let hiPos = 0;
@@ -7405,6 +7845,20 @@ const IndicatorsEngine = (function () {
 
       position[i] = pos ? pos.side : 0;
       trailStop[i] = pos && pos.trail !== null ? pos.trail : null;
+
+      // Intra-trade mark-to-market drawdown check on open bar extremes
+      if (pos && pos.entryPrice > 0) {
+        const isLong = pos.side === 1;
+        const worstRaw = isLong ? lows[i] : highs[i];
+        const worstExit = isLong ? worstRaw * (1 - slipRate) : worstRaw * (1 + slipRate);
+        const rawRet = isLong
+          ? (worstExit - pos.entryPrice) / pos.entryPrice
+          : (pos.entryPrice - worstExit) / pos.entryPrice;
+        const netRet = (1 + rawRet) * (1 - feeRate) / (1 + feeRate) - 1;
+        const mtmMult = Math.max(0.0001, equityMult * (1 + netRet));
+        const mtmDd = peakMult > 0 ? ((peakMult - mtmMult) / peakMult) * 100 : 0;
+        if (mtmDd > maxDrawdownPct) maxDrawdownPct = mtmDd;
+      }
 
       // 3. Evaluate bar i close signals for bar i+1 open
       if (i < n - 1 && !exitedIntraBar) {
@@ -8675,6 +9129,8 @@ const IndicatorsEngine = (function () {
     calculateSuperTrend: supertrend,
     calculateGaussianChannel: gaussianChannel,
     alignHtfSeries,
+    buildCausalHtfCandles,
+    isCryptoLikeSymbol,
     getTfSeconds,
     // Math & Indicator Helpers
     highest,

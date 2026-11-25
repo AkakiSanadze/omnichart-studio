@@ -4,3 +4,8 @@ data/*.db*
 .vercel
 node_modules/
 agy-*.log
+.env
+.env.*
+.venv/
+venv/
+.DS_Store

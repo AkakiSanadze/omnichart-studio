@@ -92,13 +92,27 @@ assert.strictEqual(MockChartPane.THEMES.auto.bgCanvas, '#ffffff', 'ChartPane.THE
 assert.strictEqual(MockChartPane.THEMES['auto'].bullCandle, '#089981');
 console.log('✓ ChartPane.THEMES.auto getter tests passed');
 
-// 3. Testing applyAppTheme state and DOM bindings
-console.log('--- Testing applyAppTheme behavior ---');
+// 3. Testing REAL applyAppTheme behavior extracted from web/app.js
+console.log('--- Testing real applyAppTheme from web/app.js ---');
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const appSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+const cssSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'styles.css'), 'utf8');
+const themeStart = appSource.indexOf('  // --- Theme Switcher Management ---');
+const themeEnd = appSource.indexOf('  function setupThemeSwitcher()');
+assert.ok(themeStart !== -1 && themeEnd > themeStart, 'Could not locate real theme management block in web/app.js');
+const realThemeSrc = appSource.slice(themeStart, themeEnd);
 
 const mockLocalStorage = {};
 const mockBodyAttrs = {};
-const mockMetaTag = {
+const mockMetaThemeTag = {
   attrs: {},
+  setAttribute(k, v) { this.attrs[k] = v; }
+};
+const mockMetaSchemeTag = {
+  attrs: { content: 'dark light' },
   setAttribute(k, v) { this.attrs[k] = v; }
 };
 const mockElements = {
@@ -117,27 +131,6 @@ mockThemeOptions.forEach(opt => {
   };
 });
 
-global.localStorage = {
-  setItem(k, v) { mockLocalStorage[k] = String(v); },
-  getItem(k) { return mockLocalStorage[k] || null; }
-};
-global.document = {
-  body: {
-    setAttribute(k, v) { mockBodyAttrs[k] = v; }
-  },
-  querySelector(sel) {
-    if (sel === 'meta[name="theme-color"]') return mockMetaTag;
-    return null;
-  },
-  getElementById(id) {
-    return mockElements[id] || null;
-  },
-  querySelectorAll(sel) {
-    if (sel === '#menu-theme-switcher .theme-option') return mockThemeOptions;
-    return [];
-  }
-};
-
 const appState = {
   currentTheme: 'dark',
   panes: [
@@ -148,59 +141,46 @@ const appState = {
   ]
 };
 
-function applyAppTheme(themeKey) {
-  if (themeKey !== 'auto' && !THEME_METAS[themeKey]) themeKey = 'dark';
-  appState.currentTheme = themeKey;
-  try {
-    localStorage.setItem('ocs.theme', themeKey);
-  } catch (e) {}
-
-  const resolvedKey = resolveTheme(themeKey);
-
-  document.body.setAttribute('data-theme', resolvedKey);
-  document.body.setAttribute('data-theme-mode', themeKey);
-
-  const metaTheme = document.querySelector('meta[name="theme-color"]');
-  if (metaTheme && THEME_METAS[resolvedKey]?.themeColor) {
-    metaTheme.setAttribute('content', THEME_METAS[resolvedKey].themeColor);
-  }
-
-  const lblIcon = document.getElementById('lbl-theme-icon');
-  const lblName = document.getElementById('lbl-theme-name');
-  if (lblIcon) {
-    lblIcon.textContent = themeKey === 'auto' ? '🌓' : (THEME_METAS[themeKey]?.icon || '🌙');
-  }
-  if (lblName) {
-    if (themeKey === 'auto') {
-      const activeName = resolvedKey === 'light' ? 'Light' : 'Dark';
-      lblName.textContent = `Auto (${activeName})`;
-    } else {
-      lblName.textContent = THEME_METAS[themeKey]?.name || themeKey;
+const themeSandbox = {
+  console,
+  window: { matchMedia: mockMatchMedia },
+  localStorage: {
+    setItem(k, v) { mockLocalStorage[k] = String(v); },
+    getItem(k) { return mockLocalStorage[k] || null; }
+  },
+  safeSetItem(k, v) { mockLocalStorage[k] = String(v); },
+  state: appState,
+  document: {
+    body: {
+      setAttribute(k, v) { mockBodyAttrs[k] = v; }
+    },
+    querySelector(sel) {
+      if (sel === 'meta[name="theme-color"]') return mockMetaThemeTag;
+      if (sel === 'meta[name="color-scheme"]') return mockMetaSchemeTag;
+      return null;
+    },
+    getElementById(id) {
+      return mockElements[id] || null;
+    },
+    querySelectorAll(sel) {
+      if (sel === '#menu-theme-switcher .theme-option') return mockThemeOptions;
+      return [];
     }
   }
-
-  document.querySelectorAll('#menu-theme-switcher .theme-option').forEach(opt => {
-    opt.classList.toggle('active', opt.dataset.theme === themeKey);
-  });
-
-  if (appState.panes && appState.panes.length > 0) {
-    appState.panes.forEach(p => {
-      if (p && typeof p.setTheme === 'function') {
-        p.setTheme(resolvedKey);
-      }
-    });
-  }
-}
+};
+vm.createContext(themeSandbox);
+vm.runInContext(realThemeSrc, themeSandbox);
 
 // Test setting theme to 'auto' with dark OS
 mockPrefersLight = false;
-applyAppTheme('auto');
+themeSandbox.applyAppTheme('auto');
 
 assert.strictEqual(appState.currentTheme, 'auto');
 assert.strictEqual(mockLocalStorage['ocs.theme'], 'auto');
 assert.strictEqual(mockBodyAttrs['data-theme'], 'dark');
 assert.strictEqual(mockBodyAttrs['data-theme-mode'], 'auto');
-assert.strictEqual(mockMetaTag.attrs['content'], '#0b0e14');
+assert.strictEqual(mockMetaThemeTag.attrs['content'], '#0b0e14');
+assert.strictEqual(mockMetaSchemeTag.attrs['content'], 'dark');
 assert.strictEqual(mockElements['lbl-theme-icon'].textContent, '🌓');
 assert.strictEqual(mockElements['lbl-theme-name'].textContent, 'Auto (Dark)');
 assert.strictEqual(appState.panes[0].theme, 'dark');
@@ -209,30 +189,21 @@ assert.ok(!mockThemeOptions.find(o => o.dataset.theme === 'dark').classList.has(
 
 // Test setting theme to 'auto' with light OS
 mockPrefersLight = true;
-applyAppTheme('auto');
+themeSandbox.applyAppTheme('auto');
 
 assert.strictEqual(mockBodyAttrs['data-theme'], 'light');
 assert.strictEqual(mockBodyAttrs['data-theme-mode'], 'auto');
-assert.strictEqual(mockMetaTag.attrs['content'], '#ffffff');
+assert.strictEqual(mockMetaThemeTag.attrs['content'], '#ffffff');
+assert.strictEqual(mockMetaSchemeTag.attrs['content'], 'light');
 assert.strictEqual(mockElements['lbl-theme-name'].textContent, 'Auto (Light)');
 assert.strictEqual(appState.panes[0].theme, 'light');
 
-// Test dynamic listener triggered on OS scheme change
-let systemThemeWatcherInitialized = false;
-function setupSystemThemeWatcher() {
-  if (systemThemeWatcherInitialized) return;
-  const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-  const handleSystemThemeChange = () => {
-    if (appState.currentTheme === 'auto') {
-      applyAppTheme('auto');
-    }
-  };
-  mediaQuery.addEventListener('change', handleSystemThemeChange);
-  systemThemeWatcherInitialized = true;
-}
+// Verify CSS defines color-scheme for both dark root and light theme
+assert.ok(cssSource.includes('color-scheme: dark;'), 'styles.css must set color-scheme: dark on :root');
+assert.ok(cssSource.includes('color-scheme: light;'), 'styles.css must set color-scheme: light on light theme');
 
-setupSystemThemeWatcher();
-// Simulate OS toggling back to dark:
+// Test dynamic listener triggered on OS scheme change via real setupSystemThemeWatcher
+themeSandbox.setupSystemThemeWatcher();
 mockPrefersLight = false;
 mediaListeners.forEach(listener => listener({ matches: true }));
 
@@ -240,6 +211,6 @@ assert.strictEqual(mockBodyAttrs['data-theme'], 'dark');
 assert.strictEqual(mockElements['lbl-theme-name'].textContent, 'Auto (Dark)');
 assert.strictEqual(appState.panes[0].theme, 'dark');
 
-console.log('✓ applyAppTheme and OS change listener tests passed');
+console.log('✓ Real applyAppTheme, meta[name="color-scheme"], styles.css & OS change listener tests passed');
 
 console.log('\nALL AUTO THEME TESTS PASSED SUCCESSFULLY! 🎉');

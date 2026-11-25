@@ -263,7 +263,8 @@ var ActiveTrade trShort    = ActiveTrade.new(false, -1, na, na, na, na, 0, false
 var ActiveTrade trLong     = ActiveTrade.new(false,  1, na, na, na, na, 0, false, na, na, na)
 var ActiveTrade trNWShort  = ActiveTrade.new(false, -1, na, na, na, na, 0, false, na, na, na)
 var ActiveTrade trNWLong   = ActiveTrade.new(false,  1, na, na, na, na, 0, false, na, na, na)
-var ActiveTrade trRand     = ActiveTrade.new(false,  1, na, na, na, na, 0, false, na, na, na)
+var ActiveTrade trRandS    = ActiveTrade.new(false,  1, na, na, na, na, 0, false, na, na, na)
+var ActiveTrade trRandL    = ActiveTrade.new(false, -1, na, na, na, na, 0, false, na, na, na)
 
 // Visual session boxes
 var box  asiaBox = na
@@ -323,10 +324,14 @@ if barstate.isconfirmed
             if cNWL
                 array.push(dayNwOut, oNWL)
                 array.push(dayNwR, rNWL)
-            [cR, oR, rR] = f_closeTradeAtRollover(trRand, close[1], bar_index - 1, false, false)
-            if cR
-                array.push(dayRandOut, oR)
-                array.push(dayRandR, rR)
+            [cRS, oRS, rRS] = f_closeTradeAtRollover(trRandS, close[1], bar_index - 1, false, false)
+            if cRS
+                array.push(dayRandOut, oRS)
+                array.push(dayRandR, rRS)
+            [cRL, oRL, rRL] = f_closeTradeAtRollover(trRandL, close[1], bar_index - 1, false, false)
+            if cRL
+                array.push(dayRandOut, oRL)
+                array.push(dayRandR, rRL)
 
             bool dayComplete = not i_exclPart or (curDayBarCount >= curDayExpBars)
             if dayComplete
@@ -493,10 +498,14 @@ if barstate.isconfirmed
         if clNWL
             array.push(dayNwOut, outNWL)
             array.push(dayNwR, rNWL)
-        [clR, outR, rRand] = f_stepTrade(trRand, high, low, close, false, false)
-        if clR
-            array.push(dayRandOut, outR)
-            array.push(dayRandR, rRand)
+        [clRS, outRS, rRandS] = f_stepTrade(trRandS, high, low, close, false, false)
+        if clRS
+            array.push(dayRandOut, outRS)
+            array.push(dayRandR, rRandS)
+        [clRL, outRL, rRandL] = f_stepTrade(trRandL, high, low, close, false, false)
+        if clRL
+            array.push(dayRandOut, outRL)
+            array.push(dayRandR, rRandL)
 
         // Survival breach check for already-locked extremes today
         if s30HiDone and high > s30HiPx
@@ -568,8 +577,9 @@ if barstate.isconfirmed
                 s90LoDone := true
                 s90LoPx   := curDayLow
 
-            // Primary User-Selected Lock Detection (First Locked High & Low)
-            if not highLockDone and barsSinceHigh == lockBars and hiElig
+            // Primary User-Selected Lock Detection (First Locked High & Low; skip terminal rollover bar)
+            bool atRollEnd = (time + tfSec * 1000) >= dayEndTs
+            if not highLockDone and barsSinceHigh == lockBars and hiElig and not atRollEnd
                 highLockDone := true
                 evLockHigh   := true
                 float slH    = curDayHigh + tickBuf
@@ -582,16 +592,16 @@ if barstate.isconfirmed
                     line lTp  = i_showLines ? line.new(bar_index, tpH, bar_index + 1, tpH, color=color.new(#10b981, 25), style=line.style_dashed) : na
                     line lEn  = i_showLines ? line.new(bar_index, close, bar_index + 1, close, color=color.new(#94a3b8, 45), style=line.style_dotted) : na
                     trShort   := ActiveTrade.new(true, -1, close, slH, tpH, rkH, bar_index, inAnyWin, lSl, lTp, lEn)
-                    // Matched Random Benchmark entry
-                    if not trRand.active
+                    // Matched-N Random Benchmark entry paired 1:1 with Locked High Short
+                    if not trRandS.active
                         [ns1, u1] = f_nextRand(rngState)
                         rngState := ns1
                         int rDir = u1 >= 0.5 ? 1 : -1
                         float rSl = rDir == 1 ? (close - rkH) : (close + rkH)
                         float rTp = rDir == 1 ? (close + rkH * i_targetR) : (close - rkH * i_targetR)
-                        trRand := ActiveTrade.new(true, rDir, close, rSl, rTp, rkH, bar_index, inAnyWin, na, na, na)
+                        trRandS := ActiveTrade.new(true, rDir, close, rSl, rTp, rkH, bar_index, inAnyWin, na, na, na)
 
-            if not lowLockDone and barsSinceLow == lockBars and loElig
+            if not lowLockDone and barsSinceLow == lockBars and loElig and not atRollEnd
                 lowLockDone := true
                 evLockLow   := true
                 float slL   = curDayLow - tickBuf
@@ -604,13 +614,14 @@ if barstate.isconfirmed
                     line lTp  = i_showLines ? line.new(bar_index, tpL, bar_index + 1, tpL, color=color.new(#10b981, 25), style=line.style_dashed) : na
                     line lEn  = i_showLines ? line.new(bar_index, close, bar_index + 1, close, color=color.new(#94a3b8, 45), style=line.style_dotted) : na
                     trLong    := ActiveTrade.new(true, 1, close, slL, tpL, rkL, bar_index, inAnyWin, lSl, lTp, lEn)
-                    if not trRand.active
+                    // Matched-N Random Benchmark entry paired 1:1 with Locked Low Long
+                    if not trRandL.active
                         [ns2, u2] = f_nextRand(rngState)
                         rngState := ns2
                         int rDir = u2 >= 0.5 ? 1 : -1
                         float rSl = rDir == 1 ? (close - rkL) : (close + rkL)
                         float rTp = rDir == 1 ? (close + rkL * i_targetR) : (close - rkL * i_targetR)
-                        trRand := ActiveTrade.new(true, rDir, close, rSl, rTp, rkL, bar_index, inAnyWin, na, na, na)
+                        trRandL := ActiveTrade.new(true, rDir, close, rSl, rTp, rkL, bar_index, inAnyWin, na, na, na)
 
 // ============================================================================
 // 6. ALERTS

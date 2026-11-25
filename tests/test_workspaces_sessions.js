@@ -81,7 +81,10 @@ function createHarness() {
         checked: false,
         innerHTML: '',
         children: [],
+        attrs: {},
         appendChild(c) { this.children.push(c); },
+        replaceChildren(...nodes) { this.children = nodes; },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
         classList: {
           add(c) { classes.add(c); },
           remove(c) { classes.delete(c); },
@@ -178,12 +181,14 @@ function createHarness() {
     Date,
     Promise,
     Error,
+    structuredClone: typeof structuredClone === 'function' ? structuredClone : (v => JSON.parse(JSON.stringify(v))),
     setTimeout,
     clearTimeout,
     parseInt,
     localStorage: mockLocalStorage,
     document: {
       getElementById: getMockEl,
+      querySelector: () => null,
       createElement: () => ({ value: '', textContent: '', selected: false })
     },
     state,

@@ -520,6 +520,16 @@ def fetch_prediction_market_meta(symbol: str, force_refresh: bool = False) -> di
                 return _normalize_polymarket_market(data, event_obj=ev)
         except Exception:
             pass
+        if not raw_id.isdigit():
+            try:
+                slug_url = f"{POLY_GAMMA_BASE}/markets?slug={urllib.parse.quote(raw_id, safe='')}"
+                slug_data = _http_get_json(slug_url, timeout=6.0)
+                if isinstance(slug_data, list) and slug_data and isinstance(slug_data[0], dict) and slug_data[0].get("id"):
+                    mkt = slug_data[0]
+                    ev = (mkt.get("events") or [None])[0] if isinstance(mkt.get("events"), list) else None
+                    return _normalize_polymarket_market(mkt, event_obj=ev)
+            except Exception:
+                pass
     elif prov == "KALSHI":
         try:
             url = f"{KALSHI_BASE}/markets/{urllib.parse.quote(raw_id, safe='')}"
@@ -607,7 +617,10 @@ def _synthetic_prediction_candles(symbol: str, interval: str, limit: int, anchor
 
 
 def _poly_history_params(interval: str) -> tuple[str, int]:
-    low = (interval or "1h").strip().lower()
+    raw = (interval or "1h").strip()
+    if raw in ("1M", "3M", "6M", "1y", "1Y"):
+        return ("max", 60)
+    low = raw.lower()
     if low in ("1m", "3m", "5m"):
         return ("1d", 1)
     if low in ("15m", "30m", "45m"):
@@ -1106,10 +1119,10 @@ def app(environ, start_response):
             )
 
         if action == "confluence":
-            sym = qs.get("symbol", [""])[0]
-            if not is_prediction_symbol(sym):
+            sym = (qs.get("symbol", [""])[0] or "").strip()
+            if sym and (".." in sym or (not is_prediction_symbol(sym) and not re.match(r"^[A-Za-z0-9._=\-^]{1,20}$", sym))):
                 return wsgi_json_response(
-                    start_response, 400, {"error": "Invalid prediction symbol"},
+                    start_response, 400, {"error": "Invalid symbol parameter"},
                     cors_headers=cors_headers, extra_headers=[("Cache-Control", "no-store")], head_only=is_head,
                 )
             data = get_prediction_confluence(sym)

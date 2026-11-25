@@ -688,14 +688,14 @@
             } else if (type === 'SAR' && IndicatorsEngine.parabolicSar) {
               const res = IndicatorsEngine.parabolicSar(candles, ip.step || 0.02, ip.maxStep || 0.2);
               const lastPt = lastVal(res);
-              if (lastPt && Number.isFinite(lastPt.sar)) indicatorsSummary.push(`Parabolic SAR: $${this.formatPx(lastPt.sar)} (${lastPt.trend === 1 ? '🟢 Bull' : '🔴 Bear'})`);
+              if (lastPt && Number.isFinite(lastPt.sar)) indicatorsSummary.push(`Parabolic SAR: $${this.formatPx(lastPt.sar)} (${lastPt.isBull ? '🟢 Bull' : '🔴 Bear'})`);
             } else if (type === 'ICHIMOKU' && IndicatorsEngine.ichimoku) {
-              const ich = IndicatorsEngine.ichimoku(candles);
+              const ich = IndicatorsEngine.ichimoku(candles, ip.convLen || ip.conversion || 9, ip.baseLen || ip.base || 26, ip.spanBLen || ip.spanB || 52, ip.displacement || 26);
               const tenkan = lastVal(ich?.tenkan);
               const kijun = lastVal(ich?.kijun);
               if (Number.isFinite(tenkan) && Number.isFinite(kijun)) indicatorsSummary.push(`Ichimoku: Tenkan=${this.formatPx(tenkan)}, Kijun=${this.formatPx(kijun)}`);
             } else if (type === 'KELTNER' && IndicatorsEngine.keltnerChannels) {
-              const kc = IndicatorsEngine.keltnerChannels(candles, ip.length || ip.period || 20, ip.mult || 1.5);
+              const kc = IndicatorsEngine.keltnerChannels(candles, ip.length || ip.period || 20, ip.mult || ip.multiplier || 1.5, ip.atrLen || 10);
               if (Number.isFinite(lastVal(kc?.upper))) indicatorsSummary.push(`Keltner: Upper=${this.formatPx(lastVal(kc.upper))}, Lower=${this.formatPx(lastVal(kc.lower))}`);
             } else if (type === 'DONCHIAN' && IndicatorsEngine.donchianChannels) {
               const dc = IndicatorsEngine.donchianChannels(candles, ip.length || 20);
@@ -710,8 +710,9 @@
                 const v = lastVal(oi?.values);
                 if (Number.isFinite(v)) indicatorsSummary.push(`Open Interest: ${Math.round(v).toLocaleString()}`);
               } else {
-                const ls = IndicatorsEngine.calculateLongShortRatio(candles, activePane._futuresMetrics.lsRatio || []);
-                const v = lastVal(ls?.values);
+                const lsPts = activePane._futuresMetrics.longShortRatio || activePane._futuresMetrics.lsRatio || [];
+                const ls = IndicatorsEngine.calculateLongShortRatio(candles, lsPts);
+                const v = lastVal(ls?.ratios);
                 if (Number.isFinite(v)) indicatorsSummary.push(`Long/Short Ratio: ${v.toFixed(2)}`);
               }
             } else if (type === 'BTC_LTH_INFLATION' && IndicatorsEngine.calculateBtcLthInflation) {
@@ -1356,16 +1357,24 @@ ${recentCandles}
         actionButtons.push(btnClearLevels);
       }
 
-      // 2. Paper Trade setup button
-      if (actionsObj && actionsObj.tradeSetup && actionsObj.tradeSetup.entryPrice) {
+      // 2. Paper Trade setup button (supports MARKET setups even without explicit entryPrice)
+      const setupObj = actionsObj?.tradeSetup;
+      const isMarketSetup = setupObj && String(setupObj.orderType || '').toUpperCase().trim() === 'MARKET';
+      if (setupObj && (setupObj.entryPrice || isMarketSetup)) {
         const btnTrade = document.createElement('button');
         btnTrade.className = 'btn btn-accent btn-sm btn-actionable';
-        const rawSide = String(actionsObj.tradeSetup.side || 'BUY').toUpperCase();
+        const rawSide = String(setupObj.side || 'BUY').toUpperCase();
         const sideLabel = rawSide === 'SHORT' ? 'SELL' : (rawSide === 'LONG' ? 'BUY' : rawSide);
-        btnTrade.textContent = `⚡ გადაიტანე Paper Trade-ში (${sideLabel} @ $${actionsObj.tradeSetup.entryPrice})`;
+        const activeSym = String(this.app?.state?.panes?.[this.app?.state?.activeSlotIndex]?.options?.symbol || '').toUpperCase();
+        const isPred = activeSym.startsWith('POLY:') || activeSym.startsWith('KALSHI:') || activeSym.startsWith('KL:') || activeSym.startsWith('PM:');
+        const entryNum = this._parseActionNumber(setupObj.entryPrice);
+        const entryLabel = Number.isFinite(entryNum)
+          ? (isPred ? `${this.formatPx(entryNum)}%` : `$${this.formatPx(entryNum)}`)
+          : 'MARKET';
+        btnTrade.textContent = `⚡ გადაიტანე Paper Trade-ში (${sideLabel} @ ${entryLabel})`;
         btnTrade.title = 'Entry, SL და TP დონეების გადატანა Paper Trading-ის ფორმაში';
         btnTrade.addEventListener('click', () => {
-          this.applyTradeSetup(actionsObj.tradeSetup);
+          this.applyTradeSetup(setupObj);
         });
         actionButtons.push(btnTrade);
       }
@@ -1727,7 +1736,7 @@ ${recentCandles}
         const activePane = this.app?.state?.panes[this.app?.state?.activeSlotIndex];
         const symbol = (activePane?.options?.symbol || 'BTCUSDT').toUpperCase();
         const interval = activePane?.options?.interval || '1h';
-        const candles = activePane?.candles || [];
+        const candles = activePane?.getActiveCandles ? activePane.getActiveCandles() : (activePane?.candles || []);
         const price = candles.length > 0 ? candles[candles.length - 1].close : null;
 
         let history = safeGetJSON(STORAGE_KEY_CHAT_HISTORY, []);
@@ -1936,7 +1945,7 @@ ${recentCandles}
 
       // Keyboard shortcut Alt+A to toggle AI Studio (ignore typing in inputs or open modals)
       window.addEventListener('keydown', (e) => {
-        if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'a' || e.key === 'A')) {
+        if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyA' || e.key === 'a' || e.key === 'A')) {
           const ae = document.activeElement;
           const isInput = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable);
           if (isInput || document.querySelector('dialog[open]')) return;
@@ -1991,6 +2000,7 @@ ${recentCandles}
         });
 
         inputKey.addEventListener('keydown', (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
           if (e.key === 'Enter' && !formVeniceKey) {
             e.preventDefault();
             btnSaveKey.click();
