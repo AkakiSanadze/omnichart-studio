@@ -1568,6 +1568,15 @@ body.dark-terminal {
   background: var(--bg-main);
 }
 
+/* Market Screener — 🎩 Buffett Value column (equities only) */
+#table-market-screener .col-buffett {
+  display: none;
+}
+
+#table-market-screener.screener-show-buffett .col-buffett {
+  display: table-cell;
+}
+
 /* --- Right Sidebar: Watchlist, Orderbook & Alerts --- */
 .studio-sidebar {
   width: 310px;

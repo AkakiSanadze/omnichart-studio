@@ -113,7 +113,7 @@ plotShape(sellSignal, { location: 'abovebar', color: '#ef4444', text: 'SELL', sh
   - **⚙ Parameter Optimizer**: პარამეტრების ავტომატური Grid Search ოპტიმიზაცია მაქსიმალური წმინდა მოგების მისაღწევად.
   - **📍 Trade Executions on Chart**: სტრატეგიის ყველა გარიგების (BUY/SELL) ვიზუალური ისრები და შემაერთებელი წერტილები პირდაპირ სანთლებზე.
   - **📥 CSV Export**: ტრეიდების სრული ჟურნალის ექსპორტი.
-- **📊 Multi-Symbol Market Screener**: 30-ზე მეტი აქტივის ერთდროული ტექნიკური სკანირება RSI-ის, EMA 9/21-ის, MACD-ისა და SuperTrend-ის მიხედვით კომპოზიტური ქულით (-8-დან +8-მდე) და 1-კლიკიანი გადართვით.
+- **📊 Multi-Symbol Market Screener**: 30-ზე მეტი აქტივის ერთდროული ტექნიკური სკანირება RSI-ის, EMA 9/21-ის, MACD-ისა და SuperTrend-ის მიხედვით კომპოზიტური ქულით (-8-დან +8-მდე) და 1-კლიკიანი გადართვით. 🎩 **Buffett Value ფილტრები (აქციები)**: Margin of Safety (Strong Buy), Undervalued, Fair Value, Overvalued/Trim, Value Trap Risk, Discount ≥ 25% და Wide Moat (≥ 70) + Piotroski F-Score (≥ 7) — ფასდაკლება სამართლიან ღირებულებაზე (`Intrinsic Value`) პირდაპირ სკრინერის ცხრილში.
 - **⚖ Compare Charts & Ratio Pairs**:
   - **სინთეტიკური წყვილები**: `ETHUSDT:BTCUSDT` ან `ETH/BTC` თანაფარდობის სანთლების ავტომატური გამოთვლა.
   - **შედარებითი გრაფიკი**: მეორე აქტივის (მაგ. `SPY`, `ETH`) %-ული შედარებითი მრუდის დადება მთავარ ჩარტზე.

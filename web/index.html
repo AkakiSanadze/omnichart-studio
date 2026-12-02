@@ -746,7 +746,7 @@
 
           <!-- 4. Multi-Symbol Market Screener Tab -->
           <div class="dock-panel" id="panel-market-screener">
-            <div class="screener-layout" style="display: flex; flex-direction: column; gap: 8px; padding: 4px;">
+            <div class="screener-layout" style="display: flex; flex-direction: column; gap: 8px; padding: 4px; flex: 1; min-height: 0;">
               <div class="screener-controls-bar" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
                 <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                   <div class="field-inline">
@@ -773,6 +773,15 @@
                       <option value="SUPERTREND_BULL">SuperTrend 🟢 Bull</option>
                       <option value="BLOODBATH">🩸 Bloodbath Capitulation (&le; 15)</option>
                       <option value="TATTOO_EUPHORIA">💀 Tattoo Euphoria (&ge; 85)</option>
+                      <optgroup label="🎩 Buffett Value (Stocks)">
+                        <option value="BUFFETT_MOS">🎩 Buffett: Margin of Safety (Strong Buy)</option>
+                        <option value="BUFFETT_UNDERVALUED">🎩 Buffett: Undervalued</option>
+                        <option value="BUFFETT_FAIR">⚖️ Buffett: Fair Value</option>
+                        <option value="BUFFETT_OVER">🎩 Buffett: Overvalued / Trim</option>
+                        <option value="BUFFETT_TRAP">⚠️ Buffett: Value Trap Risk</option>
+                        <option value="BUFFETT_DISCOUNT">🎩 Buffett: Discount to Fair Value &ge; 25%</option>
+                        <option value="BUFFETT_WIDE_MOAT">🏰 Buffett: Wide Moat (&ge; 70) + F-Score &ge; 7</option>
+                      </optgroup>
                     </select>
                   </div>
                   <div class="field-inline">
@@ -808,7 +817,7 @@
                 </div>
               </div>
 
-              <div class="table-scroll" style="flex: 1; max-height: 250px; overflow-y: auto;">
+              <div class="table-scroll" style="flex: 1; min-height: 0; overflow-y: auto;">
                 <table class="data-table" id="table-market-screener">
                   <thead>
                     <tr>
@@ -820,11 +829,12 @@
                       <th>MACD</th>
                       <th>SuperTrend</th>
                       <th>Rating</th>
+                      <th class="col-buffett" title="Warren Buffett Intrinsic Value: verdict + discount to fair value (stocks only)">🎩 Buffett Value</th>
                       <th style="text-align: right;">Action</th>
                     </tr>
                   </thead>
                   <tbody id="tbody-market-screener">
-                    <tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">Click '🔄 Scan Market' to run multi-symbol technical screening.</td></tr>
+                    <tr><td colspan="10" class="text-center text-muted" style="padding: 2rem;">Click '🔄 Scan Market' to run multi-symbol technical screening.</td></tr>
                   </tbody>
                 </table>
               </div>

@@ -405,6 +405,86 @@
       }
     },
 
+    // --- 2b. Buffett Value Screener Helpers ---
+    isBuffettScreenerPreset(preset) {
+      return [
+        'BUFFETT_MOS', 'BUFFETT_UNDERVALUED', 'BUFFETT_FAIR', 'BUFFETT_OVER',
+        'BUFFETT_TRAP', 'BUFFETT_DISCOUNT', 'BUFFETT_WIDE_MOAT'
+      ].includes(String(preset || '').toUpperCase());
+    },
+
+    /**
+     * Build a compact Buffett ("Intelligent Investor") valuation entry for a screener row.
+     * Uses the exact same engine as the chart overlay (Intrinsic Value + Margin of Safety).
+     */
+    buildScreenerBuffettEntry(candles, fundamentalsData) {
+      if (!Array.isArray(candles) || candles.length < 5) return null;
+      const src = fundamentalsData;
+      if (!src || src.ok === false || src.isEquity === false) return null;
+      if (!src.current && !(Array.isArray(src.points) && src.points.length > 0)) return null;
+      if (typeof IndicatorsEngine === 'undefined' || typeof IndicatorsEngine.calculateBuffettValueOverlay !== 'function') return null;
+
+      let res = null;
+      try {
+        res = IndicatorsEngine.calculateBuffettValueOverlay(candles, {
+          model: 'adaptive',
+          marginOfSafetyPct: 25,
+          overvaluedPct: 35,
+          requireQualityGuard: false,
+          requireTechConfirm: false,
+          showZones: false,
+          showHud: false
+        }, src);
+      } catch (_) {
+        return null;
+      }
+      if (!res || !res.hasData || !res.summary) return null;
+
+      const s = res.summary;
+      const num = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v) : null;
+      return {
+        symbol: String(src.symbol || '').toUpperCase(),
+        verdict: String(s.verdict || 'FAIR VALUE').toUpperCase(),
+        discountPct: num(s.discountPct),
+        fairValue: num(s.activeFairValue),
+        mosTarget: num(s.activeMosTarget),
+        overvaluedTarget: num(s.activeOvervaluedTarget),
+        moatScore: num(s.moatScore),
+        piotroskiFScore: num(s.piotroskiFScore),
+        qualityOk: s.qualityOk !== false,
+        currency: res.currency || src.currency || 'USD',
+        stale: Boolean(src.stale),
+        source: src.source || ''
+      };
+    },
+
+    matchScreenerBuffettPreset(entry, preset) {
+      if (!entry) return false;
+      const verdict = String(entry.verdict || '').toUpperCase();
+      const discount = Number(entry.discountPct);
+      const hasDiscount = Number.isFinite(discount);
+      const moat = Number(entry.moatScore);
+      const fScore = Number(entry.piotroskiFScore);
+      switch (String(preset || '').toUpperCase()) {
+        case 'BUFFETT_MOS':
+          return verdict === 'STRONG BUY (MOS)';
+        case 'BUFFETT_UNDERVALUED':
+          return verdict === 'STRONG BUY (MOS)' || verdict === 'UNDERVALUED';
+        case 'BUFFETT_FAIR':
+          return verdict === 'FAIR VALUE';
+        case 'BUFFETT_OVER':
+          return verdict === 'OVERVALUED' || verdict === 'SLIGHTLY EXPENSIVE';
+        case 'BUFFETT_TRAP':
+          return verdict === 'VALUE TRAP RISK';
+        case 'BUFFETT_DISCOUNT':
+          return hasDiscount && discount >= 25;
+        case 'BUFFETT_WIDE_MOAT':
+          return Number.isFinite(moat) && moat >= 70 && Number.isFinite(fScore) && fScore >= 7;
+        default:
+          return false;
+      }
+    },
+
     // --- 3. Multi-Symbol Market Screener ---
     setupMarketScreener() {
       const btnScan = document.getElementById('btn-scan-market');
@@ -439,6 +519,78 @@
         COMMODITIES: ['GC=F', 'SI=F', 'CL=F', 'BZ=F', 'NG=F', 'HG=F', 'ZC=F', 'ZW=F', 'ZS=F', 'PL=F', 'KC=F', 'SB=F']
       };
 
+      const STOCK_SET = new Set(DEFAULT_POOLS.STOCKS);
+      const localFundCache = new Map();
+      const fundCache = () => (window._stockFundamentalsCache instanceof Map ? window._stockFundamentalsCache : localFundCache);
+      const pendingFundamentals = new Map();
+      const fundamentalsQueue = [];
+      const MAX_FUNDAMENTALS_CONCURRENCY = 4;
+      let fundamentalsInFlight = 0;
+      let fundamentalsDone = 0;
+      let fundamentalsTotal = 0;
+
+      const withTimeout = (promise, ms) => Promise.race([
+        promise,
+        new Promise(resolve => setTimeout(() => resolve(null), ms))
+      ]);
+
+      const pumpFundamentalsQueue = () => {
+        while (fundamentalsInFlight < MAX_FUNDAMENTALS_CONCURRENCY && fundamentalsQueue.length > 0) {
+          const job = fundamentalsQueue.shift();
+          fundamentalsInFlight += 1;
+          withTimeout(
+            this.app.apiFetch(`/api/yahoo?fundamentals=${encodeURIComponent(job.symbol)}`)
+              .then(resp => (resp && resp.ok ? resp.json() : null))
+              .catch(() => null),
+            15000
+          ).then(data => {
+            fundamentalsInFlight -= 1;
+            if (data && data.ok !== false) {
+              const cache = fundCache();
+              if (cache.size >= 256) {
+                const oldestKey = cache.keys().next().value;
+                if (oldestKey !== undefined) cache.delete(oldestKey);
+              }
+              cache.set(job.symbol, data);
+            }
+            job.resolve(data);
+            pumpFundamentalsQueue();
+          });
+        }
+      };
+
+      const getFundamentals = (symbol) => {
+        const sym = String(symbol || '').toUpperCase();
+        if (!sym) return Promise.resolve(null);
+        const cached = fundCache().get(sym);
+        if (cached) return Promise.resolve(cached);
+        if (pendingFundamentals.has(sym)) return pendingFundamentals.get(sym);
+        const promise = new Promise(resolve => {
+          fundamentalsQueue.push({ symbol: sym, resolve });
+          pumpFundamentalsQueue();
+        });
+        pendingFundamentals.set(sym, promise);
+        promise.then(() => pendingFundamentals.delete(sym), () => pendingFundamentals.delete(sym));
+        return promise;
+      };
+
+      const isEquityScreenerSymbol = (symbol) => {
+        const cat = catSelect ? catSelect.value : 'STOCKS';
+        const sym = String(symbol || '').toUpperCase();
+        if (cat === 'STOCKS') return true;
+        if (cat === 'ALL') return STOCK_SET.has(sym);
+        return false;
+      };
+
+      const updateBuffettColumnVisibility = () => {
+        const table = document.getElementById('table-market-screener');
+        if (!table) return;
+        const cat = catSelect ? catSelect.value : 'STOCKS';
+        table.classList.toggle('screener-show-buffett', cat === 'STOCKS' || cat === 'ALL');
+      };
+
+      updateBuffettColumnVisibility();
+
       let lastScannedData = [];
       let scanSeq = 0;
       const screenerCache = new Map();
@@ -453,6 +605,54 @@
         this.app.switchSymbolOnActivePane(sym, tf);
         this.app.showToast(`Switched active chart to ${sym}`, 'info');
       });
+
+      const renderBuffettValue = (row) => {
+        const b = row && row.buffett;
+        const esc = this.esc.bind(this);
+        if (!b || !b.verdict) {
+          return '<span class="text-muted" title="Buffett fundamentals unavailable for this symbol">--</span>';
+        }
+        const verdict = String(b.verdict).toUpperCase();
+        let fg = 'var(--text-muted)';
+        let bg = 'var(--bg-secondary)';
+        let border = 'transparent';
+        let label = verdict;
+        if (verdict === 'STRONG BUY (MOS)') {
+          fg = '#10b981'; bg = 'rgba(16,185,129,0.20)'; border = 'rgba(16,185,129,0.45)'; label = '🎩 STRONG BUY (MoS)';
+        } else if (verdict === 'UNDERVALUED') {
+          fg = 'var(--color-bullish)'; bg = 'rgba(16,185,129,0.10)'; label = '🎩 UNDERVALUED';
+        } else if (verdict === 'FAIR VALUE') {
+          fg = 'var(--text-sub)'; bg = 'var(--bg-secondary)'; label = '⚖️ FAIR VALUE';
+        } else if (verdict === 'SLIGHTLY EXPENSIVE') {
+          fg = '#f59e0b'; bg = 'rgba(245,158,11,0.12)'; label = '🎩 EXPENSIVE';
+        } else if (verdict === 'OVERVALUED') {
+          fg = 'var(--color-bearish)'; bg = 'rgba(239,68,68,0.14)'; label = '🎩 OVERVALUED';
+        } else if (verdict === 'VALUE TRAP RISK') {
+          fg = '#f97316'; bg = 'rgba(249,115,22,0.16)'; border = 'rgba(249,115,22,0.45)'; label = '⚠️ VALUE TRAP';
+        }
+
+        const discount = (b.discountPct !== null && b.discountPct !== undefined && Number.isFinite(Number(b.discountPct)))
+          ? Number(b.discountPct) : null;
+        const discountHtml = discount === null ? '' :
+          ` <span style="color: ${discount >= 0 ? 'var(--color-bullish)' : 'var(--color-bearish)'}; font-weight: 700; font-size: 0.7rem;" title="Premium / discount to intrinsic value">${discount >= 0 ? '+' : ''}${discount.toFixed(1)}%</span>`;
+
+        const fmt = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? this.formatPx(Number(v)) : null;
+        const fairValue = fmt(b.fairValue);
+        const mosTarget = fmt(b.mosTarget);
+        const moat = (b.moatScore !== null && b.moatScore !== undefined && Number.isFinite(Number(b.moatScore)))
+          ? `${Math.round(Number(b.moatScore))}/100` : null;
+        const fScore = (b.piotroskiFScore !== null && b.piotroskiFScore !== undefined && Number.isFinite(Number(b.piotroskiFScore)))
+          ? `${Math.round(Number(b.piotroskiFScore))}/9` : null;
+        const parts = [];
+        if (fairValue) parts.push(`Fair value: ${b.currency || 'USD'} ${fairValue}`);
+        if (mosTarget) parts.push(`MoS target: ${b.currency || 'USD'} ${mosTarget}`);
+        if (moat) parts.push(`Moat: ${moat}`);
+        if (fScore) parts.push(`Piotroski F-Score: ${fScore}`);
+        if (discount !== null) parts.push(`Discount to fair value: ${discount.toFixed(1)}%`);
+        if (b.stale) parts.push('⚠ Stale fundamentals (offline snapshot)');
+
+        return `<span style="display: inline-block; background: ${bg}; color: ${fg}; border: 1px solid ${border}; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 0.7rem; white-space: nowrap;" title="${esc(parts.join(' · '))}">${esc(label)}${discountHtml}</span>`;
+      };
 
       const renderTable = () => {
         const preset = filterSelect ? filterSelect.value : 'ALL';
@@ -469,9 +669,25 @@
         else if (preset === 'SUPERTREND_BULL') filtered = filtered.filter(d => d.stDir === 1);
         else if (preset === 'BLOODBATH') filtered = filtered.filter(d => d.sentiment !== null && d.sentiment <= 15);
         else if (preset === 'TATTOO_EUPHORIA') filtered = filtered.filter(d => d.sentiment !== null && d.sentiment >= 85);
+        else if (this.isBuffettScreenerPreset(preset)) {
+          filtered = filtered.filter(d => this.matchScreenerBuffettPreset(d.buffett, preset));
+          // Buffett screens are valuation-driven — surface the deepest margin of safety first.
+          filtered.sort((a, b) => {
+            const da = (a.buffett && Number.isFinite(Number(a.buffett.discountPct))) ? Number(a.buffett.discountPct) : -Infinity;
+            const db = (b.buffett && Number.isFinite(Number(b.buffett.discountPct))) ? Number(b.buffett.discountPct) : -Infinity;
+            return db - da;
+          });
+        }
 
         if (filtered.length === 0) {
-          tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">No matching assets found for filter: ${esc(preset)}.</td></tr>`;
+          let emptyMsg = `No matching assets found for filter: ${esc(preset)}.`;
+          if (this.isBuffettScreenerPreset(preset)) {
+            const anyBuffett = lastScannedData.some(d => d.buffett);
+            emptyMsg += anyBuffett
+              ? ' Try another 🎩 Buffett preset (no equity currently matches this valuation zone).'
+              : ' 🎩 Buffett Value needs equity fundamentals — run the scan with the Stocks category.';
+          }
+          tbody.innerHTML = `<tr><td colspan="10" class="text-center text-muted" style="padding: 2rem;">${emptyMsg}</td></tr>`;
           return;
         }
 
@@ -523,6 +739,7 @@
               <td>${macdHtml}</td>
               <td>${stHtml}</td>
               <td>${ratingBadge}</td>
+              <td class="col-buffett">${renderBuffettValue(d)}</td>
               <td style="text-align: right;">
                 <button class="btn btn-ghost btn-sm" style="padding: 2px 6px; font-size: 0.7rem;" data-open-sym="${esc(d.symbol)}">View ↗</button>
               </td>
@@ -555,10 +772,18 @@
         }
         symbols = Array.from(new Set(symbols));
 
+        fundamentalsDone = 0;
+        fundamentalsTotal = cat === 'ALL'
+          ? symbols.filter(s => STOCK_SET.has(String(s).toUpperCase())).length
+          : (cat === 'STOCKS' ? symbols.length : 0);
+
         btnScan.disabled = true;
         btnScan.textContent = '⏳ Scanning...';
-        if (statusText) statusText.textContent = `Scanning ${symbols.length} symbols on ${tf}...`;
-        tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted" style="padding: 2rem;">Scanning ${symbols.length} market assets...</td></tr>`;
+        if (statusText) {
+          statusText.textContent = `Scanning ${symbols.length} symbols on ${tf}` +
+            (fundamentalsTotal > 0 ? ` · 🎩 Buffett value for ${fundamentalsTotal} equities...` : '...');
+        }
+        tbody.innerHTML = `<tr><td colspan="10" class="text-center text-muted" style="padding: 2rem;">Scanning ${symbols.length} market assets${fundamentalsTotal > 0 ? ' + 🎩 Buffett fundamentals' : ''}...</td></tr>`;
 
         try {
           const tickerMap = new Map();
@@ -671,6 +896,18 @@
                 } catch (_) {}
               }
 
+              // 🎩 Buffett Value enrichment (equities only): intrinsic value / MoS verdict
+              let buffett = null;
+              if (isEquityScreenerSymbol(sym)) {
+                const fundData = await getFundamentals(sym);
+                buffett = this.buildScreenerBuffettEntry(candles, fundData);
+                fundamentalsDone += 1;
+                if (statusText && fundamentalsTotal > 0) {
+                  statusText.textContent = `🎩 Loading Buffett value ${Math.min(fundamentalsDone, fundamentalsTotal)}/${fundamentalsTotal}` +
+                    ` · ${symbols.length} assets on ${tf}...`;
+                }
+              }
+
               // Composite technical score (-8 to +8)
               let score = 0;
               if (lastRsi !== null) {
@@ -711,6 +948,7 @@
                 sentiment: lastSentiment,
                 bloodBuy: lastBloodBuy,
                 tattooSell: lastTattooSell,
+                buffett,
                 rating,
                 score
               });
@@ -732,7 +970,11 @@
           lastScannedData = scanned;
 
           renderTable();
-          if (statusText) statusText.textContent = `Scanned ${scanned.length} assets on ${tf}.`;
+          if (statusText) {
+            const buffettCount = scanned.filter(d => d.buffett).length;
+            statusText.textContent = `Scanned ${scanned.length} assets on ${tf}.` +
+              (fundamentalsTotal > 0 ? ` 🎩 Buffett value: ${buffettCount}/${fundamentalsTotal} equities.` : '');
+          }
           this.app.playAudioPing('order');
         } finally {
           if (mySeq === scanSeq) {
@@ -743,8 +985,32 @@
       };
 
       btnScan.addEventListener('click', runScan);
-      if (filterSelect) filterSelect.addEventListener('change', renderTable);
-      if (catSelect) catSelect.addEventListener('change', runScan);
+      if (filterSelect) filterSelect.addEventListener('change', () => {
+        const preset = filterSelect.value;
+        if (this.isBuffettScreenerPreset(preset)) {
+          const cat = catSelect ? catSelect.value : 'STOCKS';
+          if (cat !== 'STOCKS' && cat !== 'ALL') {
+            if (catSelect) catSelect.value = 'STOCKS';
+            updateBuffettColumnVisibility();
+            if (this.app.showToast) {
+              this.app.showToast('🎩 Buffett Value ფილტრი აქციებზე მუშაობს — იწყება Stocks სკანირება', 'info', 3500);
+            }
+            runScan();
+            return;
+          }
+          const needsEnrichment = lastScannedData.length === 0 ||
+            lastScannedData.some(d => isEquityScreenerSymbol(d.symbol) && !d.buffett);
+          if (needsEnrichment) {
+            runScan();
+            return;
+          }
+        }
+        renderTable();
+      });
+      if (catSelect) catSelect.addEventListener('change', () => {
+        updateBuffettColumnVisibility();
+        runScan();
+      });
       if (tfSelect) tfSelect.addEventListener('change', runScan);
     },
 
