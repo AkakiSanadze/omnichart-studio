@@ -1586,16 +1586,19 @@ class ChartPane {
         const baseYAtP2 = p0.y + slope * (p2.x - p0.x);
         const dy = p2.y - baseYAtP2;
 
-        if (this._distanceToSegment(x, y, p0.x, p0.y, p1.x, p1.y) <= threshold ||
-            this._distanceToSegment(x, y, p0.x, p0.y + dy, p1.x, p1.y + dy) <= threshold ||
-            this._distanceToSegment(x, y, p0.x, p0.y + dy / 2, p1.x, p1.y + dy / 2) <= threshold) {
+        const extendRight = !!(d.style?.extendRight || d.extendRight);
+        const endX = extendRight ? Math.max(p1.x, this.getChartArea().w) : p1.x;
+        const endY = p0.y + slope * (endX - p0.x);
+        if (this._distanceToSegment(x, y, p0.x, p0.y, endX, endY) <= threshold ||
+            this._distanceToSegment(x, y, p0.x, p0.y + dy, endX, endY + dy) <= threshold ||
+            this._distanceToSegment(x, y, p0.x, p0.y + dy / 2, endX, endY + dy / 2) <= threshold) {
           return { drawing: d, handleIndex: -1 };
         }
         // Channel polygon hit
-        const minX = Math.min(p0.x, p1.x) - 4;
-        const maxX = Math.max(p0.x, p1.x) + 4;
-        const minY = Math.min(p0.y, p1.y, p0.y + dy, p1.y + dy) - 4;
-        const maxY = Math.max(p0.y, p1.y, p0.y + dy, p1.y + dy) + 4;
+        const minX = Math.min(p0.x, endX) - 4;
+        const maxX = Math.max(p0.x, endX) + 4;
+        const minY = Math.min(p0.y, endY, p0.y + dy, endY + dy) - 4;
+        const maxY = Math.max(p0.y, endY, p0.y + dy, endY + dy) + 4;
         if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
           return { drawing: d, handleIndex: -1 };
         }
@@ -6096,24 +6099,27 @@ class ChartPane {
       const slope = Math.abs(dx10) > 0.001 ? (p1.y - p0.y) / dx10 : 0;
       const baseYAtP2 = p0.y + slope * (p2.x - p0.x);
       const dy = p2.y - baseYAtP2;
+      const extendRight = !!(style.extendRight || d.extendRight);
+      const endX = extendRight ? Math.max(p1.x, this.getChartArea().w) : p1.x;
+      const endY = p0.y + slope * (endX - p0.x);
 
       // Base line
       ctx.beginPath();
       ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
+      ctx.lineTo(endX, endY);
       ctx.stroke();
 
       // Parallel line
       ctx.beginPath();
       ctx.moveTo(p0.x, p0.y + dy);
-      ctx.lineTo(p1.x, p1.y + dy);
+      ctx.lineTo(endX, endY + dy);
       ctx.stroke();
 
       // Midline (dashed)
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
       ctx.moveTo(p0.x, p0.y + dy / 2);
-      ctx.lineTo(p1.x, p1.y + dy / 2);
+      ctx.lineTo(endX, endY + dy / 2);
       ctx.stroke();
       ctx.setLineDash([]);
 
@@ -6121,8 +6127,8 @@ class ChartPane {
       ctx.fillStyle = style.fill || this._colorWithAlpha(color, 0.10);
       ctx.beginPath();
       ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
-      ctx.lineTo(p1.x, p1.y + dy);
+      ctx.lineTo(endX, endY);
+      ctx.lineTo(endX, endY + dy);
       ctx.lineTo(p0.x, p0.y + dy);
       ctx.closePath();
       ctx.fill();
@@ -9463,6 +9469,7 @@ class ChartPane {
       <div class="fdb-sep"></div>
       <button class="fdb-btn fdb-width-btn" title="Line Width">2px</button>
       <button class="fdb-btn fdb-dash-btn" title="Dashed / Solid">┈</button>
+      <button class="fdb-btn fdb-extend-btn hidden" title="Extend Channel Right">⇥</button>
       <button class="fdb-btn fdb-lock-btn" title="Lock Drawing">🔓</button>
       <button class="fdb-btn fdb-clone-btn" title="Clone Drawing">📋</button>
       <button class="fdb-btn fdb-edit-btn hidden" title="Edit Text">✏️</button>
@@ -9511,6 +9518,20 @@ class ChartPane {
       this.selectedDrawing.style.dashed = isDashed;
       this.selectedDrawing.style.dash = isDashed;
       dashBtn.classList.toggle('active', isDashed);
+      if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
+      this.render();
+    });
+
+    const extendBtn = this.floatingToolbar.querySelector('.fdb-extend-btn');
+    extendBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!this.selectedDrawing) return;
+      this.pushDrawingSnapshot();
+      if (!this.selectedDrawing.style) this.selectedDrawing.style = {};
+      const next = !(this.selectedDrawing.style.extendRight || this.selectedDrawing.extendRight);
+      this.selectedDrawing.style.extendRight = next;
+      this.selectedDrawing.extendRight = next;
+      extendBtn.classList.toggle('active', next);
       if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
       this.render();
     });
@@ -9581,6 +9602,13 @@ class ChartPane {
     if (dashBtn) {
       const isDashed = !!(d.style?.dashed || d.style?.dash);
       dashBtn.classList.toggle('active', isDashed);
+    }
+
+    const extendBtn = this.floatingToolbar.querySelector('.fdb-extend-btn');
+    if (extendBtn) {
+      const tt = d.toolType || d.type;
+      extendBtn.classList.toggle('hidden', tt !== 'channel');
+      extendBtn.classList.toggle('active', !!(d.style?.extendRight || d.extendRight));
     }
 
     const editBtn = this.floatingToolbar.querySelector('.fdb-edit-btn');

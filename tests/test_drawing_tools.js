@@ -116,7 +116,59 @@ function testCrossTimeframeTimeAnchor() {
   console.log('✓ cross-timeframe time-anchored resolution passed');
 }
 
+function makeRecordingCtx() {
+  const calls = [];
+  const ctx = {
+    calls,
+    save() {}, restore() {}, beginPath() {}, closePath() {},
+    moveTo(x, y) { calls.push(['M', x, y]); },
+    lineTo(x, y) { calls.push(['L', x, y]); },
+    stroke() {}, fill() {}, setLineDash() {}, fillText() {}, roundRect() {}, fillRect() {}, arc() {},
+    measureText: () => ({ width: 10 }),
+    strokeStyle: '', fillStyle: '', lineWidth: 1, font: '', textAlign: ''
+  };
+  return ctx;
+}
+
+function testChannelExtendRight() {
+  const p = makePane();
+  p.ctx = makeRecordingCtx();
+  const mk = (extend) => ({
+    id: 'ch_' + (extend ? 'ext' : 'plain'),
+    symbol: 'BTCUSDT',
+    toolType: 'channel',
+    points: [
+      { barIndex: 10, price: 110, time: p.candles[10].time },
+      { barIndex: 40, price: 100, time: p.candles[40].time },
+      { barIndex: 40, price: 90, time: p.candles[40].time }
+    ],
+    style: { color: '#3b82f6', lineWidth: 2, extendRight: extend }
+  });
+
+  p._drawSingleTool(mk(false), { min: 80, max: 120, range: 40 }, 400, p.candles);
+  let maxX = Math.max(...p.ctx.calls.filter(c => c[0] === 'L').map(c => c[1]));
+  assert.strictEqual(maxX, 320, 'without extendRight the channel rails must stop at the 2nd point (x=320)');
+
+  p.ctx = makeRecordingCtx();
+  const ext = mk(true);
+  p._drawSingleTool(ext, { min: 80, max: 120, range: 40 }, 400, p.candles);
+  maxX = Math.max(...p.ctx.calls.filter(c => c[0] === 'L').map(c => c[1]));
+  assert.strictEqual(maxX, 760, 'extendRight must draw the rails to the chart right edge (x=760)');
+
+  // Hit-test parity: the extended part of the base rail must be selectable
+  delete p._findDrawingAt; // use the real prototype hit-test (makePane stubs it for the click-flow tests)
+  p.drawings = [ext];
+  // base rail: (80,360) -> (320,400); slope 40/240; at x=600 y = 360 + (40/240)*520 ≈ 446.7
+  const hit = p._findDrawingAt(600, 447);
+  assert.ok(hit && hit.drawing && hit.drawing.id === 'ch_ext', 'extended channel rail must be hit-testable');
+  // Same coordinates must NOT hit the non-extended channel
+  p.drawings = [mk(false)];
+  assert.strictEqual(p._findDrawingAt(600, 447), null, 'non-extended channel must not hit beyond its 2nd point');
+  console.log('✓ channel extend-right render + hit-test passed');
+}
+
 testChannelThreeClickFlow();
 testChannelDragWidthFlow();
+testChannelExtendRight();
 testCrossTimeframeTimeAnchor();
 console.log('\nALL DRAWING TOOLS TESTS PASSED!');
