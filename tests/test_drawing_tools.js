@@ -415,6 +415,73 @@ function testHiddenScaleBadgeSkipped() {
   console.log('✓ hidden price-scale badge guard present passed');
 }
 
+function testDrawingManagementApi() {
+  const p = makePane();
+  const events = [];
+  p.onDrawingsUpdated = (ds, meta) => events.push(meta && meta.action);
+  const d = {
+    id: 'm1', symbol: 'BTCUSDT', toolType: 'horizontal',
+    points: [{ barIndex: 20, price: 100, time: p.candles[20].time }],
+    style: {}
+  };
+  p.drawings = [d];
+  delete p._findDrawingAt;
+
+  assert.strictEqual(p.selectDrawingById('nope'), false);
+  assert.strictEqual(p.selectedDrawing, null);
+  assert.strictEqual(p.selectDrawingById('m1'), true);
+  assert.strictEqual(p.selectedDrawing, d);
+
+  // დამალვა: hidden + style.hidden, არჩევა მოიხსნება, hit-test აღარ ხდება
+  assert.strictEqual(p.setDrawingHidden('m1', true), true);
+  assert.strictEqual(d.hidden, true);
+  assert.strictEqual(d.style.hidden, true, 'hidden must be persisted inside style');
+  assert.strictEqual(p.selectedDrawing, null, 'hiding a selected drawing must deselect it');
+  assert.strictEqual(p._findDrawingAt(160, 400), null);
+  assert.strictEqual(events[events.length - 1], 'update');
+  assert.strictEqual(p.setDrawingHidden('nope', true), false);
+
+  // ფარული row-ის არჩევა tree-დან ხსნის დამალვას (dead-end არ რჩება)
+  assert.strictEqual(p.selectDrawingById('m1'), true);
+  assert.strictEqual(d.hidden, false);
+  assert.strictEqual(d.style.hidden, false);
+  assert.strictEqual(p.selectedDrawing, d);
+
+  assert.strictEqual(p.renameDrawing('m1', 'Major Support'), true);
+  assert.strictEqual(d.label, 'Major Support');
+  assert.strictEqual(d.style.label, 'Major Support');
+  assert.strictEqual(p.renameDrawing('nope', 'x'), false);
+
+  assert.strictEqual(p.setDrawingLocked('m1', true), true);
+  assert.strictEqual(d.locked, true);
+  assert.strictEqual(d.style.locked, true);
+  assert.strictEqual(p.setDrawingLocked('m1', false), true);
+
+  assert.strictEqual(p.deleteDrawingById('m1'), true);
+  assert.strictEqual(p.drawings.length, 0);
+  assert.strictEqual(p.deleteDrawingById('m1'), false);
+  console.log('✓ drawing management API (select/hide/lock/rename/delete) passed');
+}
+
+function testHideAllDrawings() {
+  const p = makePane();
+  const events = [];
+  p.onDrawingsUpdated = (ds, meta) => events.push(meta && meta.action);
+  const mk = (id) => ({ id, symbol: 'BTCUSDT', toolType: 'horizontal', points: [{ barIndex: 20, price: 100, time: p.candles[20].time }], style: {} });
+  p.drawings = [mk('a'), mk('b')];
+  delete p._findDrawingAt;
+  p.selectedDrawing = p.drawings[0];
+  p.setAllDrawingsHidden(true);
+  assert.strictEqual(p.drawings.every(x => x.hidden === true && x.style.hidden === true), true);
+  assert.strictEqual(p.selectedDrawing, null);
+  assert.strictEqual(p._findDrawingAt(160, 400), null);
+  assert.strictEqual(events[events.length - 1], 'batch');
+  p.setAllDrawingsHidden(false);
+  assert.ok(p._findDrawingAt(160, 400));
+  assert.strictEqual(p.drawings.every(x => !x.hidden && !x.style.hidden), true);
+  console.log('✓ hide-all / show-all drawings passed');
+}
+
 testChannelThreeClickFlow();
 testChannelDragWidthFlow();
 testChannelExtendRight();
@@ -430,4 +497,6 @@ testTimeWindowPreserved();
 testZOrderLayers();
 testHiddenDrawingSkipped();
 testHiddenScaleBadgeSkipped();
+testDrawingManagementApi();
+testHideAllDrawings();
 console.log('\nALL DRAWING TOOLS TESTS PASSED!');

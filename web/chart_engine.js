@@ -928,6 +928,93 @@ class ChartPane {
     this.render();
   }
 
+  _getDrawingById(id) {
+    return (this.drawings || []).find(d => d.id === id) || null;
+  }
+
+  selectDrawingById(id) {
+    const d = this._getDrawingById(id);
+    if (!d) { this.selectedDrawing = null; this.render(); return false; }
+    if (d.hidden) {
+      this.pushDrawingSnapshot();
+      d.hidden = false;
+      if (!d.style) d.style = {};
+      d.style.hidden = false;
+      if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: d });
+    }
+    this.selectedDrawing = d;
+    this.render();
+    return true;
+  }
+
+  setDrawingHidden(id, hidden) {
+    const d = this._getDrawingById(id);
+    if (!d) return false;
+    if (!!d.hidden === !!hidden) return true;
+    this.pushDrawingSnapshot();
+    d.hidden = !!hidden;
+    if (!d.style) d.style = {};
+    d.style.hidden = !!hidden;
+    if (d.hidden && this.selectedDrawing && this.selectedDrawing.id === id) this.selectedDrawing = null;
+    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: d });
+    this.render();
+    return true;
+  }
+
+  setDrawingLocked(id, locked) {
+    const d = this._getDrawingById(id);
+    if (!d) return false;
+    if (!!d.locked === !!locked) return true;
+    this.pushDrawingSnapshot();
+    d.locked = !!locked;
+    if (!d.style) d.style = {};
+    d.style.locked = !!locked;
+    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: d });
+    this.render();
+    return true;
+  }
+
+  renameDrawing(id, label) {
+    const d = this._getDrawingById(id);
+    if (!d) return false;
+    if ((d.label || '') === String(label ?? '').trim().slice(0, 80) && !d.style) return true;
+    this.pushDrawingSnapshot();
+    const val = String(label ?? '').trim().slice(0, 80);
+    d.label = val;
+    if (!d.style) d.style = {};
+    d.style.label = val;
+    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: d });
+    this.render();
+    return true;
+  }
+
+  deleteDrawingById(id) {
+    const d = this._getDrawingById(id);
+    if (!d) return false;
+    this.pushDrawingSnapshot();
+    this.drawings = this.drawings.filter(x => x.id !== id);
+    if (this.selectedDrawing && this.selectedDrawing.id === id) this.selectedDrawing = null;
+    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'delete', drawing: d, id });
+    this.render();
+    return true;
+  }
+
+  setAllDrawingsHidden(hidden) {
+    if (!this.drawings || this.drawings.length === 0) return 0;
+    const changed = this.drawings.some(d => !!d.hidden !== !!hidden || !d.style || !!d.style.hidden !== !!hidden);
+    if (!changed) return 0;
+    this.pushDrawingSnapshot();
+    for (const d of this.drawings) {
+      d.hidden = !!hidden;
+      if (!d.style) d.style = {};
+      d.style.hidden = !!hidden;
+    }
+    if (hidden) this.selectedDrawing = null;
+    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'batch' });
+    this.render();
+    return this.drawings.length;
+  }
+
   setMainPaneMaximized(enabled) {
     const next = !!enabled;
     if (this.mainPaneMaximized === next) return;
