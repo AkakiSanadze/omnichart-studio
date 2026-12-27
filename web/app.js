@@ -305,6 +305,54 @@
     }, duration);
   }
 
+  // --- Promise-based In-App Dialogs (replaces blocking window.confirm / window.prompt) ---
+  let _ocsDialogPending = null;
+  function _ocsDialog({ title = 'დადასტურება', message = '', defaultValue = null, okText = 'OK', cancelText = 'გაუქმება' }) {
+    return new Promise(resolve => {
+      const dlg = document.getElementById('dialog-ocs-prompt');
+      if (!dlg) {
+        resolve(defaultValue === null ? confirm(message || title) : prompt(title, defaultValue));
+        return;
+      }
+      if (_ocsDialogPending) _ocsDialogPending(null);
+      const titleEl = document.getElementById('ocs-prompt-title');
+      const msgEl = document.getElementById('ocs-prompt-message');
+      const input = document.getElementById('ocs-prompt-input');
+      const okBtn = document.getElementById('ocs-prompt-ok');
+      const cancelBtn = document.getElementById('ocs-prompt-cancel');
+      const hasInput = defaultValue !== null;
+      if (titleEl) titleEl.textContent = title;
+      if (msgEl) { msgEl.textContent = message || ''; msgEl.style.display = message ? '' : 'none'; }
+      if (input) { input.style.display = hasInput ? '' : 'none'; input.value = hasInput ? String(defaultValue) : ''; }
+      if (okBtn) okBtn.textContent = okText;
+      if (cancelBtn) cancelBtn.textContent = cancelText;
+
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        _ocsDialogPending = null;
+        if (dlg.open) dlg.close();
+        resolve(val);
+      };
+      _ocsDialogPending = finish;
+      if (okBtn) okBtn.onclick = () => finish(hasInput ? input.value : true);
+      if (cancelBtn) cancelBtn.onclick = () => finish(null);
+      dlg.oncancel = (e) => { e.preventDefault(); finish(null); };
+      if (input) input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); if (okBtn) okBtn.click(); } };
+      if (!dlg.open) dlg.showModal();
+      if (hasInput && input) { input.focus(); input.select(); }
+    });
+  }
+  function ocsConfirm(message, okText = 'კი') {
+    return _ocsDialog({ title: 'დადასტურება', message, defaultValue: null, okText, cancelText: 'გაუქმება' }).then(v => v === true);
+  }
+  function ocsPrompt(title, defaultValue = '') {
+    return _ocsDialog({ title, message: '', defaultValue: String(defaultValue ?? ''), okText: 'OK', cancelText: 'გაუქმება' }).then(v => (v === null ? null : String(v)));
+  }
+  window.ocsConfirm = ocsConfirm;
+  window.ocsPrompt = ocsPrompt;
+
   // --- Static Mode & Central API Adapter ---
   let STATIC_MODE = false;
   const _nativeFetch = window.fetch ? window.fetch.bind(window) : (typeof fetch !== 'undefined' ? fetch : null);
@@ -7371,7 +7419,10 @@
       const activePane = state.panes[state.activeSlotIndex];
       if (!activePane) return;
       const sym = (activePane.options.symbol || '').toUpperCase();
-      if (confirm(`Clear all drawings on ${sym}?`)) {
+      const okToClear = (typeof ocsConfirm === 'function')
+        ? await ocsConfirm(`წავშალოთ ყველა ნახაზი ${sym}-ზე?`)
+        : confirm(`Clear all drawings on ${sym}?`);
+      if (okToClear) {
         try {
           await apiFetch(`/api/drawings?symbol=${encodeURIComponent(sym)}`, { method: 'DELETE' });
           state.panes.forEach(p => {

@@ -9559,14 +9559,20 @@ class ChartPane {
     editBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (!this.selectedDrawing || this.selectedDrawing.toolType !== 'text') return;
-      const newText = prompt('Edit annotation text:', this.selectedDrawing.text || '');
-      if (newText !== null && newText.trim() !== '') {
-        this.pushDrawingSnapshot();
-        this.selectedDrawing.text = newText;
-        if (!this.selectedDrawing.style) this.selectedDrawing.style = {};
-        this.selectedDrawing.style.text = newText;
-        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
-        this.render();
+      const applyText = (newText) => {
+        if (newText !== null && String(newText).trim() !== '' && this.selectedDrawing) {
+          this.pushDrawingSnapshot();
+          this.selectedDrawing.text = newText;
+          if (!this.selectedDrawing.style) this.selectedDrawing.style = {};
+          this.selectedDrawing.style.text = newText;
+          if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
+          this.render();
+        }
+      };
+      if (typeof window !== 'undefined' && typeof window.ocsPrompt === 'function') {
+        window.ocsPrompt('ტექსტის რედაქტირება', this.selectedDrawing.text || '').then(applyText);
+      } else {
+        applyText(prompt('Edit annotation text:', this.selectedDrawing.text || ''));
       }
     });
 
@@ -10757,24 +10763,30 @@ class ChartPane {
       if (this.onToolReset) this.onToolReset();
       this.render();
     } else if (tool === 'text') {
-      const textVal = prompt('Enter annotation text:', 'Note');
-      if (textVal) {
-        this.pushDrawingSnapshot();
-        const d = {
-          id: newId,
-          symbol: this.options.symbol,
-          toolType: 'text',
-          text: textVal,
-          points: [{ barIndex: barIdx, price, time: curTime }],
-          style: { color: this._isLightTheme() ? '#0f172a' : '#f8fafc', lineWidth: 1.5 }
-        };
-        this.drawings.push(d);
-        this.selectedDrawing = d;
-        if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'add', drawing: d });
+      const finishText = (textVal) => {
+        if (textVal) {
+          this.pushDrawingSnapshot();
+          const d = {
+            id: newId,
+            symbol: this.options.symbol,
+            toolType: 'text',
+            text: textVal,
+            points: [{ barIndex: barIdx, price, time: curTime }],
+            style: { color: this._isLightTheme() ? '#0f172a' : '#f8fafc', lineWidth: 1.5 }
+          };
+          this.drawings.push(d);
+          this.selectedDrawing = d;
+          if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'add', drawing: d });
+        }
+        this.activeTool = 'cursor';
+        if (this.onToolReset) this.onToolReset();
+        this.render();
+      };
+      if (typeof window !== 'undefined' && typeof window.ocsPrompt === 'function') {
+        window.ocsPrompt('ტექსტი ჩარტზე', 'Note').then(finishText);
+      } else {
+        finishText(prompt('Enter annotation text:', 'Note'));
       }
-      this.activeTool = 'cursor';
-      if (this.onToolReset) this.onToolReset();
-      this.render();
     } else if (tool === 'brush') {
       this.currentDrawing = {
         id: newId,

@@ -167,8 +167,26 @@ function testChannelExtendRight() {
   console.log('✓ channel extend-right render + hit-test passed');
 }
 
+function testInAppDialogsWired() {
+  const fs = require('fs');
+  const path = require('path');
+  const root = path.join(__dirname, '..', 'web');
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const engine = fs.readFileSync(path.join(root, 'chart_engine.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.ok(html.includes('id="dialog-ocs-prompt"'), 'index.html must contain the generic in-app dialog');
+  assert.ok(app.includes('window.ocsPrompt ='), 'app.js must expose window.ocsPrompt');
+  assert.ok(app.includes('window.ocsConfirm ='), 'app.js must expose window.ocsConfirm');
+  assert.ok(app.includes('await ocsConfirm('), 'Clear All must use the in-app confirm');
+  assert.ok(!/if \(confirm\(`Clear all drawings/.test(app), 'Clear All must not block on window.confirm');
+  assert.ok(!/const textVal = prompt\(/.test(engine), 'Text tool must use window.ocsPrompt (prompt() only as fallback)');
+  assert.ok(!/const newText = prompt\('Edit annotation text/.test(engine), 'Edit-text must use window.ocsPrompt (prompt() only as fallback)');
+  console.log('✓ in-app dialog wiring (ocsConfirm/ocsPrompt) passed');
+}
+
 testChannelThreeClickFlow();
 testChannelDragWidthFlow();
 testChannelExtendRight();
 testCrossTimeframeTimeAnchor();
+testInAppDialogsWired();
 console.log('\nALL DRAWING TOOLS TESTS PASSED!');

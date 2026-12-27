@@ -2613,6 +2613,23 @@
     </div>
   </dialog>
 
+  <!-- Native HTML5 Dialog: Generic In-App Confirm / Prompt (window.ocsConfirm / window.ocsPrompt) -->
+  <dialog class="native-modal" id="dialog-ocs-prompt" aria-labelledby="ocs-prompt-title">
+    <div class="modal-box" style="width: 420px; max-width: 92vw;">
+      <div class="modal-header">
+        <h3 id="ocs-prompt-title" style="margin: 0; font-size: 1rem; font-weight: 700;">დადასტურება</h3>
+      </div>
+      <div class="modal-body" style="padding: 0.9rem 1rem; display: flex; flex-direction: column; gap: 0.6rem;">
+        <p id="ocs-prompt-message" style="margin: 0;"></p>
+        <input type="text" id="ocs-prompt-input" class="form-input" autocomplete="off">
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px;">
+        <button type="button" class="btn btn-secondary" id="ocs-prompt-cancel">გაუქმება</button>
+        <button type="button" class="btn btn-primary" id="ocs-prompt-ok">OK</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Global Modern Web Rich Educational Tooltip -->
   <div id="ocs-rich-tooltip" class="ocs-rich-tooltip hidden" role="tooltip" aria-hidden="true">
     <div class="ocs-tooltip-title" id="ocs-tooltip-title"></div>
