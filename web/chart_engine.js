@@ -745,7 +745,16 @@ class ChartPane {
     const candles = this.getActiveCandles();
     if (!candles || candles.length === 0) return false;
     const chartW = this.getChartArea().w;
-    if (!(chartW > 0)) return false;
+    if (!(chartW >= 200)) {
+      // Layout not settled yet (pane resize / CSS transition in flight) — retry briefly.
+      const tries = (this._timeWindowRetryTries || 0) + 1;
+      if (tries <= 6 && typeof setTimeout === 'function') {
+        this._timeWindowRetryTries = tries;
+        setTimeout(() => this.applyTimeWindow(win), 200);
+      }
+      return false;
+    }
+    this._timeWindowRetryTries = 0;
     const iLeft = this.timeToBarIndexFrac(win.tLeft);
     const iRight = this.timeToBarIndexFrac(win.tRight);
     const span = iRight - iLeft;
