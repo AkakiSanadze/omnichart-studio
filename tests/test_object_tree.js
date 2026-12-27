@@ -27,7 +27,7 @@ const helpersSrc = extractSnippet(
 );
 const sandbox = {};
 vm.createContext(sandbox);
-vm.runInContext(helpersSrc + '\n;globalThis.__ot = { buildDrawingTreeModel, drawingDisplayName };', sandbox);
+vm.runInContext(helpersSrc + '\n;globalThis.__ot = { buildDrawingTreeModel, drawingDisplayName, resolveDrawingSyncList };', sandbox);
 
 function testModel() {
   const { buildDrawingTreeModel, drawingDisplayName } = sandbox.__ot;
@@ -57,6 +57,19 @@ function testModel() {
   console.log('✓ object tree model builder passed');
 }
 
+function testSyncList() {
+  const { resolveDrawingSyncList } = sandbox.__ot;
+  const LIVE = [{ id: 'live' }];
+  const CAPTURED = [{ id: 'captured' }];
+  assert.strictEqual(resolveDrawingSyncList({ options: { symbol: 'BTCUSDT' }, drawings: LIVE }, 'btcusdt', CAPTURED), LIVE,
+    'same symbol: batch sync must read the live pane.drawings array (not the stale closure copy)');
+  assert.strictEqual(resolveDrawingSyncList({ options: { symbol: 'ETHUSDT' }, drawings: LIVE }, 'BTCUSDT', CAPTURED), CAPTURED,
+    'symbol changed: batch sync must keep the captured list of the original symbol');
+  assert.strictEqual(resolveDrawingSyncList(null, 'BTCUSDT', CAPTURED), CAPTURED, 'missing pane falls back to captured');
+  assert.strictEqual(resolveDrawingSyncList({ options: { symbol: 'BTCUSDT' } }, 'BTCUSDT', null).length, 0, 'missing drawings list yields empty array');
+  console.log('✓ batch sync source resolver passed');
+}
+
 function testWiring() {
   assert.ok(htmlSource.includes('data-sb="objects"'), 'index.html: sidebar Objects tab missing');
   assert.ok(htmlSource.includes('id="sb-panel-objects"'), 'index.html: sb-panel-objects missing');
@@ -70,9 +83,12 @@ function testWiring() {
   assert.ok(appSource.includes('activePane.renameDrawing(d.id, next)'), 'app.js: rename action missing');
   assert.ok(engineSource.includes('setDrawingHidden('), 'chart_engine.js: setDrawingHidden missing');
   assert.ok(engineSource.includes('deleteDrawingById('), 'chart_engine.js: deleteDrawingById missing');
+  assert.ok(appSource.includes('const syncList = resolveDrawingSyncList(pane, sym, drawings);'), 'app.js: batch sync must resolve live drawings via resolveDrawingSyncList');
+  assert.ok(appSource.includes("if ((p.drawings || []).length > 0 && typeof p.pushDrawingSnapshot === 'function') p.pushDrawingSnapshot();"), 'app.js: clear-all must push an undo snapshot before clearing');
   console.log('✓ object tree wiring passed');
 }
 
 testModel();
+testSyncList();
 testWiring();
 console.log('\nALL OBJECT TREE TESTS PASSED!');

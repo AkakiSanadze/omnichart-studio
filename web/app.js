@@ -246,6 +246,14 @@
         locked: !!(d.locked || (d.style && d.style.locked))
       }));
   }
+
+  // ბაჩ-სინქისთვის: ცოცხალი pane.drawings უნდა წაიკითხოს მაშინ, როცა 350ms-იანი timer რეალურად ირთვება,
+  // სხვა შემთხვევაში ამ დროში წაშლილი ნახაზი ძველი (stale) array-დან ისევ ჩაიწერება საცავში.
+  function resolveDrawingSyncList(pane, symbol, capturedDrawings) {
+    const liveSym = String((pane && pane.options && pane.options.symbol) || 'BTCUSDT').toUpperCase();
+    if (pane && liveSym === String(symbol || '').toUpperCase() && Array.isArray(pane.drawings)) return pane.drawings;
+    return Array.isArray(capturedDrawings) ? capturedDrawings : [];
+  }
   // --- /Object Tree helpers ---
 
   function renderDrawingTree() {
@@ -3675,18 +3683,19 @@
           if (pane._drawingSyncTimeout) clearTimeout(pane._drawingSyncTimeout);
           pane._drawingSyncTimeout = setTimeout(async () => {
             if (pane._destroyed) return;
+            const syncList = resolveDrawingSyncList(pane, sym, drawings);
             try {
               const res = await apiFetch(`/api/drawings?symbol=${encodeURIComponent(sym)}`);
               const remoteList = await res.json();
               if (Array.isArray(remoteList)) {
-                const currentIds = new Set(drawings.map(d => d.id));
+                const currentIds = new Set(syncList.map(d => d.id));
                 for (const r of remoteList) {
                   if (!currentIds.has(r.id)) {
                     await apiFetch(`/api/drawings?id=${encodeURIComponent(r.id)}`, { method: 'DELETE' });
                   }
                 }
               }
-              for (const d of drawings) {
+              for (const d of syncList) {
                 await apiFetch('/api/drawings', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
@@ -7518,6 +7527,7 @@
           await apiFetch(`/api/drawings?symbol=${encodeURIComponent(sym)}`, { method: 'DELETE' });
           state.panes.forEach(p => {
             if (p && String(p.options.symbol || '').toUpperCase() === sym) {
+              if ((p.drawings || []).length > 0 && typeof p.pushDrawingSnapshot === 'function') p.pushDrawingSnapshot();
               p.setDrawings([]);
             }
           });
