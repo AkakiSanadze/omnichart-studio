@@ -2479,6 +2479,11 @@ dialog.native-modal[open] .modal-box {
   text-decoration: line-through;
 }
 
+.sb-active-ind-item.is-selected {
+  border-color: var(--color-accent);
+  background: var(--bg-card-hover);
+}
+
 .sb-active-ind-left {
   display: flex;
   align-items: center;

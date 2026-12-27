@@ -1185,6 +1185,10 @@
           🔔 Alerts
           <span class="tab-count-badge hidden" id="sb-badge-alerts">0</span>
         </button>
+        <button class="sb-tab" data-sb="objects" title="ობიექტების ხე (ნახაზები)">
+          🧩 Objects
+          <span class="tab-count-badge hidden" id="sb-badge-objects">0</span>
+        </button>
         <button class="sb-tab" data-sb="import" title="Import CSV / JSON">📁 Import</button>
       </div>
 
@@ -1308,6 +1312,22 @@
             data-tooltip-title="სპრედი (Spread)"
             data-tooltip-body="სხვაობა საუკეთესო Ask-სა და Bid-ს შორის. დააჭირეთ ცენტრირებისთვის.">Spread: $0.00 (0.00%)</div>
           <div class="ob-bids-list" id="ob-bids"></div>
+        </div>
+      </div>
+
+      <!-- 3b. Objects Tree Panel (Drawings) -->
+      <div class="sb-panel" id="sb-panel-objects">
+        <div class="sb-active-ind-box" style="border:0;padding:0.4rem 0.5rem;margin:0;">
+          <div class="sb-active-ind-header">
+            <div class="sb-active-ind-title">
+              <span>ნახაზები (Objects)</span>
+              <span class="sb-active-count-pill" id="sb-drawings-count">0</span>
+            </div>
+            <div class="sb-active-ind-actions">
+              <button type="button" id="btn-drawings-toggle-all-vis" class="btn-sb-mini" title="ყველას დამალვა / გამოჩენა">👁</button>
+            </div>
+          </div>
+          <div class="sb-active-ind-list" id="sb-drawings-list"></div>
         </div>
       </div>
 

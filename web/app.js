@@ -216,6 +216,77 @@
     return fallback;
   }
 
+  // --- Object Tree helpers (test-extracted) ---
+  const DRAWING_TYPE_NAMES = {
+    trendline: 'Trend Line', ray: 'Ray', horizontal: 'Horizontal Line', vertical: 'Vertical Line',
+    channel: 'Parallel Channel', fib: 'Fib Retracement', fibext: 'Fib Extension',
+    avwap: 'Anchored VWAP', rect: 'Rectangle', long: 'Long Position', short: 'Short Position',
+    ruler: 'Measure Ruler', brush: 'Brush', text: 'Text',
+    extline: 'Extended Line', hray: 'Horizontal Ray', crossline: 'Crossline'
+  };
+
+  function drawingDisplayName(d) {
+    const custom = String((d && (d.label || d.text)) || '').trim();
+    if (custom) return custom;
+    const t = (d && (d.toolType || d.type)) || '';
+    return DRAWING_TYPE_NAMES[t] || t || 'Drawing';
+  }
+
+  function buildDrawingTreeModel(drawings, symbol) {
+    const list = Array.isArray(drawings) ? drawings : [];
+    const symUp = String(symbol || '').toUpperCase();
+    return list
+      .filter(d => d && (!d.symbol || !symUp || String(d.symbol).toUpperCase() === symUp))
+      .map(d => ({
+        id: d.id,
+        name: drawingDisplayName(d),
+        type: d.toolType || d.type || '',
+        color: (d.style && d.style.color) || d.color || '#3b82f6',
+        hidden: !!(d.hidden ?? (d.style && d.style.hidden)),
+        locked: !!(d.locked || (d.style && d.style.locked))
+      }));
+  }
+  // --- /Object Tree helpers ---
+
+  function renderDrawingTree() {
+    const listEl = document.getElementById('sb-drawings-list');
+    if (!listEl) return;
+    const activePane = state.panes[state.activeSlotIndex];
+    const sym = (activePane && activePane.options && activePane.options.symbol) || '';
+    const model = buildDrawingTreeModel(activePane ? activePane.drawings : [], sym);
+    const countEl = document.getElementById('sb-drawings-count');
+    const badgeEl = document.getElementById('sb-badge-objects');
+    const eyeAllBtn = document.getElementById('btn-drawings-toggle-all-vis');
+    if (countEl) countEl.textContent = String(model.length);
+    if (badgeEl) { badgeEl.textContent = String(model.length); badgeEl.classList.toggle('hidden', model.length === 0); }
+    const anyVisible = model.some(m => !m.hidden);
+    if (eyeAllBtn) {
+      eyeAllBtn.classList.toggle('is-dim', model.length > 0 && !anyVisible);
+      eyeAllBtn.title = anyVisible ? 'ყველას დამალვა' : 'ყველას გამოჩენა';
+    }
+    if (model.length === 0) {
+      listEl.innerHTML = '<div class="sb-active-ind-empty">ნახაზები არ არის — აირჩიეთ ხელსაწყო მარცხენა პანელიდან</div>';
+      return;
+    }
+    const eyeOnSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const eyeOffSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+    const selectedId = activePane && activePane.selectedDrawing ? activePane.selectedDrawing.id : null;
+    listEl.innerHTML = model.map(m => `
+      <div class="sb-active-ind-item ${m.hidden ? 'is-hidden' : ''} ${m.id === selectedId ? 'is-selected' : ''}" data-drawing-id="${escapeHtml(m.id)}" style="margin-bottom:4px;">
+        <div class="sb-active-ind-left" title="${escapeHtml(m.name)}">
+          <span class="sb-active-ind-dot" style="background:${escapeHtml(sanitizeHexColor(m.color))}"></span>
+          <span class="sb-active-ind-name">${escapeHtml(m.name)}</span>
+          <span class="sb-active-ind-tag">${escapeHtml(m.type)}</span>
+        </div>
+        <div class="sb-active-ind-btns">
+          <button type="button" class="sb-ind-btn" data-drawing-action="vis" title="${m.hidden ? 'გამოჩენა' : 'დამალვა'}">${m.hidden ? eyeOffSvg : eyeOnSvg}</button>
+          <button type="button" class="sb-ind-btn" data-drawing-action="lock" title="${m.locked ? 'განბლოკვა' : 'დაბლოკვა'}">${m.locked ? '🔒' : '🔓'}</button>
+          <button type="button" class="sb-ind-btn sb-ind-btn-del" data-drawing-action="delete" title="წაშლა">✕</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
   function getSharedSyncToken() {
     let sessTok = '';
     try { sessTok = sessionStorage.getItem('ocs.sync_token') || ''; } catch (_) {}
@@ -2293,6 +2364,10 @@
             style: payload.style || {},
             createdAt: payload.createdAt || new Date().toISOString()
           };
+          if (payload.text) savedDrw.text = payload.text;
+          if (payload.label) savedDrw.label = payload.label;
+          savedDrw.locked = !!(payload.locked ?? savedDrw.style.locked);
+          savedDrw.hidden = !!(payload.hidden ?? savedDrw.style.hidden);
           const existingIdx = list.findIndex(d => d.id === savedDrw.id);
           if (existingIdx >= 0) {
             list[existingIdx] = savedDrw;
@@ -3575,6 +3650,7 @@
       };
 
       pane.onDrawingsUpdated = async (drawings, meta) => {
+        renderDrawingTree();
         const sym = (pane.options.symbol || 'BTCUSDT').toUpperCase();
         syncSiblingPaneDrawings(sym, drawings);
         try {
@@ -3811,6 +3887,7 @@
       }
 
       syncIndicatorModalWithActivePane();
+      renderDrawingTree();
       if (typeof state._pushAgentState === 'function') state._pushAgentState();
     }
   }
@@ -6504,6 +6581,7 @@
         const drawings = await drwResp.json();
         if (pane._loadReqId !== reqId) return;
         pane.setDrawings(drawings);
+        if (pane === state.panes[state.activeSlotIndex]) renderDrawingTree();
       }
 
       // 3. Fetch orderbook if symbol changed (or orderbook missing) and panel/walls active
@@ -6995,12 +7073,14 @@
     document.querySelectorAll('.sb-panel').forEach(p => p.classList.remove('active'));
     targetTab.classList.add('active');
     targetPanel.classList.add('active');
+    if (tabName === 'objects') renderDrawingTree();
 
     const mobileTitleMap = {
       watchlist: '📋 Watchlist',
       indicators: 'ƒx ინდიკატორები და სესიები',
       orderbook: '🧱 Order Book & Walls',
       alerts: '🔔 Smart Alerts',
+      objects: '🧩 Objects (ნახაზები)',
       import: '📁 CSV / JSON იმპორტი'
     };
     const mobileTitleEl = document.getElementById('sidebar-mobile-title');
@@ -7441,6 +7521,7 @@
               p.setDrawings([]);
             }
           });
+          renderDrawingTree();
           showToast('Drawings cleared.', 'info');
         } catch (err) {
           console.error('Failed to clear drawings:', err);
@@ -7985,6 +8066,55 @@
         activateSidebarTab(tab.dataset.sb);
       });
     });
+
+    // Object Tree (drawings panel) actions
+    const drawingsList = document.getElementById('sb-drawings-list');
+    if (drawingsList) {
+      drawingsList.addEventListener('click', (e) => {
+        const activePane = state.panes[state.activeSlotIndex];
+        if (!activePane) return;
+        const row = e.target.closest('[data-drawing-id]');
+        if (!row) return;
+        const id = row.dataset.drawingId;
+        const btn = e.target.closest('[data-drawing-action]');
+        if (btn) {
+          const action = btn.dataset.drawingAction;
+          const d = (activePane.drawings || []).find(x => x.id === id);
+          if (!d) return;
+          if (action === 'vis') activePane.setDrawingHidden(id, !d.hidden);
+          else if (action === 'lock') activePane.setDrawingLocked(id, !d.locked);
+          else if (action === 'delete') activePane.deleteDrawingById(id);
+          renderDrawingTree();
+          return;
+        }
+        activePane.selectDrawingById(id);
+        renderDrawingTree();
+      });
+      drawingsList.addEventListener('dblclick', async (e) => {
+        const row = e.target.closest('[data-drawing-id]');
+        if (!row) return;
+        const activePane = state.panes[state.activeSlotIndex];
+        const d = activePane && (activePane.drawings || []).find(x => x.id === row.dataset.drawingId);
+        if (!d) return;
+        const current = d.label || d.text || drawingDisplayName(d);
+        const next = (typeof window.ocsPrompt === 'function')
+          ? await window.ocsPrompt('ნახაზის სახელი', current)
+          : prompt('Drawing name:', current);
+        if (next === null || next === undefined) return;
+        activePane.renameDrawing(d.id, next);
+        renderDrawingTree();
+      });
+    }
+    const btnDrawingsToggleAllVis = document.getElementById('btn-drawings-toggle-all-vis');
+    if (btnDrawingsToggleAllVis) {
+      btnDrawingsToggleAllVis.addEventListener('click', () => {
+        const activePane = state.panes[state.activeSlotIndex];
+        if (!activePane) return;
+        const anyVisible = (activePane.drawings || []).some(d => !d.hidden);
+        activePane.setAllDrawingsHidden(anyVisible);
+        renderDrawingTree();
+      });
+    }
 
     // Watchlist Category Filters
     document.querySelectorAll('.watchlist-filter .btn-filter').forEach(btn => {
