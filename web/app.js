@@ -14705,6 +14705,27 @@
 
       const activePane = state.panes[state.activeSlotIndex];
 
+      // Ctrl+C / Cmd+C: copy the selected drawing to the internal clipboard
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'KeyC' || e.key === 'c' || e.key === 'C') && activePane && activePane.selectedDrawing) {
+        e.preventDefault();
+        if (typeof activePane.copySelectedDrawing === 'function' && activePane.copySelectedDrawing()) {
+          showToast('ნახაზი დაკოპირდა — Ctrl+V ჩასასმელად', 'info', 1500);
+        }
+        return;
+      }
+
+      // Ctrl+V / Cmd+V: paste the copied drawing (same size & angle, selected for dragging)
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'KeyV' || e.key === 'v' || e.key === 'V') && activePane) {
+        if (typeof activePane.pasteDrawing === 'function') {
+          const pasted = activePane.pasteDrawing();
+          if (pasted) {
+            e.preventDefault();
+            showToast('ნახაზი ჩაისვა — გადაათრიე სასურველ ადგილას', 'info', 2000);
+            return;
+          }
+        }
+      }
+
       // Escape: reset tool / deselect, close dropdowns, or restore maximized main chart pane
       if (e.key === 'Escape') {
         closeAllDropdowns();

@@ -184,9 +184,102 @@ function testInAppDialogsWired() {
   console.log('✓ in-app dialog wiring (ocsConfirm/ocsPrompt) passed');
 }
 
+function testChannelExtendLeft() {
+  const p = makePane();
+  p.ctx = makeRecordingCtx();
+  const mk = (extendL) => ({
+    id: 'ch_' + (extendL ? 'left' : 'plain'),
+    symbol: 'BTCUSDT',
+    toolType: 'channel',
+    points: [
+      { barIndex: 10, price: 110, time: p.candles[10].time },
+      { barIndex: 40, price: 100, time: p.candles[40].time },
+      { barIndex: 40, price: 90, time: p.candles[40].time }
+    ],
+    style: { color: '#3b82f6', lineWidth: 2, extendLeft: extendL }
+  });
+
+  p._drawSingleTool(mk(true), { min: 80, max: 120, range: 40 }, 400, p.candles);
+  const minX = Math.min(...p.ctx.calls.filter(c => c[0] === 'L').map(c => c[1]));
+  assert.strictEqual(minX, 0, 'extendLeft must draw the rails to the chart left edge (x=0)');
+
+  // Hit-test parity: the extended-left part of the base rail must be selectable
+  delete p._findDrawingAt;
+  p.drawings = [mk(true)];
+  // base rail: (80,360) -> (320,400), slope 40/240; at x=20 y = 360 + (40/240)*(20-80) = 350
+  assert.ok(p._findDrawingAt(20, 350), 'extended-left rail must be hit-testable');
+  p.drawings = [mk(false)];
+  assert.strictEqual(p._findDrawingAt(20, 350), null, 'non-extended channel must not hit left of its 1st point');
+  console.log('✓ channel extend-left render + hit-test passed');
+}
+
+function testCopyPasteKeepsGeometry() {
+  const p = makePane();
+  const orig = {
+    id: 'ch_orig',
+    symbol: 'BTCUSDT',
+    toolType: 'channel',
+    points: [
+      { barIndex: 10, price: 110, time: p.candles[10].time },
+      { barIndex: 40, price: 100, time: p.candles[40].time },
+      { barIndex: 40, price: 90, time: p.candles[40].time }
+    ],
+    style: { color: '#3b82f6', lineWidth: 2, extendRight: true }
+  };
+  p.drawings = [orig];
+  p.selectedDrawing = orig;
+  assert.strictEqual(p.copySelectedDrawing(), true, 'copySelectedDrawing must copy the selected drawing');
+  const clone = p.pasteDrawing();
+  assert.ok(clone && clone.id !== orig.id, 'paste must create a new drawing with a fresh id');
+  assert.strictEqual(p.drawings.length, 2);
+  assert.strictEqual(p.selectedDrawing, clone, 'pasted copy must be selected for immediate dragging');
+  assert.strictEqual(clone.points.length, orig.points.length);
+  const offset = clone.points[0].barIndex - orig.points[0].barIndex;
+  assert.ok(offset > 0, 'paste must offset the copy so it does not sit exactly on the original');
+  for (let i = 0; i < orig.points.length; i++) {
+    assert.strictEqual(clone.points[i].barIndex - orig.points[i].barIndex, offset, 'every point shifts by the same bar delta');
+    assert.strictEqual(clone.points[i].price, orig.points[i].price, 'price anchors must stay identical (same width & angle)');
+  }
+  const slope = (d) => (d.points[1].price - d.points[0].price) / (d.points[1].barIndex - d.points[0].barIndex);
+  assert.strictEqual(slope(clone), slope(orig), 'pasted channel must keep the exact same slope');
+  assert.strictEqual(clone.style.extendRight, true, 'style flags (extend) must be copied');
+  console.log('✓ copy/paste keeps channel geometry passed');
+}
+
+function testDragChannelPreservesGeometry() {
+  const p = makePane();
+  p.candles = makeCandles(120, 100, 3600);
+  p.xToBarIndex = (x) => Math.floor(x / 8);
+  p.yToPrice = (y) => 200 - y / 4;
+  const ch = {
+    id: 'ch_drag', symbol: 'BTCUSDT', toolType: 'channel',
+    points: [
+      { barIndex: 10, price: 110, time: p.candles[10].time },
+      { barIndex: 40, price: 100, time: p.candles[40].time },
+      { barIndex: 40, price: 90, time: p.candles[40].time }
+    ],
+    style: { color: '#3b82f6', lineWidth: 2 }
+  };
+  p.drawings = [ch];
+  delete p._findDrawingAt; // real hit-test: (200,400) sits on the channel midline
+  p._onMouseDown({ clientX: 200, clientY: 400, button: 0 });
+  assert.strictEqual(p.selectedDrawing, ch, 'clicking inside the channel body must select it');
+  assert.strictEqual(p.isDraggingDrawing, true, 'body click must start a whole-drawing drag');
+  p._onMouseMove({ clientX: 200, clientY: 440 }); // drag straight down by 40px (= -10 price)
+  p._onMouseUp();
+  assert.strictEqual(ch.points[0].price, 100, 'p0 must move by the drag delta');
+  assert.strictEqual(ch.points[1].price, 90, 'p1 must move by the drag delta');
+  assert.strictEqual(ch.points[2].price, 80, 'p2 must move by the drag delta');
+  assert.deepStrictEqual(ch.points.map(x => x.barIndex), [10, 40, 40], 'vertical drag must not change bar indexes');
+  console.log('✓ dragging a channel body moves it rigidly (angle & width preserved) passed');
+}
+
 testChannelThreeClickFlow();
 testChannelDragWidthFlow();
 testChannelExtendRight();
+testChannelExtendLeft();
 testCrossTimeframeTimeAnchor();
+testCopyPasteKeepsGeometry();
+testDragChannelPreservesGeometry();
 testInAppDialogsWired();
 console.log('\nALL DRAWING TOOLS TESTS PASSED!');
