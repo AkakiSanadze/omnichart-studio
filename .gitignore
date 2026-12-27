@@ -9,3 +9,5 @@ agy-*.log
 .venv/
 venv/
 .DS_Store
+
+.hermes/
