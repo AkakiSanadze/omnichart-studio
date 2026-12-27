@@ -903,6 +903,7 @@ class ChartPane {
         points: Array.isArray(orig.points) ? orig.points.map(p => ({ ...p })) : []
       };
       d.locked = d.locked ?? d.style?.locked ?? false;
+      d.hidden = !!(d.hidden ?? d.style?.hidden);
       d.text = d.text ?? d.style?.text ?? '';
       d.label = d.label ?? d.style?.label ?? '';
       d.toolType = d.toolType || d.type;
@@ -1577,6 +1578,7 @@ class ChartPane {
     for (let i = this.drawings.length - 1; i >= 0; i--) {
       const d = this.drawings[i];
       if (d.symbol && d.symbol !== this.options.symbol) continue;
+      if (d.hidden) continue;
       const pts = (d.points || []).map(p => ({
         x: this.barIndexToX(this.resolvePointBarIndex(p)),
         y: this.priceToY(p.price, priceRange, mainH)
@@ -6013,6 +6015,7 @@ class ChartPane {
 
     for (const d of allDrawings) {
       if (d.symbol && d.symbol !== this.options.symbol) continue;
+      if (d.hidden) continue;
       this._drawSingleTool(d, priceRange, areaH, candles);
     }
     ctx.restore();
@@ -8161,6 +8164,7 @@ class ChartPane {
     // Horizontal drawings & AI level price badges on scale
     for (const d of this.drawings) {
       if (d.symbol && d.symbol !== this.options.symbol) continue;
+      if (d.hidden) continue;
       const t = d.toolType || d.type;
       if (t === 'horizontal' && d.points && d.points.length > 0 && d.points[0].price !== undefined) {
         const p = d.points[0].price;

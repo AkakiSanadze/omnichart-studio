@@ -123,7 +123,7 @@ function makeRecordingCtx() {
     save() {}, restore() {}, beginPath() {}, closePath() {},
     moveTo(x, y) { calls.push(['M', x, y]); },
     lineTo(x, y) { calls.push(['L', x, y]); },
-    stroke() {}, fill() {}, setLineDash() {}, fillText() {}, roundRect() {}, fillRect() {}, arc() {},
+    stroke() {}, fill() {}, setLineDash() {}, fillText() {}, roundRect() {}, fillRect() {}, arc() {}, rect() {}, clip() {},
     measureText: () => ({ width: 10 }),
     strokeStyle: '', fillStyle: '', lineWidth: 1, font: '', textAlign: ''
   };
@@ -382,6 +382,39 @@ function testZOrderLayers() {
   console.log('✓ drawing z-order (bring to front / send to back) passed');
 }
 
+function testHiddenDrawingSkipped() {
+  const p = makePane();
+  const d = {
+    id: 'h1', symbol: 'BTCUSDT', toolType: 'horizontal',
+    points: [{ barIndex: 20, price: 100, time: p.candles[20].time }],
+    style: { color: '#ef4444', lineWidth: 2, hidden: true }
+  };
+  p.setDrawings([d]);
+  assert.strictEqual(p.drawings[0].hidden, true, 'setDrawings must normalize style.hidden into d.hidden');
+  delete p._findDrawingAt;
+  p.drawings = [p.drawings[0]];
+  assert.strictEqual(p._findDrawingAt(160, 400), null, 'hidden drawing must not be hit-testable');
+  p.ctx = makeRecordingCtx();
+  p._renderDrawings({ min: 80, max: 120, range: 40 }, 400, p.candles);
+  assert.strictEqual(p.ctx.calls.length, 0, 'hidden drawing must not be rendered');
+  p.drawings[0].hidden = false;
+  assert.ok(p._findDrawingAt(160, 400), 'visible drawing must still hit-test');
+  p.ctx = makeRecordingCtx();
+  p._renderDrawings({ min: 80, max: 120, range: 40 }, 400, p.candles);
+  assert.ok(p.ctx.calls.length > 0, 'visible drawing must render');
+  console.log('✓ hidden drawings are skipped by render + hit-test passed');
+}
+
+function testHiddenScaleBadgeSkipped() {
+  const fs = require('fs');
+  const path = require('path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'web', 'chart_engine.js'), 'utf8');
+  const i = src.indexOf('Horizontal drawings & AI level price badges on scale');
+  assert.ok(i > 0, 'price-scale badge loop not found');
+  assert.ok(src.slice(i, i + 700).includes('if (d.hidden) continue;'), 'hidden horizontal line must not draw a price-scale badge');
+  console.log('✓ hidden price-scale badge guard present passed');
+}
+
 testChannelThreeClickFlow();
 testChannelDragWidthFlow();
 testChannelExtendRight();
@@ -395,4 +428,6 @@ testChannelHitTestPrecision();
 testMagnetDragSnaps();
 testTimeWindowPreserved();
 testZOrderLayers();
+testHiddenDrawingSkipped();
+testHiddenScaleBadgeSkipped();
 console.log('\nALL DRAWING TOOLS TESTS PASSED!');
