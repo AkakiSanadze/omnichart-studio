@@ -9802,6 +9802,8 @@ class ChartPane {
           this.currentDrawing = null;
           this.waitingForSecondClick = false;
           this.waitingForThirdClick = false;
+          this._thirdClickDragArmedAt = null;
+          this._thirdClickDragged = false;
           this.isSelectingReplayCut = false;
           this.activeTool = 'cursor';
           if (this.onToolReset) this.onToolReset();
@@ -10010,6 +10012,8 @@ class ChartPane {
       const pt = this._resolveChartPoint(x, y);
       if (this.waitingForThirdClick && this.currentDrawing && (this.currentDrawing.toolType === 'channel' || this.currentDrawing.toolType === 'fibext')) {
         this.currentDrawing.points[2] = { barIndex: pt.barIndex, price: pt.price, time: pt.time };
+        this._thirdClickDragArmedAt = null;
+        this._thirdClickDragged = false;
         const finished = this.currentDrawing;
         this.pushDrawingSnapshot();
         this.drawings.push(finished);
@@ -10026,8 +10030,11 @@ class ChartPane {
       if (this.waitingForSecondClick && this.currentDrawing) {
         this.currentDrawing.points[1] = { barIndex: pt.barIndex, price: pt.price, time: pt.time };
         if (this.currentDrawing.toolType === 'channel' || this.currentDrawing.toolType === 'fibext') {
-          const priceSpan = Math.abs(priceRange.max - priceRange.min) * 0.08 || 50;
-          this.currentDrawing.points[2] = { barIndex: pt.barIndex, price: pt.price + priceSpan, time: pt.time };
+          // ნაგულისხმევი 8%-იანი სიგანე წაშლილია: მე-3 წერტილი იწყება ზუსტად მე-2-ზე.
+          // უბრალო კლიკი mouseup-ზე აღარ ხურავს არხს — ელოდება მე-3 კლიკს.
+          this.currentDrawing.points[2] = { barIndex: pt.barIndex, price: pt.price, time: pt.time };
+          this._thirdClickDragArmedAt = { x, y };
+          this._thirdClickDragged = false;
           this.waitingForSecondClick = false;
           this.waitingForThirdClick = true;
           this.render();
@@ -10294,6 +10301,10 @@ class ChartPane {
       const mainH = this._getMainAreaH();
       const pt = this._resolveChartPoint(x, y);
       if (this.waitingForThirdClick && (this.currentDrawing.toolType === 'channel' || this.currentDrawing.toolType === 'fibext')) {
+        if (this._thirdClickDragArmedAt &&
+            Math.hypot(x - this._thirdClickDragArmedAt.x, y - this._thirdClickDragArmedAt.y) >= 6) {
+          this._thirdClickDragged = true;
+        }
         this.currentDrawing.points[2] = { barIndex: pt.barIndex, price: pt.price, time: pt.time };
       } else if (this.currentDrawing.toolType === 'brush') {
         const pts = this.currentDrawing.points;
@@ -10459,6 +10470,13 @@ class ChartPane {
       const y1 = this.priceToY(p1.price, priceRange, mainH);
 
       if (this.waitingForThirdClick && (this.currentDrawing.toolType === 'channel' || this.currentDrawing.toolType === 'fibext')) {
+        // მხოლოდ press-drag-ს აქვს უფლება დააფიქსიროს სიგანე აქ. უბრალო კლიკი
+        // რჩება მოლოდინში და მე-3 კლიკს _onMouseDown ამუშავებს.
+        if (!this._thirdClickDragged) {
+          this._thirdClickDragArmedAt = null;
+          this.render();
+          return;
+        }
         const p2 = this.currentDrawing.points[2] || p1;
         const x2 = this.barIndexToX(this.resolvePointBarIndex(p2));
         const y2 = this.priceToY(p2.price, priceRange, mainH);
@@ -10476,6 +10494,8 @@ class ChartPane {
           this.currentDrawing = null;
           this.waitingForThirdClick = false;
           this.waitingForSecondClick = false;
+          this._thirdClickDragArmedAt = null;
+          this._thirdClickDragged = false;
           this.activeTool = 'cursor';
           if (this.onToolReset) this.onToolReset();
           this.render();
@@ -10516,6 +10536,8 @@ class ChartPane {
         };
         this.waitingForThirdClick = true;
         this.waitingForSecondClick = false;
+        this._thirdClickDragArmedAt = null;
+        this._thirdClickDragged = false;
         this.render();
         return;
       }

@@ -1797,6 +1797,8 @@
         activePane.currentDrawing = null;
         activePane.waitingForSecondClick = false;
         activePane.waitingForThirdClick = false;
+        activePane._thirdClickDragArmedAt = null;
+        activePane._thirdClickDragged = false;
         activePane.isSelectingReplayCut = false;
         activePane.activeTool = tool;
         activePane.render();
