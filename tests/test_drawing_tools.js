@@ -482,6 +482,57 @@ function testHideAllDrawings() {
   console.log('✓ hide-all / show-all drawings passed');
 }
 
+function testNewLineTools() {
+  // hray — ერთი კლიკით სრულდება
+  let p = makePane();
+  p.activeTool = 'hray';
+  p._onMouseDown({ clientX: 80, clientY: 200, button: 0 });
+  assert.strictEqual(p.drawings.length, 1, 'horizontal ray must finalize on the first click');
+  assert.strictEqual(p.drawings[0].toolType, 'hray');
+  assert.strictEqual(p.drawings[0].points.length, 1);
+  assert.strictEqual(p.activeTool, 'cursor');
+
+  // crossline — ერთი კლიკით
+  p = makePane();
+  p.activeTool = 'crossline';
+  p._onMouseDown({ clientX: 80, clientY: 200, button: 0 });
+  assert.strictEqual(p.drawings.length, 1, 'crossline must finalize on the first click');
+  assert.strictEqual(p.drawings[0].toolType, 'crossline');
+
+  // extline — ორი კლიკი
+  p = makePane();
+  p.activeTool = 'extline';
+  p._onMouseDown({ clientX: 80, clientY: 200, button: 0 });
+  p._onMouseUp();
+  assert.strictEqual(p.drawings.length, 0, 'extline must wait for the 2nd click');
+  assert.strictEqual(p.waitingForSecondClick, true);
+  p._onMouseMove({ clientX: 320, clientY: 300 });
+  p._onMouseDown({ clientX: 320, clientY: 300, button: 0 });
+  p._onMouseUp();
+  assert.strictEqual(p.drawings.length, 1, 'extline must finalize on the 2nd click');
+  assert.strictEqual(p.drawings[0].points.length, 2);
+  const ext = p.drawings[0];
+
+  // extline ხატავს მთელ სიგანეზე: (80,200)->(320,300), x=0-ზე y=200-100/3*... (slope 5/12)
+  p.ctx = makeRecordingCtx();
+  p._drawSingleTool(ext, { min: 80, max: 120, range: 40 }, 400, p.candles);
+  const xs = p.ctx.calls.filter(c => c[0] === 'M' || c[0] === 'L').map(c => c[1]);
+  assert.strictEqual(Math.min(...xs), 0, 'extended line must start at the left chart edge');
+  assert.strictEqual(Math.max(...xs), 760, 'extended line must reach the right chart edge');
+
+  // hit-test: extline-ის ანკერებს მიღმა, უსასრულო ხაზზე — x=680 -> y=200+(680-80)*5/12=450
+  delete p._findDrawingAt;
+  p.drawings = [ext];
+  assert.ok(p._findDrawingAt(680, 450), 'extended line must be hit-testable beyond its anchors');
+  p.drawings = [{ id: 'hr', symbol: 'BTCUSDT', toolType: 'hray', points: [{ barIndex: 10, price: 150, time: p.candles[10].time }], style: {} }];
+  assert.ok(p._findDrawingAt(700, 200), 'horizontal ray must hit right of its anchor');
+  assert.strictEqual(p._findDrawingAt(20, 200), null, 'horizontal ray must not hit left of its anchor');
+  p.drawings = [{ id: 'cl', symbol: 'BTCUSDT', toolType: 'crossline', points: [{ barIndex: 10, price: 150, time: p.candles[10].time }], style: {} }];
+  assert.ok(p._findDrawingAt(80, 100), 'crossline vertical arm must be hit-testable');
+  assert.ok(p._findDrawingAt(500, 200), 'crossline horizontal arm must be hit-testable');
+  console.log('✓ extended line / horizontal ray / crossline passed');
+}
+
 testChannelThreeClickFlow();
 testChannelDragWidthFlow();
 testChannelExtendRight();
@@ -499,4 +550,5 @@ testHiddenDrawingSkipped();
 testHiddenScaleBadgeSkipped();
 testDrawingManagementApi();
 testHideAllDrawings();
+testNewLineTools();
 console.log('\nALL DRAWING TOOLS TESTS PASSED!');

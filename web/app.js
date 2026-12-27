@@ -14934,7 +14934,10 @@
         'KeyR': 'rect',
         'KeyL': 'long',
         'KeyK': 'short',
-        'KeyU': 'ruler'
+        'KeyU': 'ruler',
+        'KeyE': 'extline',
+        'KeyJ': 'hray',
+        'KeyX': 'crossline'
       };
       const lowerKey = (e.key || '').toLowerCase();
       const keyToolMap = {
@@ -14946,7 +14949,10 @@
         'r': 'rect',
         'l': 'long',
         'k': 'short',
-        'u': 'ruler'
+        'u': 'ruler',
+        'e': 'extline',
+        'j': 'hray',
+        'x': 'crossline'
       };
       const mappedAction = codeToolMap[e.code] || keyToolMap[lowerKey];
       if (mappedAction === '__magnet__') {

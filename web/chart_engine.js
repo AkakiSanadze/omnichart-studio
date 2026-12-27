@@ -1713,6 +1713,25 @@ class ChartPane {
         if (Math.abs(pts[0].x - x) <= threshold) {
           return { drawing: d, handleIndex: -1 };
         }
+      } else if (toolType === 'extline' && pts.length >= 2) {
+        const dx = pts[1].x - pts[0].x;
+        const dy = pts[1].y - pts[0].y;
+        const len = Math.hypot(dx, dy);
+        if (len > 0.001) {
+          const ux = dx / len, uy = dy / len;
+          const far = Math.max(this.getChartArea().w, mainH) * 4;
+          if (this._distanceToSegment(x, y, pts[0].x - ux * far, pts[0].y - uy * far, pts[0].x + ux * far, pts[0].y + uy * far) <= threshold) {
+            return { drawing: d, handleIndex: -1 };
+          }
+        }
+      } else if (toolType === 'hray' && pts.length >= 1) {
+        if (x >= pts[0].x - threshold && Math.abs(pts[0].y - y) <= threshold) {
+          return { drawing: d, handleIndex: -1 };
+        }
+      } else if (toolType === 'crossline' && pts.length >= 1) {
+        if (Math.abs(pts[0].y - y) <= threshold || Math.abs(pts[0].x - x) <= threshold) {
+          return { drawing: d, handleIndex: -1 };
+        }
       } else if (toolType === 'fib' && pts.length >= 2) {
         if (this._distanceToSegment(x, y, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= threshold) {
           return { drawing: d, handleIndex: -1 };
@@ -6193,6 +6212,34 @@ class ChartPane {
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, areaH);
+      ctx.stroke();
+    } else if (toolType === 'extline' && pts.length >= 2) {
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      const chartW = this.getChartArea().w;
+      if (Math.abs(dx) > 0.001) {
+        const slope = dy / dx;
+        ctx.beginPath();
+        ctx.moveTo(0, pts[0].y + slope * (0 - pts[0].x));
+        ctx.lineTo(chartW, pts[0].y + slope * (chartW - pts[0].x));
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, 0);
+        ctx.lineTo(pts[0].x, areaH);
+        ctx.stroke();
+      }
+    } else if (toolType === 'hray' && pts.length >= 1) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      ctx.lineTo(this.getChartArea().w, pts[0].y);
+      ctx.stroke();
+    } else if (toolType === 'crossline' && pts.length >= 1) {
+      ctx.beginPath();
+      ctx.moveTo(0, pts[0].y);
+      ctx.lineTo(this.getChartArea().w, pts[0].y);
+      ctx.moveTo(pts[0].x, 0);
+      ctx.lineTo(pts[0].x, areaH);
       ctx.stroke();
     } else if (toolType === 'fib' && pts.length >= 2) {
       const p1 = pts[0], p2 = pts[1];
@@ -11022,7 +11069,7 @@ class ChartPane {
       return;
     }
 
-    if (tool === 'horizontal' || tool === 'vertical' || tool === 'avwap') {
+    if (tool === 'horizontal' || tool === 'vertical' || tool === 'avwap' || tool === 'hray' || tool === 'crossline') {
       this.pushDrawingSnapshot();
       const d = {
         id: newId,
