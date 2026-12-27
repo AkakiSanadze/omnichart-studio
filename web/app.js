@@ -6416,6 +6416,14 @@
     const interval = pane.options.interval;
     const prevSymbol = pane._loadedSymbol;
     const symbolChanged = !prevSymbol || prevSymbol !== symbol;
+    // Timeframe switch: remember the visible time range NOW (before any await/layout change)
+    // so the same dates stay on screen after the new candles arrive.
+    let pendingTimeWindow = null;
+    if (resetView && pane._loadedInterval && pane._loadedInterval !== interval &&
+        Array.isArray(pane.candles) && pane.candles.length > 0 &&
+        typeof pane.getVisibleTimeWindow === 'function') {
+      pendingTimeWindow = pane.getVisibleTimeWindow();
+    }
 
     if (symbolChanged && typeof pane.setOrderbook === 'function') {
       pane.setOrderbook(null);
@@ -6435,6 +6443,9 @@
 
       if (candles.length > 0) {
         pane.setCandles(candles, resetView);
+        if (pendingTimeWindow && typeof pane.applyTimeWindow === 'function') {
+          pane.applyTimeWindow(pendingTimeWindow);
+        }
         pane._loadedSymbol = symbol;
         pane._loadedInterval = interval;
       } else if (pane._loadedSymbol !== symbol || pane._loadedInterval !== interval) {

@@ -730,6 +730,35 @@ class ChartPane {
     this.scrollOffset = Math.max(minScroll, Math.min(maxScroll, this.scrollOffset));
   }
 
+  getVisibleTimeWindow() {
+    const candles = this.getActiveCandles();
+    if (!candles || candles.length === 0) return null;
+    const chartW = this.getChartArea().w;
+    if (!(chartW > 0) || !(this.barSpacing > 0)) return null;
+    const rightBarIdx = this.getActiveCandleCount() - 1 + (this.rightOffset || 0) - this.scrollOffset;
+    const leftBarIdx = rightBarIdx - chartW / this.barSpacing;
+    return { tLeft: this.barIndexToTime(leftBarIdx), tRight: this.barIndexToTime(rightBarIdx) };
+  }
+
+  applyTimeWindow(win) {
+    if (!win || !(win.tRight > win.tLeft)) return false;
+    const candles = this.getActiveCandles();
+    if (!candles || candles.length === 0) return false;
+    const chartW = this.getChartArea().w;
+    if (!(chartW > 0)) return false;
+    const iLeft = this.timeToBarIndexFrac(win.tLeft);
+    const iRight = this.timeToBarIndexFrac(win.tRight);
+    const span = iRight - iLeft;
+    if (!(span > 0)) return false;
+    this.barSpacing = Math.max(1.0, Math.min(50, chartW / span));
+    this.barWidth = Math.max(1, Math.floor(this.barSpacing * 0.7));
+    const totalBars = this.getActiveCandleCount();
+    this.scrollOffset = (totalBars - 1 + (this.rightOffset || 0)) - iRight;
+    this._clampScrollOffset();
+    this.render();
+    return true;
+  }
+
   prependCandles(olderCandles) {
     if (!Array.isArray(olderCandles) || olderCandles.length === 0) {
       this.noMoreHistory = true;
@@ -808,15 +837,49 @@ class ChartPane {
     const candles = this.getActiveCandles();
     if (!candles || candles.length === 0) return 0;
     const n = candles.length;
-    if (barIndex >= 0 && barIndex < n) return candles[barIndex].time;
     const sec = this._getIntervalSeconds();
-    if (barIndex < 0) return candles[0].time + barIndex * sec;
-    return candles[n - 1].time + (barIndex - (n - 1)) * sec;
+    // Extrapolate with the spacing measured from the candles themselves — options.interval
+    // can already be the NEXT timeframe while these candles are still the old ones.
+    const step = n >= 2 ? (candles[n - 1].time - candles[n - 2].time) : sec;
+    if (barIndex >= 0 && barIndex < n) {
+      const i0 = Math.floor(barIndex);
+      const fr = barIndex - i0;
+      if (fr === 0) return candles[i0].time;
+      if (i0 >= n - 1) return candles[n - 1].time + fr * step;
+      return Math.round(candles[i0].time + fr * (candles[i0 + 1].time - candles[i0].time));
+    }
+    if (barIndex < 0) return candles[0].time + barIndex * step;
+    return candles[n - 1].time + (barIndex - (n - 1)) * step;
+  }
+
+  timeToBarIndexFrac(timestamp) {
+    const candles = this.getActiveCandles();
+    if (!candles || candles.length === 0 || !timestamp) return -1;
+    const n = candles.length;
+    const sec = this._getIntervalSeconds();
+    const firstStep = n >= 2 ? (candles[1].time - candles[0].time) : sec;
+    const lastStep = n >= 2 ? (candles[n - 1].time - candles[n - 2].time) : sec;
+    if (timestamp <= candles[0].time) return (timestamp - candles[0].time) / firstStep;
+    if (timestamp >= candles[n - 1].time) return (n - 1) + (timestamp - candles[n - 1].time) / lastStep;
+    let lo = 0, hi = n - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (candles[mid].time === timestamp) return mid;
+      if (candles[mid].time < timestamp) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    const iPrev = lo - 1;
+    if (iPrev < 0) return 0;
+    if (lo >= n) return n - 1;
+    const span = candles[lo].time - candles[iPrev].time;
+    return span > 0 ? iPrev + (timestamp - candles[iPrev].time) / span : iPrev;
   }
 
   resolvePointBarIndex(pt) {
     if (!pt) return 0;
     if (pt.time && this.candles && this.candles.length > 0) {
+      const frac = this.timeToBarIndexFrac(pt.time);
+      if (frac >= 0) return frac;
       return this.timeToBarIndex(pt.time);
     }
     return pt.barIndex ?? 0;
@@ -847,6 +910,10 @@ class ChartPane {
       }
       return d;
     }) : [];
+    // Restore persisted stacking order (style.z) while keeping original order for ties
+    this.drawings.forEach((d, i) => { d._ord = (typeof d.style?.z === 'number') ? d.style.z : i; d._idx = i; });
+    this.drawings.sort((a, b) => (a._ord - b._ord) || (a._idx - b._idx));
+    this.drawings.forEach(d => { delete d._ord; delete d._idx; });
     this.selectedDrawing = prevSelId ? (this.drawings.find(d => d.id === prevSelId) || null) : null;
     this.render();
   }
@@ -1597,13 +1664,17 @@ class ChartPane {
             this._distanceToSegment(x, y, startX, startY + dy / 2, endX, endY + dy / 2) <= threshold) {
           return { drawing: d, handleIndex: -1 };
         }
-        // Channel polygon hit
-        const minX = Math.min(startX, endX) - 4;
-        const maxX = Math.max(startX, endX) + 4;
-        const minY = Math.min(startY, endY, startY + dy, endY + dy) - 4;
-        const maxY = Math.max(startY, endY, startY + dy, endY + dy) + 4;
-        if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
-          return { drawing: d, handleIndex: -1 };
+        // Channel body hit: only inside the band between the two rails at this x
+        // (a bounding-box test would swallow every click in the area above/below the channel)
+        const bandLoX = Math.min(startX, endX) - 4;
+        const bandHiX = Math.max(startX, endX) + 4;
+        if (x >= bandLoX && x <= bandHiX) {
+          const baseAtX = startY + slope * (x - startX);
+          const bLo = Math.min(baseAtX, baseAtX + dy) - 4;
+          const bHi = Math.max(baseAtX, baseAtX + dy) + 4;
+          if (y >= bLo && y <= bHi) {
+            return { drawing: d, handleIndex: -1 };
+          }
         }
       } else if (toolType === 'fibext' && pts.length >= 2) {
         if (this._distanceToSegment(x, y, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= threshold) {
@@ -9788,6 +9859,39 @@ class ChartPane {
     return clone;
   }
 
+  _stampZOrder() {
+    this.drawings.forEach((d, i) => {
+      if (!d.style) d.style = {};
+      d.style.z = i;
+    });
+  }
+
+  bringSelectedToFront() {
+    if (!this.selectedDrawing) return false;
+    const idx = this.drawings.indexOf(this.selectedDrawing);
+    if (idx < 0 || idx === this.drawings.length - 1) return false;
+    this.pushDrawingSnapshot();
+    this.drawings.splice(idx, 1);
+    this.drawings.push(this.selectedDrawing);
+    this._stampZOrder();
+    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+    this.render();
+    return true;
+  }
+
+  sendSelectedToBack() {
+    if (!this.selectedDrawing) return false;
+    const idx = this.drawings.indexOf(this.selectedDrawing);
+    if (idx <= 0) return false;
+    this.pushDrawingSnapshot();
+    this.drawings.splice(idx, 1);
+    this.drawings.unshift(this.selectedDrawing);
+    this._stampZOrder();
+    if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings);
+    this.render();
+    return true;
+  }
+
   _initContextMenu() {
     this.contextMenu = document.createElement('div');
     this.contextMenu.className = 'chart-context-menu hidden';
@@ -9815,6 +9919,8 @@ class ChartPane {
         itemsHtml += `
           <div class="cmenu-item" data-action="toggle-lock-drawing">${d.locked ? '🔓 Unlock Drawing' : '🔒 Lock Drawing'}</div>
           <div class="cmenu-item" data-action="clone-drawing">📋 Duplicate Drawing</div>
+          <div class="cmenu-item" data-action="bring-to-front">⬆️ Bring to Front</div>
+          <div class="cmenu-item" data-action="send-to-back">⬇️ Send to Back</div>
           <div class="cmenu-item danger" data-action="delete-drawing">🗑️ Remove Drawing</div>
           <div class="cmenu-sep"></div>
         `;
@@ -9860,6 +9966,10 @@ class ChartPane {
         this.selectedDrawing.style.locked = this.selectedDrawing.locked;
         if (this.onDrawingsUpdated) this.onDrawingsUpdated(this.drawings, { action: 'update', drawing: this.selectedDrawing });
         this.render();
+      } else if (action === 'bring-to-front') {
+        this.bringSelectedToFront();
+      } else if (action === 'send-to-back') {
+        this.sendSelectedToBack();
       } else if (action === 'clone-drawing') {
         this.cloneSelectedDrawing();
       } else if (action === 'delete-drawing') {
@@ -10162,13 +10272,14 @@ class ChartPane {
         this.draggedHandle = hit.handleIndex;
         this.isDraggingDrawing = true;
         const mainH = this._getMainAreaH();
+        const snapStart = this.options.magnetMode ? this._resolveChartPoint(x, y) : null;
         this.dragStart = {
           x,
           y,
           undoSnapshot: structuredClone(this.drawings || []),
           startPoints: structuredClone(hit.drawing.points || []),
-          startBarIdx: this.xToBarIndex(x),
-          startPrice: this.yToPrice(y, priceRange, mainH)
+          startBarIdx: snapStart ? snapStart.barIndex : this.xToBarIndex(x),
+          startPrice: snapStart ? snapStart.price : this.yToPrice(y, priceRange, mainH)
         };
         this.render();
         return;
@@ -10327,8 +10438,9 @@ class ChartPane {
         targetPt.time = pt.time;
         targetPt.price = pt.price;
       } else if (this.dragStart && this.dragStart.startPoints) {
-        const curBarIdx = this.xToBarIndex(x);
-        const curPrice = this.yToPrice(y, priceRange, mainH);
+        const snapCur = this.options.magnetMode ? this._resolveChartPoint(x, y) : null;
+        const curBarIdx = snapCur ? snapCur.barIndex : this.xToBarIndex(x);
+        const curPrice = snapCur ? snapCur.price : this.yToPrice(y, priceRange, mainH);
         const deltaBar = curBarIdx - this.dragStart.startBarIdx;
         const isLog = this.options.scaleMode === 'log';
         const priceRatio = isLog ? (curPrice / Math.max(1e-12, this.dragStart.startPrice)) : 1;

@@ -274,6 +274,114 @@ function testDragChannelPreservesGeometry() {
   console.log('✓ dragging a channel body moves it rigidly (angle & width preserved) passed');
 }
 
+function testFractionalTimeAnchor() {
+  const p = makePane('1M');
+  const months = [1704067200, 1706745600, 1709251200, 1711929600, 1714521600]; // Jan..May 2024 (irregular)
+  p.candles = months.map((t) => ({ time: t, open: 100, high: 101, low: 99, close: 100, volume: 1 }));
+  const mid = months[1] + Math.round((months[2] - months[1]) * 0.5);
+  const frac = p.resolvePointBarIndex({ barIndex: 0, time: mid });
+  assert.ok(frac > 1 && frac < 2, `mid-month time must resolve to a fractional index between bars (got ${frac})`);
+  assert.ok(Math.abs(frac - 1.5) < 0.02, `mid-month must sit at ~1.5 (got ${frac})`);
+  const xFrac = p.barIndexToX(frac);
+  assert.ok(xFrac > p.barIndexToX(1) && xFrac < p.barIndexToX(2), 'fractional index must map between the two bar centres');
+  assert.strictEqual(p.resolvePointBarIndex({ time: months[2] }), 2, 'exact candle time still resolves exactly to that bar');
+  console.log('✓ fractional (continuous) time anchoring passed');
+}
+
+function testChannelHitTestPrecision() {
+  const p = makePane();
+  delete p._findDrawingAt;
+  const ch = {
+    id: 'ch_ext_hit', symbol: 'BTCUSDT', toolType: 'channel',
+    points: [
+      { barIndex: 10, price: 110, time: p.candles[10].time },
+      { barIndex: 40, price: 100, time: p.candles[40].time },
+      { barIndex: 40, price: 90, time: p.candles[40].time }
+    ],
+    style: { extendRight: true }
+  };
+  p.drawings = [ch];
+  // (320, 370) lies inside the old bounding box (356..486) but ABOVE both rails (base 400, band 400..440)
+  assert.strictEqual(p._findDrawingAt(320, 370), null, 'click above the channel rails must not hit the channel');
+  assert.ok(p._findDrawingAt(320, 420), 'click between the rails must hit the channel');
+  console.log('✓ channel hit-test uses the rail band, not the bounding box passed');
+}
+
+function testMagnetDragSnaps() {
+  const p = makePane();
+  p.options.magnetMode = true;
+  p.xToBarIndex = (x) => Math.floor(x / 8);
+  p.yToPrice = (y) => 200 - y / 4;
+  // Magnet snap: price rounded to the nearest 5
+  p._resolveChartPoint = (x, y) => ({ x, y, barIndex: Math.floor(x / 8), price: Math.round((200 - y / 4) / 5) * 5, time: p.barIndexToTime(Math.floor(x / 8)), snapped: true });
+  const ch = {
+    id: 'ch_mag', symbol: 'BTCUSDT', toolType: 'channel',
+    points: [
+      { barIndex: 10, price: 110, time: p.candles[10].time },
+      { barIndex: 40, price: 100, time: p.candles[40].time },
+      { barIndex: 40, price: 90, time: p.candles[40].time }
+    ],
+    style: {}
+  };
+  p.drawings = [ch];
+  delete p._findDrawingAt;
+  p._onMouseDown({ clientX: 200, clientY: 400, button: 0 }); // raw 100 → snapped 100
+  p._onMouseMove({ clientX: 200, clientY: 414 }); // raw 96.5 → snapped 95 (delta -5, NOT -3.5)
+  p._onMouseUp();
+  assert.deepStrictEqual(ch.points.map(x => x.price), [105, 95, 85], 'magnet drag must snap the delta to the OHLC level (delta -5)');
+  console.log('✓ magnet snapping while dragging a drawing passed');
+}
+
+function testTimeWindowPreserved() {
+  const p = makePane('1h');
+  p.rightOffset = 8;
+  const win = p.getVisibleTimeWindow();
+  assert.ok(win && win.tRight > win.tLeft, 'getVisibleTimeWindow must return the visible time range');
+  // simulate a timeframe switch to finer candles spanning the same period
+  const sec = 900;
+  const first = p.candles[0].time;
+  const n = Math.floor((p.candles[119].time - first) / sec) + 1;
+  const c2 = [];
+  for (let i = 0; i < n; i++) c2.push({ time: first + i * sec, open: 100, high: 101, low: 99, close: 100, volume: 1 });
+  p.options.interval = '15m';
+  p.candles = c2;
+  p.scrollOffset = 0;
+  p.barSpacing = 5;
+  assert.strictEqual(p.applyTimeWindow(win), true, 'applyTimeWindow must succeed');
+  delete p.getVisibleRange; // use the real prototype implementation (makePane stubs it for click tests)
+  const vis = p.getVisibleRange();
+  const tR = p.barIndexToTime(vis.rightBarIdx);
+  const tL = p.barIndexToTime(vis.start);
+  assert.ok(Math.abs(tR - win.tRight) <= 2 * sec, `right edge time must be preserved (diff ${tR - win.tRight})`);
+  assert.ok(Math.abs(tL - win.tLeft) <= 3 * sec, `left edge time must be preserved (diff ${tL - win.tLeft})`);
+  console.log('✓ time window preservation on TF switch passed');
+}
+
+function testZOrderLayers() {
+  const p = makePane();
+  const mk = (id) => ({
+    id, symbol: 'BTCUSDT', toolType: 'channel',
+    points: [
+      { barIndex: 10, price: 110, time: p.candles[10].time },
+      { barIndex: 40, price: 100, time: p.candles[40].time },
+      { barIndex: 40, price: 90, time: p.candles[40].time }
+    ],
+    style: {}
+  });
+  const a = mk('a'), b = mk('b');
+  p.drawings = [a, b];
+  delete p._findDrawingAt;
+  p.selectedDrawing = a;
+  assert.strictEqual(p.bringSelectedToFront(), true);
+  assert.strictEqual(p.drawings[p.drawings.length - 1], a, 'bringSelectedToFront must move the drawing to the top of the stack');
+  assert.strictEqual(p._findDrawingAt(200, 400).drawing, a, 'top-most drawing must be hit first');
+  assert.strictEqual(typeof a.style.z, 'number', 'stacking order must be persisted in style.z');
+  assert.strictEqual(p.sendSelectedToBack(), true);
+  assert.strictEqual(p.drawings[0], a, 'sendSelectedToBack must move the drawing to the bottom of the stack');
+  assert.strictEqual(p._findDrawingAt(200, 400).drawing, b, 'after sending a to back, the other drawing must be hit first');
+  console.log('✓ drawing z-order (bring to front / send to back) passed');
+}
+
 testChannelThreeClickFlow();
 testChannelDragWidthFlow();
 testChannelExtendRight();
@@ -282,4 +390,9 @@ testCrossTimeframeTimeAnchor();
 testCopyPasteKeepsGeometry();
 testDragChannelPreservesGeometry();
 testInAppDialogsWired();
+testFractionalTimeAnchor();
+testChannelHitTestPrecision();
+testMagnetDragSnaps();
+testTimeWindowPreserved();
+testZOrderLayers();
 console.log('\nALL DRAWING TOOLS TESTS PASSED!');
