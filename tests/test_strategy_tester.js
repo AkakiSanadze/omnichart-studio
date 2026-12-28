@@ -493,6 +493,17 @@ function testComboParamsHelperExtraction() {
   console.log('✓ Combo params helper (app.js extracted block) verified');
 }
 
+function testAuditFixesF1F2F3F8() {
+  const appSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'styles.css'), 'utf8');
+  assert.ok(appSrc.includes('ნაკლები მონაცემი:'), 'F1: insufficient-candles branch must update statusMsg');
+  assert.ok(appSrc.includes('სტრატეგია შეიცვალა — ქვემოთ ძველი შედეგია'), 'F2: strategy switch must mark results stale');
+  assert.ok(appSrc.includes("const FUTURES_STRATS = ['ind-funding-rate', 'ind-open-interest', 'ind-ls-ratio', 'ind-cvd-absorption', 'ind-vol-squeeze']"), 'F8: futures strategy list missing');
+  assert.ok(appSrc.includes('/api/futures?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=200'), 'F8: backtest must fetch /api/futures');
+  assert.ok(/@media \(max-width: 600px\)[\s\S]*#panel-strategy-tester \.bt-strategy-select/.test(cssSrc), 'F3: mobile scoped CSS missing');
+  console.log('✓ Audit fixes F1/F2/F3/F8 wiring verified');
+}
+
 testHtmlRegistryParity();
 testAll64IndicatorsAndSignalModes();
 testZeroLookAheadBias();
@@ -502,4 +513,5 @@ testAppJsOnchainScopeAndEndOfHistory();
 testComboStrategyAndLegOptimizer();
 testHtfConfirmationFiltersAndNoLookAhead();
 testComboParamsHelperExtraction();
+testAuditFixesF1F2F3F8();
 console.log('\nALL STRATEGY TESTER PRO TESTS PASSED!');

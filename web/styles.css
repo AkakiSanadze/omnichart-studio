@@ -7581,5 +7581,14 @@ body[data-theme="light"] .bt-reason-pill.trail {
 
 
 
+/* Strategy Tester: mobile overflow fix (scoped) */
+@media (max-width: 600px) {
+  #panel-strategy-tester .backtest-controls-bar .field-inline { flex-wrap: wrap; max-width: 100%; min-width: 0; }
+  #panel-strategy-tester .bt-strategy-select,
+  #panel-strategy-tester .bt-search-input,
+  #panel-strategy-tester .bt-signal-select,
+  #panel-strategy-tester .bt-tf-select { min-width: 0; max-width: 100%; width: 100%; }
+  #panel-strategy-tester .bt-action-btns { flex-wrap: wrap; }
+}
 
 

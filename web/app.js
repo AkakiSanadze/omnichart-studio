@@ -15796,13 +15796,28 @@
       if (!macroBuffettData && (fetchAllExternal || selStratId === 'ind-macro-buffett')) {
         macroBuffettData = await fetchMacroBuffettData(activePane).catch(() => null);
       }
+      const FUTURES_STRATS = ['ind-funding-rate', 'ind-open-interest', 'ind-ls-ratio', 'ind-cvd-absorption', 'ind-vol-squeeze'];
+      let futuresMetrics = activePane._futuresMetrics || null;
+      if ((!futuresMetrics || futuresMetrics.symbol !== sym || futuresMetrics.interval !== tf) && (fetchAllExternal || FUTURES_STRATS.includes(selStratId))) {
+        try {
+          const fRes = await apiFetch(`/api/futures?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(tf)}&limit=200`);
+          if (fRes && fRes.ok) {
+            futuresMetrics = await fRes.json();
+            if (typeof activePane.setFuturesMetrics === 'function') activePane.setFuturesMetrics(futuresMetrics);
+            else activePane._futuresMetrics = futuresMetrics;
+            if (futuresMetrics && futuresMetrics.source === 'SYNTHETIC_ESTIMATE') {
+              showToast('⚠️ Binance Futures მონაცემები მიუწვდომელია — ბექთესტი სინთეტიკური შეფასებით მიდის', 'warn', 5000);
+            }
+          }
+        } catch (e) { /* keep existing/null */ }
+      }
       return {
         candles,
         symbol: sym,
         interval: tf,
         context: {
           scriptCode: document.getElementById('script-editor')?.value || '',
-          futuresMetrics: activePane._futuresMetrics || null,
+          futuresMetrics: futuresMetrics,
           btcLthOnchain,
           stockFundamentals,
           macroBuffettData,
@@ -15903,6 +15918,11 @@
       try {
         const data = await getCandlesForBacktest();
         if (!data || !data.candles || data.candles.length < 15) {
+          const got = data && data.candles ? data.candles.length : 0;
+          if (statusMsg) {
+            statusMsg.textContent = `ნაკლები მონაცემი: ${data?.symbol || ''} (${data?.interval || ''}) — ${got} ბარი (მინ. 15). აირჩიეთ სხვა TF ან სიმბოლო.`;
+            statusMsg.style.color = '#f59e0b';
+          }
           showToast('ბექთესტისთვის საკმარისი სანთლები ვერ მოიძებნა (მინ. 15)', 'warn');
           return null;
         }
@@ -15984,6 +16004,10 @@
         renderOptimizerParamSelector(sid);
         if (optTableContainer) optTableContainer.style.display = 'none';
         if (optProgressLine) optProgressLine.style.display = 'none';
+        if (lastBacktestResult && lastBacktestResult.strategyId !== sid && statusMsg) {
+          statusMsg.textContent = 'სტრატეგია შეიცვალა — ქვემოთ ძველი შედეგია, დააჭირეთ Run Backtest';
+          statusMsg.style.color = 'var(--text-muted)';
+        }
       });
     }
 
