@@ -4,6 +4,9 @@
  */
 const assert = require('assert');
 const ChartPane = require('../web/chart_engine.js');
+const fs = require('fs');
+const path = require('path');
+const engineSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'chart_engine.js'), 'utf8');
 
 function makePane() {
   const p = Object.create(ChartPane.prototype);
@@ -83,6 +86,34 @@ function testDoubleClickAxisAndToolGuard() {
   console.log('✓ double-click axes + drawing-tool guard passed');
 }
 
+function testMaximizeControlWiring() {
+  assert.ok(engineSource.includes('btn-scale-max'), 'chart_engine.js: chart scale-controls maximize button missing');
+  assert.ok(engineSource.includes('_syncMaximizeControls'), 'chart_engine.js: maximize control sync helper missing');
+  assert.ok(!engineSource.includes('data-legend-action="toggle-maximize-main"'), 'legend duplicate maximize button must be removed');
+  assert.ok(!engineSource.includes('legend-max-main-btn'), 'legend maximize button markup must be removed');
+  console.log('✓ maximize control wiring passed');
+}
+
+function testSyncMaximizeButtonState() {
+  const p = makePane();
+  const fakeBtn = {
+    textContent: '',
+    title: '',
+    cls: new Set(),
+    classList: { toggle(c, v) { if (v) fakeBtn.cls.add(c); else fakeBtn.cls.delete(c); } }
+  };
+  p.scaleControls = { querySelector: (sel) => sel === '.btn-scale-max' ? fakeBtn : null };
+  p.setMainPaneMaximized(true);
+  assert.strictEqual(fakeBtn.textContent, '❐', 'maximized: button glyph must switch to restore');
+  assert.ok(fakeBtn.cls.has('active'), 'maximized: button must get active class');
+  p.setMainPaneMaximized(false);
+  assert.strictEqual(fakeBtn.textContent, '⛶', 'restored: button glyph must be back to maximize');
+  assert.ok(!fakeBtn.cls.has('active'), 'restored: active class must be removed');
+  console.log('✓ maximize control state sync passed');
+}
+
+testMaximizeControlWiring();
+testSyncMaximizeButtonState();
 testDoubleClickMaximizeMain();
 testDoubleClickWithoutSubpanesKeepsFit();
 testDoubleClickSubpaneMaximizeAndScaleReset();

@@ -375,6 +375,7 @@ class ChartPane {
     this.scaleControls = document.createElement('div');
     this.scaleControls.className = 'chart-scale-controls';
     this.scaleControls.innerHTML = `
+      <button class="btn-scale-toggle btn-scale-max" title="მთავარი ჩარტის გაშლა / ქვედა ინდიკატორების ჩაკეცვა (ორმაგი კლიკი ჩარტზე, Alt+F)">⛶</button>
       <button class="btn-scale-toggle btn-scale-reset" title="ჩარტის საწყის პოზიციაზე დაბრუნება (ორმაგი კლიკი)">⟲</button>
       <button class="btn-scale-toggle btn-scale-auto active" title="ავტომატური ვერტიკალური მასშტაბირება (Toggle)">auto</button>
       <button class="btn-scale-toggle btn-scale-log" title="ლოგარითმული სკალა (Toggle)">log</button>
@@ -382,6 +383,14 @@ class ChartPane {
     this.container.appendChild(this.scaleControls);
     this._autoScaleBtn = this.scaleControls.querySelector('.btn-scale-auto');
     this._logScaleBtn = this.scaleControls.querySelector('.btn-scale-log');
+
+    this.scaleControls.querySelector('.btn-scale-max').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleMaximizeMainPane();
+      if (typeof this.onMainPaneMaximizeChange === 'function') {
+        this.onMainPaneMaximizeChange(this.mainPaneMaximized, this);
+      }
+    });
 
     this.scaleControls.querySelector('.btn-scale-reset').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1021,11 +1030,23 @@ class ChartPane {
     this.mainPaneMaximized = next;
     if (next) this.maximizedSubpaneId = null;
     this._legendBounds = null;
+    this._syncMaximizeControls();
     this.render();
   }
 
   toggleMaximizeMainPane() {
     this.setMainPaneMaximized(!this.mainPaneMaximized);
+  }
+
+  _syncMaximizeControls() {
+    if (!this.scaleControls) return;
+    const btn = this.scaleControls.querySelector('.btn-scale-max');
+    if (!btn) return;
+    btn.textContent = this.mainPaneMaximized ? '❐' : '⛶';
+    btn.classList.toggle('active', !!this.mainPaneMaximized);
+    btn.title = this.mainPaneMaximized
+      ? 'მთავარი ჩარტის აღდგენა / ქვედა ინდიკატორების გამოჩენა (ორმაგი კლიკი ჩარტზე, Alt+F)'
+      : 'მთავარი ჩარტის გაშლა / ქვედა ინდიკატორების ჩაკეცვა (ორმაგი კლიკი ჩარტზე, Alt+F)';
   }
 
   setCustomScriptResults(res) {
@@ -8597,16 +8618,6 @@ class ChartPane {
         return;
       }
 
-      const maxMainBtn = e.target.closest('[data-legend-action="toggle-maximize-main"]');
-      if (maxMainBtn) {
-        e.stopPropagation();
-        this.toggleMaximizeMainPane();
-        if (typeof this.onMainPaneMaximizeChange === 'function') {
-          this.onMainPaneMaximizeChange(this.mainPaneMaximized, this);
-        }
-        return;
-      }
-
       const symbolBtn = e.target.closest('.legend-symbol');
       if (symbolBtn) {
         e.stopPropagation();
@@ -8738,12 +8749,6 @@ class ChartPane {
         ${this.ohlcHidden ? `${ChartPane.ICONS.eyeOff} OHLC` : 'OHLC'}
       </button>
     `;
-
-    const maxMainBtn = (hasSubpanes || this.mainPaneMaximized) ? `
-      <button class="legend-tool-btn legend-max-main-btn ${this.mainPaneMaximized ? 'active-clean' : ''}" data-legend-action="toggle-maximize-main" title="${this.mainPaneMaximized ? 'ქვედა ინდიკატორების გამოჩენა (Restore Pane)' : 'მთავარი ჩარტის გაშლა / ქვედა ინდიკატორების ჩაკეცვა (Maximize Pane, Alt+F)'}">
-        ${this.mainPaneMaximized ? '❐' : '⛶'}
-      </button>
-    ` : '';
 
     const collapseBtnHtml = legendInds.length > 0 ? `
       <button class="legend-collapse-btn" data-legend-action="toggle-collapse" title="${collapseTitle}">${collapseText}</button>
@@ -9070,7 +9075,6 @@ class ChartPane {
         ${ohlcToggleBtn}
         ${ohlcHtml}
         ${collapseBtnHtml}
-        ${maxMainBtn}
       </div>
     `;
 
