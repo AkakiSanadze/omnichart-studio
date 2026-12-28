@@ -2,8 +2,8 @@
  * OmniChart Studio - Service Worker for PWA (Offline & Fast App Shell Loading)
  */
 
-const CACHE_NAME = 'omnichart-pwa-v81';
-const API_CACHE_NAME = 'omnichart-api-v81';
+const CACHE_NAME = 'omnichart-pwa-v82';
+const API_CACHE_NAME = 'omnichart-api-v82';
 const API_CACHE_MAX_ENTRIES = 80;
 const STATIC_ASSETS = [
   '/',
@@ -19,14 +19,14 @@ const STATIC_ASSETS = [
   '/fonts/jetbrains-latin-ext.woff2',
   '/fonts/jetbrains-latin.woff2',
   '/fonts/jetbrains-vietnamese.woff2',
-  '/styles.css?v=81',
-  '/indicator_guides.js?v=81',
-  '/app.js?v=81',
-  '/chart_engine.js?v=81',
-  '/indicators_engine.js?v=81',
-  '/strategy_tester.js?v=81',
-  '/pro_features.js?v=81',
-  '/venice_ai.js?v=81',
+  '/styles.css?v=82',
+  '/indicator_guides.js?v=82',
+  '/app.js?v=82',
+  '/chart_engine.js?v=82',
+  '/indicators_engine.js?v=82',
+  '/strategy_tester.js?v=82',
+  '/pro_features.js?v=82',
+  '/venice_ai.js?v=82',
   '/data/btc_lth_daily.json',
   '/data/stock_fundamentals_snapshot.json',
   '/manifest.json',
