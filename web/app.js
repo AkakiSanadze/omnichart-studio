@@ -279,6 +279,34 @@
   }
   // --- /App Version helpers ---
 
+  // --- Paper Trading helpers (test-extracted) ---
+  function computePaperTradePnl(trade, curPrice) {
+    const entry = parseFloat(trade && trade.entry_price) || 0;
+    const sizeUsd = parseFloat(trade && trade.size_usd) || 0;
+    const qty = parseFloat(trade && trade.qty) || (entry > 0 ? (sizeUsd || 1000) / entry : 0);
+    const price = parseFloat(curPrice);
+    const isLong = String((trade && trade.side) || 'LONG').toUpperCase() === 'LONG' || String((trade && trade.side) || '').toUpperCase() === 'BUY';
+    if (!entry || !Number.isFinite(price)) return { pnl: 0, pnlPct: 0, isLong };
+    const raw = isLong ? (price - entry) * qty : (entry - price) * qty;
+    const pnl = Math.round(raw * 100) / 100;
+    const pct = sizeUsd > 0 ? Math.round((pnl / sizeUsd) * 10000) / 100 : 0;
+    return {
+      pnl: Object.is(pnl, -0) ? 0 : pnl,
+      pnlPct: Object.is(pct, -0) ? 0 : pct,
+      isLong
+    };
+  }
+
+  function formatPaperPnl(pnl) {
+    const n = Math.round((parseFloat(pnl) || 0) * 100) / 100;
+    const v = Object.is(n, -0) ? 0 : n;
+    if (v === 0) return '$0.00';
+    const [intPart, fracPart] = Math.abs(v).toFixed(2).split('.');
+    const withSep = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return `${v > 0 ? '+' : '-'}$${withSep}.${fracPart}`;
+  }
+  // --- /Paper Trading helpers ---
+
   function renderDrawingTree() {
     const listEl = document.getElementById('sb-drawings-list');
     if (!listEl) return;
@@ -13633,13 +13661,10 @@
       }
       if (!curPrice) curPrice = t.entry_price;
 
-      const isLong = (t.side || 'LONG').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
-      const qty = t.qty || (t.entry_price > 0 ? (t.size_usd || 1000) / t.entry_price : 1);
-      const pnl = isLong ? (curPrice - t.entry_price) * qty : (t.entry_price - curPrice) * qty;
-      const pnlPct = t.size_usd ? ((pnl / t.size_usd) * 100).toFixed(2) : '0.00';
+      const { pnl, pnlPct, isLong } = computePaperTradePnl(t, curPrice);
       totalPnl += pnl;
 
-      const pnlCls = pnl >= 0 ? 'bull' : 'bear';
+      const pnlCls = pnl > 0 ? 'bull' : (pnl < 0 ? 'bear' : '');
 
       const tr = document.createElement('tr');
       tr.innerHTML = `
@@ -13650,9 +13675,9 @@
         <td>$${formatAssetPrice(t.entry_price || 0)}</td>
         <td>${t.sl_price ? '$' + formatAssetPrice(t.sl_price) : '--'}</td>
         <td>${t.tp_price ? '$' + formatAssetPrice(t.tp_price) : '--'}</td>
-        <td class="${pnlCls}"><b>${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${pnlPct}%)</b></td>
+        <td class="${pnlCls}" data-trade-pnl="${escapeHtml(t.id)}"><b>${formatPaperPnl(pnl)} (${pnlPct.toFixed(2)}%)</b></td>
         <td>
-          <button class="btn btn-outline" style="padding: 2px 6px; font-size: 0.7rem;" data-close-trade="${escapeHtml(t.id)}">Close</button>
+          <button class="btn btn-outline btn-danger-soft" style="padding: 2px 6px; font-size: 0.7rem;" data-close-trade="${escapeHtml(t.id)}">Close</button>
         </td>
       `;
 
@@ -13669,7 +13694,7 @@
             return;
           }
           playAudioPing('order');
-          showToast(`Trade #${t.id} closed at $${formatAssetPrice(curPrice)} (PnL: $${pnl.toFixed(2)})`, 'success');
+          showToast(`Trade #${t.id} closed at $${formatAssetPrice(curPrice)} (PnL: ${formatPaperPnl(pnl)})`, 'success');
           await loadTrades();
         } catch (e) {
           showToast('Failed to close trade', 'error');
@@ -13679,8 +13704,9 @@
       tbody.appendChild(tr);
     });
 
-    totalPnlEl.textContent = `${totalPnl >= 0 ? '+' : ''}$${totalPnl.toFixed(2)}`;
-    totalPnlEl.style.color = totalPnl >= 0 ? '#10b981' : '#ef4444';
+    const totalRounded = Math.round(totalPnl * 100) / 100;
+    totalPnlEl.textContent = formatPaperPnl(totalRounded);
+    totalPnlEl.style.color = totalRounded > 0 ? '#10b981' : (totalRounded < 0 ? '#ef4444' : 'var(--text-main)');
   }
 
   function renderPendingTradesTable() {
@@ -13750,7 +13776,7 @@
         <td><span style="color: ${isLong ? '#10b981' : '#ef4444'};">${escapeHtml(t.side)}</span></td>
         <td>$${escapeHtml(formatAssetPrice(t.entry_price || 0))}</td>
         <td>$${escapeHtml(formatAssetPrice(t.exit_price || 0))}</td>
-        <td style="color: ${pnl >= 0 ? '#10b981' : '#ef4444'}; font-weight: 700;">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</td>
+        <td style="color: ${pnl > 0 ? '#10b981' : (pnl < 0 ? '#ef4444' : 'var(--text-main)')}; font-weight: 700;">${formatPaperPnl(pnl)}</td>
         <td style="color: var(--text-muted); font-size: 0.75rem;">${escapeHtml(closeTime)} (${escapeHtml(t.exit_reason || 'Manual')})</td>
       `;
       tbody.appendChild(tr);
