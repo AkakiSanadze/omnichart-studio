@@ -11018,14 +11018,30 @@ class ChartPane {
     const y = e.clientY - rect.top;
     const chartArea = this.getChartArea();
 
+    // ხატვის ხელსაწყოს რეჟიმში ორმაგი კლიკი (სწრაფი ორი წერტილის დადება) არ უნდა ცვლიდეს maximize-ს
+    if (this.activeTool !== 'cursor' || this.currentDrawing) return;
+
     const subLayout = (this._lastSubpaneLayouts || []).find(l => y >= l.topY && y <= l.botY);
+
+    // Subpane: მარჯვენა (ფასის) ღერძზე ორმაგი კლიკი = ამ ინდიკატორის scale-ის reset;
+    // body-ზე ორმაგი კლიკი = ამ subpane-ის maximize/restore (TradingView პარიტეტი).
     if (subLayout && subLayout.ind) {
-      const ind = subLayout.ind;
-      ind.scaleY = 1.0;
-      ind.offsetY = 0.0;
-      ind.autoScale = true;
+      if (x > chartArea.w) {
+        const ind = subLayout.ind;
+        ind.scaleY = 1.0;
+        ind.offsetY = 0.0;
+        ind.autoScale = true;
+        this.render();
+        if (this.onIndicatorsUpdated) this.onIndicatorsUpdated(this.indicators);
+        return;
+      }
+      const indId = String(subLayout.ind.id || subLayout.ind.name || subLayout.ind.type);
+      this.mainPaneMaximized = false;
+      this.maximizedSubpaneId = this.maximizedSubpaneId === indId ? null : indId;
       this.render();
-      if (this.onIndicatorsUpdated) this.onIndicatorsUpdated(this.indicators);
+      if (typeof this.onMainPaneMaximizeChange === 'function') {
+        this.onMainPaneMaximizeChange(this.mainPaneMaximized, this);
+      }
       return;
     }
 
@@ -11035,8 +11051,24 @@ class ChartPane {
       return;
     }
 
-    // Reset Auto-scale, Bar Spacing and Pan
-    this.fitContent();
+    // Time axis double-click resets zoom/pan (ძველი chart-body ქცევა გადმოვიდა აქ)
+    if (y > chartArea.h) {
+      this.fitContent();
+      return;
+    }
+
+    // Chart body double-click: toggle maximize main pane, თუ არის დასაკეცი subpane
+    // (ან უკვე გაშლილია); სხვა შემთხვევაში — ძველი fitContent.
+    const hasVisibleSubpanes = (this.indicators || []).some(ind => ind && ind.enabled && ind.overlay === false && !ind.hidden) ||
+      !!(this.customScriptResults && this.customScriptResults.success && this.customScriptResults.overlay === false && !this.customScriptResults.hidden);
+    if (hasVisibleSubpanes || this.mainPaneMaximized) {
+      this.toggleMaximizeMainPane();
+      if (typeof this.onMainPaneMaximizeChange === 'function') {
+        this.onMainPaneMaximizeChange(this.mainPaneMaximized, this);
+      }
+    } else {
+      this.fitContent();
+    }
   }
 
   _handleDrawingToolMouseDown(x, y) {
