@@ -7,6 +7,8 @@ const ChartPane = require('../web/chart_engine.js');
 const fs = require('fs');
 const path = require('path');
 const engineSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'chart_engine.js'), 'utf8');
+const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+const cssSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'styles.css'), 'utf8');
 
 function makePane() {
   const p = Object.create(ChartPane.prototype);
@@ -112,8 +114,21 @@ function testSyncMaximizeButtonState() {
   console.log('✓ maximize control state sync passed');
 }
 
+function testHeaderAndFilterLayoutWiring() {
+  assert.ok(htmlSource.includes('id="header-actions"'), 'index.html: pinned header actions container missing');
+  const hi = htmlSource.indexOf('id="header-actions"');
+  const mi = htmlSource.indexOf('id="btn-maximize-chart"');
+  assert.ok(hi !== -1 && mi > hi, 'maximize-chart button must live inside the pinned header-actions container');
+  assert.ok(!htmlSource.includes('header-spacer-divider'), 'stale header spacer divider must be removed');
+  assert.ok(htmlSource.includes('id="btn-screenshot"'), 'screenshot button must survive the header move');
+  assert.ok(/\.header-actions\s*\{/.test(cssSource), 'styles.css: .header-actions rule missing');
+  assert.ok(/\.watchlist-filter\s*\{[^}]*overflow-x:\s*auto/.test(cssSource), 'styles.css: watchlist filter must scroll horizontally instead of clipping tabs');
+  console.log('✓ header actions + watchlist filter layout wiring passed');
+}
+
 testMaximizeControlWiring();
 testSyncMaximizeButtonState();
+testHeaderAndFilterLayoutWiring();
 testDoubleClickMaximizeMain();
 testDoubleClickWithoutSubpanesKeepsFit();
 testDoubleClickSubpaneMaximizeAndScaleReset();

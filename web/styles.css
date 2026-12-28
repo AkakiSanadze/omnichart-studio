@@ -268,6 +268,26 @@ body.dark-terminal {
   position: relative;
 }
 
+/* Pinned header action cluster — scroller-სა და h-scroll-fade mask-ის გარეთაა,
+   ამიტომ maximize / sidebar / fullscreen / screenshot არასდროს სქროლდება ეკრანიდან */
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+@media (max-width: 900px) {
+  .header-actions {
+    gap: 0.25rem;
+  }
+  .header-actions #btn-open-cmd-palette,
+  .header-actions #btn-toggle-sidebar,
+  .header-actions #btn-fullscreen {
+    display: none;
+  }
+}
+
 .brand {
   display: flex;
   align-items: center;
@@ -1706,6 +1726,12 @@ body.dark-terminal {
   display: flex;
   gap: 0.3rem;
   border-bottom: 1px solid var(--border-color);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.watchlist-filter::-webkit-scrollbar {
+  display: none;
 }
 
 .btn-filter {
@@ -1716,6 +1742,8 @@ body.dark-terminal {
   padding: 0.2rem 0.45rem;
   font-size: 0.7rem;
   cursor: pointer;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .watchlist-search-wrap {
