@@ -1655,7 +1655,7 @@ class ChartPane {
     };
   }
 
-  _findDrawingAt(x, y) {
+  _findDrawingAt(x, y, onlyDrawing = null) {
     const mainH = this._getMainAreaH();
     const visRange = this.getVisibleRange();
     const priceRange = this.getPriceRange(visRange);
@@ -1664,6 +1664,7 @@ class ChartPane {
 
     for (let i = this.drawings.length - 1; i >= 0; i--) {
       const d = this.drawings[i];
+      if (onlyDrawing && d !== onlyDrawing) continue;
       if (d.symbol && d.symbol !== this.options.symbol) continue;
       if (d.hidden) continue;
       const pts = (d.points || []).map(p => ({
@@ -10411,7 +10412,10 @@ class ChartPane {
     }
 
     // Check hit test for existing drawings if in cursor mode
-    const hit = this._findDrawingAt(x, y);
+    // არჩეულ ნახაზს ჰიტ-ტესტში პრიორიტეტი აქვს: ერთმანეთს რომ ემთხვევა rail-ები,
+    // დრაგი სხვა (ზედა z-ის) ნახაზს არ უნდა გადაათრიოს.
+    const selectedHit = this.selectedDrawing ? this._findDrawingAt(x, y, this.selectedDrawing) : null;
+    const hit = selectedHit || this._findDrawingAt(x, y);
     if (hit) {
       this.selectedDrawing = hit.drawing;
       if (!hit.drawing.locked) {
@@ -10432,6 +10436,7 @@ class ChartPane {
         return;
       }
       // Locked drawings remain selectable while allowing chart drag-panning
+      this.isDraggingDrawing = false;
     } else if (this.selectedDrawing) {
       this.selectedDrawing = null;
       this.render();

@@ -307,6 +307,40 @@ function testChannelHitTestPrecision() {
   console.log('✓ channel hit-test uses the rail band, not the bounding box passed');
 }
 
+function testSelectedDrawingHitTestPriority() {
+  const p = makePane();
+  const locked = {
+    id: 'ch_locked', symbol: 'BTCUSDT', toolType: 'channel', locked: true,
+    points: [
+      { barIndex: 10, price: 110, time: p.candles[10].time },
+      { barIndex: 40, price: 100, time: p.candles[40].time },
+      { barIndex: 40, price: 90, time: p.candles[40].time }
+    ],
+    style: { color: '#3b82f6', lineWidth: 2, locked: true }
+  };
+  const unlocked = {
+    id: 'ch_unlocked', symbol: 'BTCUSDT', toolType: 'channel',
+    points: [
+      { barIndex: 10, price: 100, time: p.candles[10].time },
+      { barIndex: 40, price: 90, time: p.candles[40].time },
+      { barIndex: 40, price: 80, time: p.candles[40].time }
+    ],
+    style: { color: '#3b82f6', lineWidth: 2 }
+  };
+  p.drawings = [locked, unlocked];
+  delete p._findDrawingAt; // ნამდვილი ჰიტ-ტესტი (makePane მას null-ს უყენებს)
+  assert.ok(p._findDrawingAt(200, 420), 'shared rail must be hit-testable');
+  p.selectedDrawing = locked;
+  p._onMouseDown({ clientX: 200, clientY: 420, button: 0 });
+  assert.strictEqual(p.selectedDrawing, locked, 'selected drawing must win the hit-test over an overlapping unlocked one');
+  assert.strictEqual(p.isDraggingDrawing, false, 'locked selected drawing must not start a drag');
+  const before = JSON.stringify(p.drawings.map(d => d.points));
+  p._onMouseMove({ clientX: 200, clientY: 460 });
+  p._onMouseUp();
+  assert.strictEqual(JSON.stringify(p.drawings.map(d => d.points)), before, 'dragging on a locked selected channel must move neither it nor its neighbour');
+  console.log('✓ selected drawing hit-test priority (locked drag blocked) passed');
+}
+
 function testMagnetDragSnaps() {
   const p = makePane();
   p.options.magnetMode = true;
@@ -551,4 +585,5 @@ testHiddenScaleBadgeSkipped();
 testDrawingManagementApi();
 testHideAllDrawings();
 testNewLineTools();
+testSelectedDrawingHitTestPriority();
 console.log('\nALL DRAWING TOOLS TESTS PASSED!');
