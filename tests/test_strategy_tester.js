@@ -487,7 +487,7 @@ function testComboParamsHelperExtraction() {
   const out = sandbox.buildComboParamsFromLegs([{ strategyId: 'ind-rsi', signalMode: 'reversal', lookback: 99, params: { length: 21 } }, { strategyId: '' }, null]);
   assert.strictEqual(out.combo.legs.length, 1);
   assert.strictEqual(out.combo.legs[0].lookback, 50);
-  assert.deepStrictEqual(out.combo.legs[0].params, { length: 21 });
+  assert.deepStrictEqual(Object.assign({}, out.combo.legs[0].params), { length: 21 });
   const four = sandbox.buildComboParamsFromLegs([1, 2, 3, 4].map(n => ({ strategyId: 'ind-rsi', lookback: n })));
   assert.strictEqual(four.combo.legs.length, 3, 'max 3 legs');
   console.log('✓ Combo params helper (app.js extracted block) verified');
@@ -501,4 +501,5 @@ testConfirmationFiltersCustomScriptOptimizerAndCompare();
 testAppJsOnchainScopeAndEndOfHistory();
 testComboStrategyAndLegOptimizer();
 testHtfConfirmationFiltersAndNoLookAhead();
+testComboParamsHelperExtraction();
 console.log('\nALL STRATEGY TESTER PRO TESTS PASSED!');

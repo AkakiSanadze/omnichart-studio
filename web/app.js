@@ -15396,6 +15396,28 @@
 
     let lastBacktestResult = null;
     let lastTestedCandlesInfo = null;
+    const COMBO_MAX_LEGS = 3;
+    let comboLegs = [
+      { strategyId: 'ind-ema-cross', signalMode: 'crossover', lookback: 0 },
+      { strategyId: 'ind-rsi', signalMode: 'reversal', lookback: 10 }
+    ];
+    // --- Strategy Tester combo helpers (test-extracted) ---
+    function buildComboParamsFromLegs(legs) {
+      const clean = (Array.isArray(legs) ? legs : [])
+        .filter(l => l && l.strategyId)
+        .slice(0, 3)
+        .map(l => {
+          const out = {
+            strategyId: String(l.strategyId),
+            signalMode: l.signalMode ? String(l.signalMode) : null,
+            lookback: Math.max(0, Math.min(50, Math.round(Number(l.lookback) || 0)))
+          };
+          if (l.params && typeof l.params === 'object') out.params = Object.assign({}, l.params);
+          return out;
+        });
+      return { combo: { legs: clean } };
+    }
+    // --- end Strategy Tester combo helpers ---
     let showingTradesOnChart = false;
     let isOptimizing = false;
     let optCancelRequested = false;
@@ -15484,6 +15506,10 @@
     function renderStrategySettingsBar(strategyId) {
       if (!settingsBar) return;
       settingsBar.innerHTML = '';
+      if (strategyId === 'ind-combo') {
+        renderComboBuilder();
+        return;
+      }
       if (strategyId === 'current_editor') return;
       const def = ST.getIndicatorStrategyDef(strategyId);
       if (!def || !Array.isArray(def.params) || def.params.length === 0) return;
@@ -15520,7 +15546,59 @@
       });
     }
 
+    function renderComboBuilder() {
+      if (!settingsBar) return;
+      settingsBar.innerHTML = '';
+      const allDefs = (ST.INDICATOR_STRATEGY_REGISTRY || []).filter(d => !d.pseudo);
+      comboLegs.forEach((leg, idx) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'field-inline combo-leg-row';
+        wrap.dataset.legIndex = String(idx);
+        const def = ST.getIndicatorStrategyDef(leg.strategyId);
+        const modes = def?.signalModes || [];
+        wrap.innerHTML = `
+          <span style="color: var(--text-muted); font-size: 0.72rem;">${idx + 1})</span>
+          <select id="combo-leg-${idx}-strategy" class="form-select" style="max-width: 250px; padding: 2px 6px; font-size: 0.74rem;">${allDefs.map(d => `<option value="${d.id}" ${d.id === leg.strategyId ? 'selected' : ''}>${escapeHtml(d.name)}</option>`).join('')}</select>
+          <select id="combo-leg-${idx}-mode" class="form-select" style="padding: 2px 6px; font-size: 0.74rem;">${modes.map(m => `<option value="${m.id}" ${m.id === leg.signalMode ? 'selected' : ''}>${escapeHtml(m.label)}</option>`).join('')}</select>
+          <label style="color: var(--text-muted);">ფანჯარა:</label>
+          <input type="number" id="combo-leg-${idx}-lookback" class="form-input" style="width: 54px; padding: 2px 4px; font-size: 0.74rem;" value="${leg.lookback}" min="0" max="50" step="1" title="სიგნალი ძალაშია ამდენი ბარის განმავლობაში (0 = ზუსტად სიგნალის ბარზე)">
+          <button type="button" id="combo-leg-${idx}-remove" class="btn btn-toolbar btn-sm" title="ლეგის წაშლა">✕</button>
+        `;
+        settingsBar.appendChild(wrap);
+        wrap.querySelector(`#combo-leg-${idx}-strategy`)?.addEventListener('change', (e) => {
+          leg.strategyId = e.target.value;
+          const newDef = ST.getIndicatorStrategyDef(leg.strategyId);
+          leg.signalMode = newDef?.signalModes?.[0]?.id || null;
+          renderComboBuilder();
+        });
+        wrap.querySelector(`#combo-leg-${idx}-mode`)?.addEventListener('change', (e) => { leg.signalMode = e.target.value; });
+        wrap.querySelector(`#combo-leg-${idx}-lookback`)?.addEventListener('change', (e) => {
+          leg.lookback = Math.max(0, Math.min(50, parseInt(e.target.value || '0', 10) || 0));
+        });
+        wrap.querySelector(`#combo-leg-${idx}-remove`)?.addEventListener('click', () => {
+          if (comboLegs.length <= 1) { showToast('კომბინაციაში მინიმუმ ერთი ლეგი საჭიროა', 'warn'); return; }
+          comboLegs.splice(idx, 1);
+          renderComboBuilder();
+        });
+      });
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.id = 'btn-combo-add-leg';
+      addBtn.className = 'btn btn-toolbar btn-sm';
+      addBtn.textContent = '➕ ლეგის დამატება';
+      addBtn.disabled = comboLegs.length >= COMBO_MAX_LEGS;
+      addBtn.addEventListener('click', () => {
+        if (comboLegs.length >= COMBO_MAX_LEGS) return;
+        comboLegs.push({ strategyId: 'ind-rsi', signalMode: 'reversal', lookback: 0 });
+        renderComboBuilder();
+      });
+      settingsBar.appendChild(addBtn);
+    }
+
     function getStrategySettingsParams(strategyId) {
+      if (strategyId === 'ind-combo') {
+        return buildComboParamsFromLegs(comboLegs);
+      }
       const params = {};
       const def = ST.getIndicatorStrategyDef(strategyId);
       if (!def || !Array.isArray(def.params)) return params;
@@ -15560,7 +15638,14 @@
       if (!optParamSelect) return;
       optParamSelect.innerHTML = '';
       const def = strategyId === 'current_editor' ? null : ST.getIndicatorStrategyDef(strategyId);
-      const numericParams = (def?.params || []).filter(p => p.type === 'number');
+      const numericParams = strategyId === 'ind-combo'
+        ? comboLegs.flatMap((leg, idx) => {
+            const ld = ST.getIndicatorStrategyDef(leg.strategyId);
+            return (ld?.params || []).filter(p => p.type === 'number').map(p => ({
+              id: `leg${idx}.${p.id}`, label: `${idx + 1}) ${ld.name} · ${p.label}`, def: p.def, min: p.min, max: p.max, step: p.step
+            }));
+          })
+        : (def?.params || []).filter(p => p.type === 'number');
       const sweepChoices = [
         ...numericParams.map(p => {
           const base = Number(p.def) || 10;
@@ -15612,10 +15697,19 @@
       if (!def || !Array.isArray(def.params)) return;
       def.params.forEach(p => {
         const lbl = document.createElement('label');
-        lbl.innerHTML = `
-          ${escapeHtml(p.label)}:
-          <input type="number" id="bt-filter-param-${p.id}" class="form-input" value="${p.def}" min="${p.min ?? 1}" max="${p.max ?? 999}" step="${p.step ?? 1}">
-        `;
+        if (p.type === 'select') {
+          lbl.innerHTML = `
+            ${escapeHtml(p.label)}:
+            <select id="bt-filter-param-${p.id}" class="form-select">
+              ${(p.options || []).map(v => `<option value="${escapeHtml(String(v))}" ${String(v) === String(p.def) ? 'selected' : ''}>${escapeHtml(String(v))}</option>`).join('')}
+            </select>
+          `;
+        } else {
+          lbl.innerHTML = `
+            ${escapeHtml(p.label)}:
+            <input type="number" id="bt-filter-param-${p.id}" class="form-input" value="${p.def}" min="${p.min ?? 1}" max="${p.max ?? 999}" step="${p.step ?? 1}">
+          `;
+        }
         filterParamsWrap.appendChild(lbl);
       });
     }
@@ -15627,8 +15721,12 @@
       if (def && Array.isArray(def.params)) {
         def.params.forEach(p => {
           const inp = document.getElementById(`bt-filter-param-${p.id}`);
-          const val = parseFloat(inp?.value);
-          params[p.id] = !isNaN(val) ? val : p.def;
+          if (p.type === 'select') {
+            params[p.id] = inp ? inp.value : p.def;
+          } else {
+            const val = parseFloat(inp?.value);
+            params[p.id] = !isNaN(val) ? val : p.def;
+          }
         });
       }
       return { id: fid, params };
@@ -15930,6 +16028,10 @@
         const activePane = state.panes[state.activeSlotIndex];
         if (!activePane) return;
         const sid = selectStrategy ? selectStrategy.value : '';
+        if (sid === 'ind-combo') {
+          showToast('კომბინირებული სტრატეგია ჩარტზე ვერ გადავა — გამოიყენეთ ლეგები ცალკე', 'warn', 2600);
+          return;
+        }
         if (sid === 'current_editor') {
           document.getElementById('btn-run-script')?.click();
           return;
@@ -16114,7 +16216,14 @@
                 <td>${row.totalTrades}</td>
               `;
               tr.addEventListener('click', () => {
-                if (paramName === 'slValue') {
+                if (/^leg\d+\./.test(paramName)) {
+                  const lm = /^leg(\d+)\.(.+)$/.exec(paramName);
+                  const li = Number(lm[1]);
+                  if (comboLegs[li]) {
+                    comboLegs[li].params = Object.assign({}, comboLegs[li].params || {}, { [lm[2]]: pVal });
+                    renderComboBuilder();
+                  }
+                } else if (paramName === 'slValue') {
                   const inp = document.getElementById('bt-opt-sl-val');
                   const modeSel = document.getElementById('bt-opt-sl-mode');
                   if (inp) inp.value = pVal;
@@ -16177,7 +16286,7 @@
         }
         const scope = compareScopeSelect ? compareScopeSelect.value : 'all';
         const favSet = getFavoriteIdSet();
-        let targets = ST.INDICATOR_STRATEGY_REGISTRY || [];
+        let targets = (ST.INDICATOR_STRATEGY_REGISTRY || []).filter(d => !d.pseudo);
         if (scope === 'favorites') {
           targets = targets.filter(d => favSet.has(d.id));
           if (targets.length === 0) {
@@ -16273,6 +16382,12 @@
 
     // Initial setup
     populateStrategySelect(false);
+    const realDefs = (ST.INDICATOR_STRATEGY_REGISTRY || []).filter(d => !d.pseudo);
+    if (compareScopeSelect) {
+      const allOpt = Array.from(compareScopeSelect.options).find(o => o.value === 'all');
+      if (allOpt) allOpt.textContent = `🌐 ყველა ინდიკატორი (${realDefs.length})`;
+    }
+    if (statusMsg) statusMsg.textContent = `აირჩიეთ ნებისმიერი ინდიკატორი (${realDefs.length}) და დააჭირეთ 'Run Backtest'`;
     renderFilterOptions();
     const initStrat = selectStrategy ? selectStrategy.value : 'ind-apex-cycle';
     renderSignalModes(initStrat);
