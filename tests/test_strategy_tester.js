@@ -1,6 +1,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 global.window = global;
 const IndicatorsEngine = require('../web/indicators_engine.js');
@@ -44,9 +45,10 @@ function testHtmlRegistryParity() {
   assert.strictEqual(htmlIds.size, 72, `Expected 72 .ind-card elements in index.html, got ${htmlIds.size}`);
 
   const registry = StrategyTesterEngine.INDICATOR_STRATEGY_REGISTRY;
-  assert.strictEqual(registry.length, 72, `Expected 72 registry entries, got ${registry.length}`);
+  const realRegistry = registry.filter((r) => !r.pseudo);
+  assert.strictEqual(realRegistry.length, 72, `Expected 72 real registry entries, got ${realRegistry.length}`);
 
-  const regIds = new Set(registry.map((r) => r.id));
+  const regIds = new Set(realRegistry.map((r) => r.id));
   const missingFromReg = [...htmlIds].filter((id) => !regIds.has(id));
   const extraInReg = [...regIds].filter((id) => !htmlIds.has(id));
   assert.deepStrictEqual(missingFromReg, [], `HTML indicators missing from StrategyTester registry: ${missingFromReg}`);
@@ -59,7 +61,7 @@ function testAll64IndicatorsAndSignalModes() {
   const candles = generateSyntheticCandles(260);
   let totalModesTested = 0;
 
-  for (const def of StrategyTesterEngine.INDICATOR_STRATEGY_REGISTRY) {
+  for (const def of StrategyTesterEngine.INDICATOR_STRATEGY_REGISTRY.filter(d => !d.pseudo)) {
     assert.ok(def.id && def.name && def.category, `Invalid definition for ${def.id}`);
     assert.ok(Array.isArray(def.signalModes) && def.signalModes.length > 0, `${def.id} must have signalModes`);
     assert.ok(Array.isArray(def.params), `${def.id} must have params array`);
@@ -248,8 +250,8 @@ function testExecutionAndRiskOptions() {
 function testConfirmationFiltersCustomScriptOptimizerAndCompare() {
   const candles = generateSyntheticCandles(240);
 
-  // All 7 confirmation filters
-  assert.strictEqual(StrategyTesterEngine.CONFIRMATION_FILTERS.length, 7);
+  // All 7 confirmation filters (+ 3 HTF filters added in Task 2)
+  assert.strictEqual(StrategyTesterEngine.CONFIRMATION_FILTERS.length, 10);
   for (const cf of StrategyTesterEngine.CONFIRMATION_FILTERS) {
     const mask = StrategyTesterEngine.computeConfirmationMask({ id: cf.id }, candles);
     assert.strictEqual(mask.allowLong.length, candles.length);
@@ -385,10 +387,118 @@ function testAppJsOnchainScopeAndEndOfHistory() {
   console.log('✓ App.js _btcLthOnchainCache scope, static /api/klines endOfHistory & KDJ backtest verified');
 }
 
+function testComboStrategyAndLegOptimizer() {
+  const candles = generateSyntheticCandles(260);
+
+  // 1) pseudo def არსებობს და ცარიელი კომბინაცია ვერ ბექთესტდება
+  const def = StrategyTesterEngine.getIndicatorStrategyDef('ind-combo');
+  assert.ok(def && def.pseudo === true, 'ind-combo pseudo def must exist');
+  const empty = StrategyTesterEngine.runUniversalBacktest({ strategyId: 'ind-combo', params: { combo: { legs: [] } } }, candles);
+  assert.strictEqual(empty.success, false, 'empty combo must fail');
+
+  // 2) AND/OR ზუსტად ემთხვევა ლეგების სიგნალებს (lookback=0)
+  const legA = { strategyId: 'ind-ema-cross', signalMode: 'crossover', lookback: 0 };
+  const legB = { strategyId: 'ind-rsi', signalMode: 'reversal', lookback: 0 };
+  const sigA = StrategyTesterEngine.evaluateIndicatorSignals('ind-ema-cross', candles, {}, 'crossover');
+  const sigB = StrategyTesterEngine.evaluateIndicatorSignals('ind-rsi', candles, {}, 'reversal');
+  const sigAll = StrategyTesterEngine.evaluateIndicatorSignals('ind-combo', candles, { combo: { legs: [legA, legB] } }, 'all');
+  const sigAny = StrategyTesterEngine.evaluateIndicatorSignals('ind-combo', candles, { combo: { legs: [legA, legB] } }, 'any');
+  for (let i = 0; i < candles.length; i++) {
+    assert.strictEqual(sigAll.buySignals[i], sigA.buySignals[i] && sigB.buySignals[i], `combo AND buy mismatch @${i}`);
+    assert.strictEqual(sigAll.sellSignals[i], sigA.sellSignals[i] && sigB.sellSignals[i], `combo AND sell mismatch @${i}`);
+    assert.strictEqual(sigAny.buySignals[i], sigA.buySignals[i] || sigB.buySignals[i], `combo OR buy mismatch @${i}`);
+    assert.strictEqual(sigAny.sellSignals[i], sigA.sellSignals[i] || sigB.sellSignals[i], `combo OR sell mismatch @${i}`);
+  }
+
+  // 3) lookback ფანჯარა: სიგნალი ძალაშია N ბარის განმავლობაში
+  const legB5 = { strategyId: 'ind-rsi', signalMode: 'reversal', lookback: 5 };
+  const sigAll5 = StrategyTesterEngine.evaluateIndicatorSignals('ind-combo', candles, { combo: { legs: [legA, legB5] } }, 'all');
+  for (let i = 0; i < candles.length; i++) {
+    const recentB = [0, 1, 2, 3, 4, 5].some(k => i - k >= 0 && sigB.buySignals[i - k]);
+    assert.strictEqual(sigAll5.buySignals[i], sigA.buySignals[i] && recentB, `combo lookback buy mismatch @${i}`);
+  }
+
+  // 4) backtest მუშაობს ორივე ლოგიკით და combo განსხვავდება ერთი ლეგისგან
+  const btAll = StrategyTesterEngine.runUniversalBacktest({ strategyId: 'ind-combo', signalMode: 'all', params: { combo: { legs: [legA, legB5] } } }, candles);
+  const btAny = StrategyTesterEngine.runUniversalBacktest({ strategyId: 'ind-combo', signalMode: 'any', params: { combo: { legs: [legA, legB5] } } }, candles);
+  const btSingle = StrategyTesterEngine.runUniversalBacktest({ strategyId: 'ind-ema-cross', signalMode: 'crossover' }, candles);
+  assert.strictEqual(btAll.success, true, btAll.error);
+  assert.strictEqual(btAny.success, true, btAny.error);
+  assert.ok(btAny.totalTrades >= btAll.totalTrades, 'OR combo must produce >= trades than AND combo');
+  assert.notStrictEqual(btAll.totalTrades, btSingle.totalTrades, 'combo result must differ from single leg');
+
+  // 5) ოპტიმიზატორი combo ლეგის პარამეტრზე: leg0.fast
+  const baseCfg = { strategyId: 'ind-combo', signalMode: 'any', params: { combo: { legs: [{ strategyId: 'ind-ema-cross', signalMode: 'crossover', lookback: 5 }, legB] } } };
+  const opt = StrategyTesterEngine.optimizeUniversalStrategy(baseCfg, candles, { paramName: 'leg0.fast', start: 8, end: 16, step: 4, sortBy: 'netProfitPct' });
+  assert.strictEqual(opt.success, true, opt.error);
+  assert.ok(opt.totalRuns >= 2, `combo leg sweep must run, got ${opt.totalRuns}`);
+  assert.ok(opt.results.every(r => typeof r.paramValue === 'number'), 'leg sweep paramValue must be numeric');
+
+  // 6) compare-ის default სია pseudo-ს არ შეიცავს
+  const cmp = StrategyTesterEngine.compareIndicators([], { initialCapital: 10000 }, candles);
+  assert.strictEqual(cmp.success, true);
+  assert.ok(cmp.rows.length === 72, `compare default must be 72 real indicators, got ${cmp.rows.length}`);
+  assert.ok(!cmp.rows.some(r => r.id === 'ind-combo'), 'ind-combo must be excluded from compare');
+
+  console.log('✓ Combo strategy (AND/OR/lookback/backtest/leg sweep/compare exclusion) verified');
+}
+
+function testHtfConfirmationFiltersAndNoLookAhead() {
+  const candles = generateSyntheticCandles(600); // 600 საათი = 25 დღე
+  const htfIds = ['htf_ema_trend', 'htf_rsi_zone', 'htf_supertrend'];
+  assert.strictEqual(StrategyTesterEngine.CONFIRMATION_FILTERS.length, 10, 'expected 7 + 3 HTF filters');
+
+  for (const id of htfIds) {
+    const fdef = StrategyTesterEngine.CONFIRMATION_FILTERS.find(f => f.id === id);
+    assert.ok(fdef, `${id} filter def missing`);
+    assert.ok(fdef.params.some(p => p.id === 'higherTF' && p.type === 'select'), `${id} must expose higherTF select`);
+    const mask = StrategyTesterEngine.computeConfirmationMask({ id, params: { higherTF: '4h' } }, candles);
+    assert.strictEqual(mask.allowLong.length, candles.length);
+    assert.strictEqual(mask.allowShort.length, candles.length);
+    assert.ok(mask.allowLong.some(v => v === false), `${id} mask must gate some bars`);
+    const bt = StrategyTesterEngine.runUniversalBacktest({
+      strategyId: 'ind-ema-cross',
+      confirmation: { id, params: { higherTF: '4h' } }
+    }, candles);
+    assert.strictEqual(bt.success, true, `${id} backtest failed: ${bt.error}`);
+  }
+
+  // zero look-ahead: cutoff-ის შემდეგ ბარების მუტაცია არ უნდა შეცვალოს mask i <= cutoff-ზე
+  const cutoff = 420;
+  const mutated = candles.map((c, idx) => idx <= cutoff ? { ...c } : { ...c, high: c.high * 3, low: c.low * 0.3, close: c.close * 2 });
+  for (const id of htfIds) {
+    const m1 = StrategyTesterEngine.computeConfirmationMask({ id, params: { higherTF: '4h' } }, candles);
+    const m2 = StrategyTesterEngine.computeConfirmationMask({ id, params: { higherTF: '4h' } }, mutated);
+    for (let i = 0; i <= cutoff; i++) {
+      assert.strictEqual(m1.allowLong[i], m2.allowLong[i], `${id} look-ahead allowLong @${i}`);
+      assert.strictEqual(m1.allowShort[i], m2.allowShort[i], `${id} look-ahead allowShort @${i}`);
+    }
+  }
+
+  console.log('✓ 3 HTF confirmation filters (EMA/RSI/SuperTrend, 4h) causal & backtest-clean');
+}
+
+function testComboParamsHelperExtraction() {
+  const appSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+  const m = /\/\/ --- Strategy Tester combo helpers \(test-extracted\) ---([\s\S]*?)\/\/ --- end Strategy Tester combo helpers ---/.exec(appSrc);
+  assert.ok(m, 'combo helper block markers must exist in web/app.js');
+  const sandbox = {};
+  vm.runInNewContext(m[1] + '\nthis.buildComboParamsFromLegs = buildComboParamsFromLegs;', sandbox);
+  const out = sandbox.buildComboParamsFromLegs([{ strategyId: 'ind-rsi', signalMode: 'reversal', lookback: 99, params: { length: 21 } }, { strategyId: '' }, null]);
+  assert.strictEqual(out.combo.legs.length, 1);
+  assert.strictEqual(out.combo.legs[0].lookback, 50);
+  assert.deepStrictEqual(out.combo.legs[0].params, { length: 21 });
+  const four = sandbox.buildComboParamsFromLegs([1, 2, 3, 4].map(n => ({ strategyId: 'ind-rsi', lookback: n })));
+  assert.strictEqual(four.combo.legs.length, 3, 'max 3 legs');
+  console.log('✓ Combo params helper (app.js extracted block) verified');
+}
+
 testHtmlRegistryParity();
 testAll64IndicatorsAndSignalModes();
 testZeroLookAheadBias();
 testExecutionAndRiskOptions();
 testConfirmationFiltersCustomScriptOptimizerAndCompare();
 testAppJsOnchainScopeAndEndOfHistory();
+testComboStrategyAndLegOptimizer();
+testHtfConfirmationFiltersAndNoLookAhead();
 console.log('\nALL STRATEGY TESTER PRO TESTS PASSED!');

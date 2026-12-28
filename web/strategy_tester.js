@@ -1880,6 +1880,75 @@
     }
   ];
 
+  // --- Combo (multi-indicator) pseudo-strategy ---
+  const COMBO_STRATEGY_ID = 'ind-combo';
+  const COMBO_MAX_LEGS = 3;
+
+  function computeComboSignals(candles, params, signalMode, context) {
+    const n = candles.length;
+    const out = makeSignalArrays(n);
+    const cfg = (params && params.combo) || (context && context.combo) || null;
+    const legs = (cfg && Array.isArray(cfg.legs) ? cfg.legs : [])
+      .filter(l => l && l.strategyId && l.strategyId !== COMBO_STRATEGY_ID)
+      .slice(0, COMBO_MAX_LEGS);
+    if (legs.length === 0) {
+      return Object.assign(out, { error: 'კომბინაციაში მინიმუმ ერთი ინდიკატორი აირჩიეთ' });
+    }
+    const logic = (signalMode === 'any' || signalMode === 'or') ? 'any' : 'all';
+    const legSigs = [];
+    const legLookbacks = [];
+    for (const leg of legs) {
+      const def = getIndicatorStrategyDef(leg.strategyId);
+      if (!def || def.pseudo) {
+        return Object.assign(out, { error: `უცნობი ინდიკატორი კომბინაციაში: ${leg.strategyId}` });
+      }
+      const legParams = {};
+      (def.params || []).forEach(p => { legParams[p.id] = p.def; });
+      Object.assign(legParams, leg.params || {});
+      const sig = def.computeSignals(candles, legParams, leg.signalMode || (def.signalModes[0] && def.signalModes[0].id), context);
+      if (sig && sig.error) return Object.assign(out, { error: sig.error });
+      legSigs.push(sig);
+      legLookbacks.push(Math.max(0, Math.min(50, Math.round(Number(leg.lookback) || 0))));
+    }
+    for (let i = 0; i < n; i++) {
+      let buyHit = logic === 'all';
+      let sellHit = logic === 'all';
+      for (let k = 0; k < legSigs.length; k++) {
+        const sig = legSigs[k];
+        const lb = legLookbacks[k];
+        let b = false;
+        let s = false;
+        for (let j = Math.max(0, i - lb); j <= i; j++) {
+          if (sig.buySignals[j]) b = true;
+          if (sig.sellSignals[j]) s = true;
+          if (b && s) break;
+        }
+        if (logic === 'all') { buyHit = buyHit && b; sellHit = sellHit && s; }
+        else { buyHit = buyHit || b; sellHit = sellHit || s; }
+      }
+      if (buyHit) out.buySignals[i] = true;
+      if (sellHit) out.sellSignals[i] = true;
+    }
+    return out;
+  }
+
+  INDICATOR_STRATEGY_REGISTRY.push({
+    id: COMBO_STRATEGY_ID,
+    mappingId: COMBO_STRATEGY_ID,
+    type: 'COMBO',
+    name: '🧩 ინდიკატორების კომბინაცია (Combo)',
+    category: 'custom',
+    pseudo: true,
+    signalModes: [
+      { id: 'all', label: 'AND — ყველა პირობა ერთდროულად' },
+      { id: 'any', label: 'OR — ერთი მაინც საკმარისია' }
+    ],
+    params: [],
+    computeSignals(candles, params, signalMode, context) {
+      return computeComboSignals(candles, params, signalMode, context);
+    }
+  });
+
   const REGISTRY_BY_ID = new Map(INDICATOR_STRATEGY_REGISTRY.map(s => [s.id, s]));
 
   function getIndicatorStrategyDef(id) {
@@ -1941,7 +2010,44 @@
         { id: 'mult', label: 'Mult ×', type: 'number', def: 1.2, min: 0.5, max: 4.0, step: 0.1 }
       ]
     }
+    ,{
+      id: 'htf_ema_trend',
+      label: 'MTF: უფრო მაღალი TF EMA ტრენდი (Long > EMA, Short < EMA)',
+      params: [
+        { id: 'higherTF', label: 'Higher TF', type: 'select', options: ['1h', '4h', '1D', '1W'], def: '1D' },
+        { id: 'period', label: 'EMA Len', type: 'number', def: 50, min: 5, max: 300, step: 5 }
+      ]
+    },
+    {
+      id: 'htf_rsi_zone',
+      label: 'MTF: უფრო მაღალი TF RSI ზონა',
+      params: [
+        { id: 'higherTF', label: 'Higher TF', type: 'select', options: ['1h', '4h', '1D', '1W'], def: '1D' },
+        { id: 'period', label: 'RSI Len', type: 'number', def: 14, min: 3, max: 60, step: 1 },
+        { id: 'maxLong', label: 'Max Long', type: 'number', def: 70, min: 40, max: 95, step: 5 },
+        { id: 'minShort', label: 'Min Short', type: 'number', def: 30, min: 5, max: 60, step: 5 }
+      ]
+    },
+    {
+      id: 'htf_supertrend',
+      label: 'MTF: უფრო მაღალი TF SuperTrend მიმართულება',
+      params: [
+        { id: 'higherTF', label: 'Higher TF', type: 'select', options: ['1h', '4h', '1D', '1W'], def: '1D' },
+        { id: 'period', label: 'Period', type: 'number', def: 10, min: 3, max: 60, step: 1 },
+        { id: 'factor', label: 'Factor', type: 'number', def: 3.0, min: 0.5, max: 10, step: 0.5 }
+      ]
+    }
   ];
+
+  function _alignHtfIndicator(candles, higherTF, computeHtfSeries) {
+    const htfCandles = buildCausalHtfCandles(candles, higherTF);
+    if (!htfCandles || htfCandles.length < 2) return new Array(candles.length).fill(null);
+    const htfSeries = computeHtfSeries(htfCandles);
+    if (Engine && typeof Engine.alignHtfSeries === 'function') {
+      return Engine.alignHtfSeries(candles, htfCandles, htfSeries, higherTF);
+    }
+    return new Array(candles.length).fill(null);
+  }
 
   function computeConfirmationMask(filterConfig, candles) {
     const n = candles.length;
@@ -1997,6 +2103,31 @@
         const ok = ma[i] != null && vols[i] >= ma[i] * mult;
         allowLong[i] = ok;
         allowShort[i] = ok;
+      }
+    } else if (filterConfig.id === 'htf_ema_trend') {
+      const htf = String(p.higherTF || '1D');
+      const emaLine = _alignHtfIndicator(candles, htf, (hc) => Engine.ema(Engine.getCloses(hc), Math.max(5, Math.round(Number(p.period) || 50))));
+      for (let i = 0; i < n; i++) {
+        if (emaLine[i] == null) { allowLong[i] = false; allowShort[i] = false; continue; }
+        allowLong[i] = closes[i] > emaLine[i];
+        allowShort[i] = closes[i] < emaLine[i];
+      }
+    } else if (filterConfig.id === 'htf_rsi_zone') {
+      const htf = String(p.higherTF || '1D');
+      const rsiLine = _alignHtfIndicator(candles, htf, (hc) => Engine.rsi(Engine.getCloses(hc), Math.max(2, Math.round(Number(p.period) || 14))));
+      const maxLong = Number(p.maxLong !== undefined ? p.maxLong : 70);
+      const minShort = Number(p.minShort !== undefined ? p.minShort : 30);
+      for (let i = 0; i < n; i++) {
+        if (rsiLine[i] == null) { allowLong[i] = false; allowShort[i] = false; continue; }
+        allowLong[i] = rsiLine[i] <= maxLong;
+        allowShort[i] = rsiLine[i] >= minShort;
+      }
+    } else if (filterConfig.id === 'htf_supertrend') {
+      const htf = String(p.higherTF || '1D');
+      const dirLine = _alignHtfIndicator(candles, htf, (hc) => Engine.supertrend(hc, Math.max(2, Math.round(Number(p.period) || 10)), Number(p.factor) || 3.0).direction);
+      for (let i = 0; i < n; i++) {
+        allowLong[i] = dirLine[i] === 1;
+        allowShort[i] = dirLine[i] === -1;
       }
     }
     return { allowLong, allowShort };
@@ -2531,7 +2662,15 @@
 
   function _runSingleSweepStep(baseConfig, candles, preCtx, paramName, val) {
     const cfg = structuredClone(baseConfig);
-    if (paramName === 'slValue' || paramName === 'tpValue' || paramName === 'trailingStopPct') {
+    const legMatch = /^leg(\d+)\.([A-Za-z0-9_]+)$/.exec(String(paramName));
+    if (legMatch) {
+      const legIdx = Number(legMatch[1]);
+      cfg.params = cfg.params || {};
+      const combo = cfg.params.combo ? structuredClone(cfg.params.combo) : { legs: [] };
+      if (!Array.isArray(combo.legs) || !combo.legs[legIdx]) return null;
+      combo.legs[legIdx].params = Object.assign({}, combo.legs[legIdx].params || {}, { [legMatch[2]]: val });
+      cfg.params.combo = combo;
+    } else if (paramName === 'slValue' || paramName === 'tpValue' || paramName === 'trailingStopPct') {
       cfg[paramName] = val;
       if (paramName === 'slValue' && cfg.slMode === 'off') cfg.slMode = 'pct';
       if (paramName === 'tpValue' && cfg.tpMode === 'off') cfg.tpMode = 'pct';
@@ -2618,6 +2757,7 @@
   }
 
   function _runSingleCompareStep(def, baseConfig, candles, preCtx) {
+    if (!def || def.pseudo) return null;
     const cfg = Object.assign({}, baseConfig, {
       strategyId: def.id,
       signalMode: def.signalModes[0]?.id || null,
@@ -2645,7 +2785,7 @@
   function compareIndicators(strategyIds = [], baseConfig = {}, candles = [], context = {}) {
     const ids = (Array.isArray(strategyIds) && strategyIds.length)
       ? strategyIds
-      : INDICATOR_STRATEGY_REGISTRY.map(s => s.id);
+      : INDICATOR_STRATEGY_REGISTRY.filter(s => !s.pseudo).map(s => s.id);
     const preCtx = _prepareSweepContext(baseConfig, candles, context, '');
     delete preCtx._precomputedSignals;
     const rows = [];
@@ -2662,7 +2802,7 @@
   async function compareIndicatorsAsync(strategyIds = [], baseConfig = {}, candles = [], context = {}, opts = {}) {
     const ids = (Array.isArray(strategyIds) && strategyIds.length)
       ? strategyIds
-      : INDICATOR_STRATEGY_REGISTRY.map(s => s.id);
+      : INDICATOR_STRATEGY_REGISTRY.filter(s => !s.pseudo).map(s => s.id);
     const preCtx = _prepareSweepContext(baseConfig, candles, context, '');
     delete preCtx._precomputedSignals;
     const chunkSize = Math.max(1, Number(opts.chunkSize) || 6);
@@ -2686,6 +2826,9 @@
   const StrategyTesterEngine = {
     INDICATOR_STRATEGY_REGISTRY,
     CONFIRMATION_FILTERS,
+    COMBO_STRATEGY_ID,
+    COMBO_MAX_LEGS,
+    computeComboSignals,
     getIndicatorStrategyDef,
     evaluateIndicatorSignals,
     evaluateIndicatorSignalsAsync,
