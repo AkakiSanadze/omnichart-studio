@@ -3289,7 +3289,8 @@
             : (THEME_METAS[themeKey]?.name || themeKey);
           showToast(`თემა: ${toastName}`, 'info', 1800);
         }
-        menuSwitcher.classList.add('hidden');
+        // NOTE: do NOT hide the theme list here — it's a static settings-drawer list now,
+        // hiding it made every further theme pick impossible until reload.
       });
     });
   }

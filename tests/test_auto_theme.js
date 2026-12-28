@@ -129,7 +129,13 @@ mockThemeOptions.forEach(opt => {
     if (cond) opt.classList.add(cls);
     else opt.classList.delete(cls);
   };
+  opt._listeners = {};
+  opt.addEventListener = (ev, fn) => { opt._listeners[ev] = fn; };
 });
+const mockSwitcher = {
+  classList: new Set(),
+  querySelectorAll(sel) { return sel === '.theme-option' ? mockThemeOptions : []; }
+};
 
 const appState = {
   currentTheme: 'dark',
@@ -160,6 +166,7 @@ const themeSandbox = {
       return null;
     },
     getElementById(id) {
+      if (id === 'menu-theme-switcher') return mockSwitcher;
       return mockElements[id] || null;
     },
     querySelectorAll(sel) {
@@ -212,5 +219,23 @@ assert.strictEqual(mockElements['lbl-theme-name'].textContent, 'Auto (Dark)');
 assert.strictEqual(appState.panes[0].theme, 'dark');
 
 console.log('✓ Real applyAppTheme, meta[name="color-scheme"], styles.css & OS change listener tests passed');
+
+// 4. Theme switcher must stay usable after the first change (regression: click handler added
+//    .hidden to #menu-theme-switcher, so no other theme could be picked until reload)
+const switcherStart = appSource.indexOf('  function setupThemeSwitcher()');
+const switcherEnd = appSource.indexOf('\n  }\n', switcherStart) + 5;
+assert.ok(switcherStart !== -1 && switcherEnd > switcherStart, 'Could not locate setupThemeSwitcher in web/app.js');
+const switcherSrc = appSource.slice(switcherStart, switcherEnd);
+themeSandbox.showToast = () => {};
+vm.runInContext(switcherSrc, themeSandbox);
+themeSandbox.setupThemeSwitcher();
+assert.ok(!mockSwitcher.classList.has('hidden'), 'setupThemeSwitcher must not hide the theme list on init');
+mockThemeOptions.find(o => o.dataset.theme === 'light')._listeners.click({ stopPropagation() {} });
+assert.strictEqual(appState.currentTheme, 'light', 'first theme click must apply the theme');
+assert.ok(!mockSwitcher.classList.has('hidden'), 'theme list must stay visible after the first theme switch');
+mockThemeOptions.find(o => o.dataset.theme === 'dark')._listeners.click({ stopPropagation() {} });
+assert.strictEqual(appState.currentTheme, 'dark', 'second theme click without reload must also apply the theme');
+assert.ok(!mockSwitcher.classList.has('hidden'), 'theme list must stay visible after repeated switches');
+console.log('✓ theme switcher stays usable after the first change passed');
 
 console.log('\nALL AUTO THEME TESTS PASSED SUCCESSFULLY! 🎉');
