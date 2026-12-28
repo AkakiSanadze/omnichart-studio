@@ -256,6 +256,29 @@
   }
   // --- /Object Tree helpers ---
 
+  // --- App Version helpers (test-extracted) ---
+  function parseAppVersionFromScripts(scripts) {
+    const list = Array.isArray(scripts) ? scripts : [];
+    for (const src of list) {
+      const m = String(src || '').match(/app\.js\?v=([0-9A-Za-z._-]+)/);
+      if (m) return 'v' + m[1];
+    }
+    return 'v?';
+  }
+
+  function applyAppVersionBadge(doc) {
+    const scripts = doc && typeof doc.querySelectorAll === 'function'
+      ? Array.from(doc.querySelectorAll('script[src]')).map(s => s.getAttribute('src') || s.src || '')
+      : [];
+    const ver = parseAppVersionFromScripts(scripts);
+    ['app-version-badge', 'drawer-app-version'].forEach(id => {
+      const el = doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null;
+      if (el) el.textContent = ver;
+    });
+    return ver;
+  }
+  // --- /App Version helpers ---
+
   function renderDrawingTree() {
     const listEl = document.getElementById('sb-drawings-list');
     if (!listEl) return;
@@ -3393,6 +3416,7 @@
   async function init() {
     setupSystemThemeWatcher();
     applyAppTheme(state.currentTheme);
+    applyAppVersionBadge(document);
     await probeBackend();
 
     registerServiceWorker();

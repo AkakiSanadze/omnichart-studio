@@ -311,6 +311,24 @@ body.dark-terminal {
   border-radius: 4px;
 }
 
+.badge-version {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-muted);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 4px;
+  line-height: 1.2;
+}
+
+.drawer-version {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--text-muted);
+}
+
 .brand-info .subtext {
   font-size: 0.68rem;
   color: var(--text-sub);

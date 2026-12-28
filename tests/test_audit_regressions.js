@@ -1,6 +1,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 global.window = global;
 const IndicatorsEngine = require('../web/indicators_engine.js');
@@ -176,6 +177,29 @@ function testHtmlCssUiContracts() {
   assert.ok(!html.includes('fonts.googleapis.com') && html.includes('/fonts/fonts.css'), 'Self-hosted fonts must be used instead of Google Fonts CDN');
   assert.ok(html.includes('<meta name="color-scheme" content="dark light">'), 'HTML must advertise color-scheme meta');
   console.log('✓ HTML unique IDs, self-hosted fonts, CSS legend/sidebar rules, Venice Scorecard & App contracts passed');
+
+  // App version badge: visible in header + drawer, derived from the app.js ?v= query (single source of truth)
+  assert.ok(html.includes('id="app-version-badge"'), 'Header app version badge missing in HTML');
+  assert.ok(html.includes('id="drawer-app-version"'), 'Drawer app version badge missing in HTML');
+  assert.ok(appJs.includes('applyAppVersionBadge(document)'), 'init must populate the version badge');
+  const verStart = appJs.indexOf('// --- App Version helpers (test-extracted) ---');
+  const verEnd = appJs.indexOf('// --- /App Version helpers ---');
+  assert.ok(verStart !== -1 && verEnd > verStart, 'App version helper block not found in app.js');
+  const verSandbox = {};
+  vm.createContext(verSandbox);
+  vm.runInContext(appJs.slice(verStart, verEnd) + '\n;globalThis.__v = { parseAppVersionFromScripts, applyAppVersionBadge };', verSandbox);
+  assert.strictEqual(verSandbox.__v.parseAppVersionFromScripts(['/styles.css?v=77', '/app.js?v=77']), 'v77', 'version must come from app.js?v=');
+  assert.strictEqual(verSandbox.__v.parseAppVersionFromScripts([]), 'v?', 'missing script tag must fall back to v?');
+  const fakeBadge = { textContent: '' };
+  const fakeDrawer = { textContent: '' };
+  const fakeDoc = {
+    querySelectorAll: () => [{ getAttribute: () => 'app.js?v=88' }],
+    getElementById: (id) => id === 'app-version-badge' ? fakeBadge : (id === 'drawer-app-version' ? fakeDrawer : null)
+  };
+  assert.strictEqual(verSandbox.__v.applyAppVersionBadge(fakeDoc), 'v88');
+  assert.strictEqual(fakeBadge.textContent, 'v88');
+  assert.strictEqual(fakeDrawer.textContent, 'v88');
+  console.log('✓ App version badge wiring & parser passed');
 }
 
 function testEngineSecurityMathAndCausality() {
