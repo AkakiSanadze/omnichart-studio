@@ -10,6 +10,7 @@ const vm = require('vm');
 const appSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
 const engineSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'chart_engine.js'), 'utf8');
 const htmlSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+const stylesSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'styles.css'), 'utf8');
 
 function extractSnippet(src, startMarker, endMarker) {
   const s = src.indexOf(startMarker);
@@ -85,6 +86,7 @@ function testWiring() {
   assert.ok(engineSource.includes('deleteDrawingById('), 'chart_engine.js: deleteDrawingById missing');
   assert.ok(appSource.includes('const syncList = resolveDrawingSyncList(pane, sym, drawings);'), 'app.js: batch sync must resolve live drawings via resolveDrawingSyncList');
   assert.ok(appSource.includes("if ((p.drawings || []).length > 0 && typeof p.pushDrawingSnapshot === 'function') p.pushDrawingSnapshot();"), 'app.js: clear-all must push an undo snapshot before clearing');
+  assert.ok(stylesSource.includes('#sb-panel-objects .sb-active-ind-list {'), 'styles.css: objects list must not stay capped at 156px');
   console.log('✓ object tree wiring passed');
 }
 

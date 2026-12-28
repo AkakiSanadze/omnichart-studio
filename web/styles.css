@@ -2446,6 +2446,22 @@ dialog.native-modal[open] .modal-box {
   border-radius: 3px;
 }
 
+/* Objects panel — let the list use the whole sidebar height.
+   The shared 156px .sb-active-ind-list cap hid rows 5..7 behind a 4px scrollbar. */
+#sb-panel-objects > .sb-active-ind-box {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+#sb-panel-objects .sb-active-ind-list {
+  max-height: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding-bottom: 0.6rem;
+}
+#sb-panel-objects .sb-active-ind-list::-webkit-scrollbar {
+  width: 8px;
+}
+
 .sb-active-ind-empty {
   font-size: 0.7rem;
   color: var(--text-muted);
