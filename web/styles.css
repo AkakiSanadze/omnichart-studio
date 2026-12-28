@@ -7590,6 +7590,9 @@ body[data-theme="light"] .bt-reason-pill.trail {
   #panel-strategy-tester .bt-tf-select { min-width: 0; max-width: 100%; width: 100%; }
   #panel-strategy-tester .bt-action-btns { flex-wrap: wrap; }
   #panel-strategy-tester .bt-subtabs { flex-wrap: wrap; overflow-x: visible; }
+  #panel-strategy-tester .combo-leg-row { flex-wrap: wrap; max-width: 100%; min-width: 0; }
+  #panel-strategy-tester .combo-leg-row select,
+  #panel-strategy-tester .combo-leg-row input { max-width: 100% !important; min-width: 0; }
 }
 
 
