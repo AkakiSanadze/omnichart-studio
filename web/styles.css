@@ -1590,6 +1590,7 @@ body.dark-terminal {
   border-collapse: collapse;
   font-family: var(--font-mono);
   font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .data-table th, .data-table td {
@@ -1604,6 +1605,26 @@ body.dark-terminal {
   position: sticky;
   top: 0;
   background: var(--bg-main);
+}
+
+/* Paper Trading Terminal layout fixes:
+   - three flex:1 .table-scrolls were squeezed to 43px in the 284px card, clipping the open-position row;
+   - order-form inputs kept their intrinsic min-width and pushed the submit button outside the 320px card. */
+#panel-paper-trading .table-scroll {
+  flex: 0 0 auto;
+  max-height: 200px;
+}
+#panel-paper-trading .order-row {
+  flex-wrap: wrap;
+}
+#panel-paper-trading .field {
+  min-width: 0;
+}
+#panel-paper-trading .form-input,
+#panel-paper-trading .form-select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 /* Market Screener — 🎩 Buffett Value column (equities only) */

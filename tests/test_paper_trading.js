@@ -62,7 +62,19 @@ function testRenderUsesHelpers() {
   console.log('✓ paper trading render wiring passed');
 }
 
+function testPaperLayoutCss() {
+  const tableScroll = cssSource.match(/#panel-paper-trading \.table-scroll\s*\{[^}]*\}/);
+  assert.ok(tableScroll, 'styles.css: #panel-paper-trading .table-scroll rule missing');
+  assert.ok(/flex:\s*0 0 auto/.test(tableScroll[0]), '.table-scroll must not shrink to 43px (flex: 0 0 auto)');
+  assert.ok(/max-height:\s*200px/.test(tableScroll[0]), '.table-scroll needs a 200px cap for long lists');
+  assert.ok(/#panel-paper-trading \.order-row\s*\{[^}]*flex-wrap:\s*wrap/.test(cssSource), 'order rows must wrap');
+  assert.ok(/#panel-paper-trading \.field\s*\{[^}]*min-width:\s*0/.test(cssSource), 'order fields must be allowed to shrink');
+  assert.ok(/#panel-paper-trading \.form-input,\s*#panel-paper-trading \.form-select\s*\{[^}]*width:\s*100%/.test(cssSource), 'order inputs must fit their field');
+  console.log('✓ paper trading layout CSS rules passed');
+}
+
 testPnlMath();
 testPnlFormatting();
 testRenderUsesHelpers();
+testPaperLayoutCss();
 console.log('\nALL PAPER TRADING TESTS PASSED!');
