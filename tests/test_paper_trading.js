@@ -73,8 +73,22 @@ function testPaperLayoutCss() {
   console.log('✓ paper trading layout CSS rules passed');
 }
 
+function testLivePnlUpdaterWiring() {
+  assert.ok(appSource.includes('function updateOpenTradesPnlLive()'), 'updateOpenTradesPnlLive function missing');
+  assert.ok(appSource.includes('function resolveTradeCurrentPrice('), 'resolveTradeCurrentPrice helper missing');
+  assert.ok(appSource.includes('state._updateOpenTradesPnlLive = updateOpenTradesPnlLive'), 'live PnL updater must be exposed on state for E2E');
+  assert.ok(appSource.includes('_lastPaperPnlRenderMs'), 'paper PnL throttle variable missing');
+  const hookIdx = appSource.indexOf('updateOpenTradesPnlLive();', appSource.indexOf('function checkLivePriceTriggers'));
+  assert.ok(hookIdx > 0, 'checkLivePriceTriggers must call updateOpenTradesPnlLive()');
+  const closeIdx = appSource.indexOf('data-close-trade');
+  const closeSlice = appSource.slice(closeIdx, closeIdx + 1500);
+  assert.ok(closeSlice.includes('resolveTradeCurrentPrice(t)'), 'Close button must use the fresh current price, not the render-time snapshot');
+  console.log('✓ live PnL updater wiring passed');
+}
+
 testPnlMath();
 testPnlFormatting();
 testRenderUsesHelpers();
 testPaperLayoutCss();
+testLivePnlUpdaterWiring();
 console.log('\nALL PAPER TRADING TESTS PASSED!');

@@ -3527,6 +3527,7 @@
       },
       loadWatchlist,
       loadTrades,
+      updateOpenTradesPnlLive,
       loadAlerts,
       loadWorkspaces,
       toggleMaximizeMainChart,
@@ -13625,6 +13626,45 @@
     }
   }
 
+  function resolveTradeCurrentPrice(t) {
+    const symUp = String((t && t.symbol) || '').toUpperCase();
+    const pane = state.panes.find(p => p && p.options && String(p.options.symbol || '').toUpperCase() === symUp && p.candles && p.candles.length > 0);
+    if (pane) return pane.candles[pane.candles.length - 1].close;
+    const wl = (state.watchlist || []).find(w => w && String(w.symbol || '').toUpperCase() === symUp);
+    if (wl && wl.price) return parseFloat(wl.price);
+    if (_lastSymbolPrices && _lastSymbolPrices.has(symUp)) return _lastSymbolPrices.get(symUp);
+    return null;
+  }
+
+  function updateOpenTradesPnlLive() {
+    const tbody = document.getElementById('tbody-open-trades');
+    const totalPnlEl = document.getElementById('total-paper-pnl');
+    if (!tbody || !totalPnlEl) return false;
+    const list = state.openTrades || [];
+    const cells = tbody.querySelectorAll('[data-trade-pnl]');
+    if (list.length === 0 || cells.length !== list.length) {
+      renderTradesTable();
+      return true;
+    }
+    let total = 0;
+    for (const t of list) {
+      const curPrice = resolveTradeCurrentPrice(t) || t.entry_price;
+      const { pnl, pnlPct } = computePaperTradePnl(t, curPrice);
+      total += pnl;
+      const idStr = String(t.id);
+      const cell = tbody.querySelector(`[data-trade-pnl="${idStr.replace(/"/g, '\\"')}"]`);
+      if (cell) {
+        cell.className = pnl > 0 ? 'bull' : (pnl < 0 ? 'bear' : '');
+        cell.innerHTML = `<b>${formatPaperPnl(pnl)} (${pnlPct.toFixed(2)}%)</b>`;
+      }
+    }
+    const totalRounded = Math.round(total * 100) / 100;
+    totalPnlEl.textContent = formatPaperPnl(totalRounded);
+    totalPnlEl.style.color = totalRounded > 0 ? '#10b981' : (totalRounded < 0 ? '#ef4444' : 'var(--text-main)');
+    return true;
+  }
+  state._updateOpenTradesPnlLive = updateOpenTradesPnlLive;
+
   function renderTradesTable() {
     const tbody = document.getElementById('tbody-open-trades');
     const countEl = document.getElementById('open-trades-count');
@@ -13682,11 +13722,12 @@
       `;
 
       tr.querySelector('[data-close-trade]').addEventListener('click', async () => {
+        const exitPx = resolveTradeCurrentPrice(t) || t.entry_price;
         try {
           const resp = await apiFetch('/api/trades/close', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: t.id, exitPrice: curPrice, reason: 'Manual Close' })
+            body: JSON.stringify({ id: t.id, exitPrice: exitPx, reason: 'Manual Close' })
           });
           if (!resp.ok) {
             const errData = await resp.json().catch(() => ({}));
@@ -13694,7 +13735,7 @@
             return;
           }
           playAudioPing('order');
-          showToast(`Trade #${t.id} closed at $${formatAssetPrice(curPrice)} (PnL: ${formatPaperPnl(pnl)})`, 'success');
+          showToast(`Trade #${t.id} closed at $${formatAssetPrice(exitPx)} (PnL: ${formatPaperPnl(pnl)})`, 'success');
           await loadTrades();
         } catch (e) {
           showToast('Failed to close trade', 'error');
@@ -14400,6 +14441,7 @@
     'MM_LOCK_HIGH', 'MM_LOCK_LOW', 'MM_TP_HIT', 'MM_SL_HIT'
   ]);
   let _lastPortfolioRenderMs = 0;
+  let _lastPaperPnlRenderMs = 0;
 
   async function sendLocalAlertNotification(title, body) {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
@@ -14843,6 +14885,15 @@
       if ((nowMs - _lastPortfolioRenderMs) >= 400) {
         _lastPortfolioRenderMs = nowMs;
         renderPortfolioDashboard();
+      }
+    }
+
+    // 5. Live PnL refresh for the Paper Trading Terminal (in-place, throttled)
+    const paperPanel = document.getElementById('panel-paper-trading');
+    if (paperPanel && paperPanel.classList.contains('active') && bottomDock && !bottomDock.classList.contains('collapsed')) {
+      if ((nowMs - _lastPaperPnlRenderMs) >= 500) {
+        _lastPaperPnlRenderMs = nowMs;
+        updateOpenTradesPnlLive();
       }
     }
   }
