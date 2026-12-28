@@ -7975,10 +7975,14 @@
         return;
       }
 
-      const rawEntry = parseFloat(document.getElementById('order-entry-price').value);
-      const entryPrice = orderType === 'MARKET'
-        ? marketPrice
-        : ((!isNaN(rawEntry) && rawEntry > 0) ? rawEntry : marketPrice);
+      const entryInputEl = document.getElementById('order-entry-price');
+      const rawEntry = parseFloat(entryInputEl ? entryInputEl.value : '');
+      if (orderType !== 'MARKET' && (!Number.isFinite(rawEntry) || rawEntry <= 0)) {
+        showToast('LIMIT ორდერს სჭირდება ვალიდური Entry Price ($)', 'warn');
+        if (entryInputEl && typeof entryInputEl.focus === 'function') entryInputEl.focus();
+        return;
+      }
+      const entryPrice = orderType === 'MARKET' ? marketPrice : rawEntry;
 
       const rawSl = document.getElementById('order-sl-price').value.trim();
       const rawTp = document.getElementById('order-tp-price').value.trim();
@@ -13723,6 +13727,10 @@
 
       tr.querySelector('[data-close-trade]').addEventListener('click', async () => {
         const exitPx = resolveTradeCurrentPrice(t) || t.entry_price;
+        const okClose = (typeof ocsConfirm === 'function')
+          ? await ocsConfirm(`დავხუროთ პოზიცია #${t.id} ${t.symbol} ${t.side} ფასით $${formatAssetPrice(exitPx)}?`)
+          : confirm(`Close trade #${t.id} ${t.symbol} at $${formatAssetPrice(exitPx)}?`);
+        if (!okClose) return;
         try {
           const resp = await apiFetch('/api/trades/close', {
             method: 'POST',
@@ -13810,7 +13818,7 @@
       const isLong = (t.side || 'LONG').toUpperCase() === 'LONG' || (t.side || '').toUpperCase() === 'BUY';
       const pnl = t.realized_pnl || 0;
       const tr = document.createElement('tr');
-      const closeTime = t.closed_at ? new Date(t.closed_at).toLocaleTimeString() : '--';
+      const closeTime = t.closed_at ? new Date(t.closed_at).toLocaleString() : '--';
       tr.innerHTML = `
         <td>#${escapeHtml(t.id)}</td>
         <td><b>${escapeHtml(t.symbol)}</b></td>

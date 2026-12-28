@@ -86,9 +86,19 @@ function testLivePnlUpdaterWiring() {
   console.log('✓ live PnL updater wiring passed');
 }
 
+function testOrderFormUxGuards() {
+  assert.ok(appSource.includes('LIMIT ორდერს სჭირდება ვალიდური Entry Price'), 'LIMIT orders must require a valid entry price');
+  const closeIdx = appSource.indexOf('data-close-trade');
+  const closeSlice = appSource.slice(closeIdx, closeIdx + 1800);
+  assert.ok(closeSlice.includes('ocsConfirm('), 'manual Close must ask confirmation via ocsConfirm');
+  assert.ok(appSource.includes('closedAtStr') || appSource.includes('toLocaleString()'), 'closed history must show full date+time');
+  console.log('✓ order form UX guards passed');
+}
+
 testPnlMath();
 testPnlFormatting();
 testRenderUsesHelpers();
 testPaperLayoutCss();
 testLivePnlUpdaterWiring();
+testOrderFormUxGuards();
 console.log('\nALL PAPER TRADING TESTS PASSED!');
