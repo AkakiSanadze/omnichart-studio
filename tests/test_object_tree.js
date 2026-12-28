@@ -87,6 +87,9 @@ function testWiring() {
   assert.ok(appSource.includes('const syncList = resolveDrawingSyncList(pane, sym, drawings);'), 'app.js: batch sync must resolve live drawings via resolveDrawingSyncList');
   assert.ok(appSource.includes("if ((p.drawings || []).length > 0 && typeof p.pushDrawingSnapshot === 'function') p.pushDrawingSnapshot();"), 'app.js: clear-all must push an undo snapshot before clearing');
   assert.ok(stylesSource.includes('#sb-panel-objects .sb-active-ind-list {'), 'styles.css: objects list must not stay capped at 156px');
+  assert.ok(htmlSource.includes('id="btn-channel-extend-toggle"'), 'index.html: channel extend toggle missing');
+  assert.ok(appSource.includes("localStorage.getItem('ocs.channel_extend_infinite')"), 'app.js: channel extend preference not read from localStorage');
+  assert.ok(appSource.includes("localStorage.setItem('ocs.channel_extend_infinite'"), 'app.js: channel extend preference not persisted');
   console.log('✓ object tree wiring passed');
 }
 

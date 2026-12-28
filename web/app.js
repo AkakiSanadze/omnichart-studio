@@ -3575,6 +3575,7 @@
         showVpvr: !!cfg.showVpvr,
         showOrderbookWalls: !!cfg.showOrderbookWalls,
         showTradeLines: true,
+        channelExtendInfinite: (() => { try { return localStorage.getItem('ocs.channel_extend_infinite') === '1'; } catch (_) { return false; } })(),
         indicators: cfg.indicators ? structuredClone(cfg.indicators) : []
       });
 
@@ -3885,6 +3886,8 @@
 
       const btnMagnet = document.getElementById('btn-magnet-toggle');
       if (btnMagnet) btnMagnet.classList.toggle('active', !!activePane.options.magnetMode);
+      const btnChExt = document.getElementById('btn-channel-extend-toggle');
+      if (btnChExt) btnChExt.classList.toggle('active', !!activePane.options.channelExtendInfinite);
       document.querySelectorAll('#drawing-toolbar .tool-btn[data-tool]').forEach(b => {
         b.classList.toggle('active', b.dataset.tool === (activePane.activeTool || 'cursor'));
       });
@@ -7413,6 +7416,20 @@
         showToast(`Magnet mode ${nextState ? 'ENABLED (Snap to OHLC)' : 'DISABLED'}`, 'info', 1200);
       }
     });
+
+    // Channel infinite-extend toggle (applies to NEW channels only)
+    const btnChannelExtend = document.getElementById('btn-channel-extend-toggle');
+    if (btnChannelExtend) {
+      const initialExtend = state.panes.some(p => p && p.options && p.options.channelExtendInfinite);
+      btnChannelExtend.classList.toggle('active', initialExtend);
+      btnChannelExtend.addEventListener('click', () => {
+        const nextState = !state.panes.some(p => p && p.options && p.options.channelExtendInfinite);
+        state.panes.forEach(p => { if (p) p.options.channelExtendInfinite = nextState; });
+        try { localStorage.setItem('ocs.channel_extend_infinite', nextState ? '1' : '0'); } catch (_) {}
+        btnChannelExtend.classList.toggle('active', nextState);
+        showToast(nextState ? 'არხები: უსასრულო გაგრძელება ჩართულია (ახალი არხებისთვის)' : 'არხები: უსასრულო გაგრძელება გამორთულია', 'info', 1600);
+      });
+    }
 
     // Screenshot export & native share sheet
     document.getElementById('btn-screenshot').addEventListener('click', async () => {

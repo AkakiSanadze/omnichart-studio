@@ -341,6 +341,30 @@ function testSelectedDrawingHitTestPriority() {
   console.log('✓ selected drawing hit-test priority (locked drag blocked) passed');
 }
 
+function testChannelExtendInfiniteOnCreation() {
+  const p = makePane();
+  p.options.channelExtendInfinite = true;
+  p.activeTool = 'channel';
+  p._onMouseDown({ clientX: 80, clientY: 100, button: 0 });
+  p._onMouseUp();
+  assert.ok(p.currentDrawing, 'after 1st click the channel preview must exist');
+  assert.strictEqual(p.currentDrawing.style.extendLeft, true, 'preview must extend left when the option is on');
+  assert.strictEqual(p.currentDrawing.style.extendRight, true, 'preview must extend right when the option is on');
+  p._onMouseDown({ clientX: 240, clientY: 140, button: 0 });
+  p._onMouseUp();
+  p._onMouseDown({ clientX: 240, clientY: 200, button: 0 });
+  p._onMouseUp();
+  assert.strictEqual(p.drawings.length, 1, 'channel must finalize on the 3rd click');
+  assert.strictEqual(p.drawings[0].style.extendLeft, true, 'finished channel must keep extendLeft');
+  assert.strictEqual(p.drawings[0].style.extendRight, true, 'finished channel must keep extendRight');
+
+  const p2 = makePane();
+  p2.activeTool = 'channel';
+  p2._onMouseDown({ clientX: 80, clientY: 100, button: 0 });
+  assert.ok(!p2.currentDrawing.style.extendLeft && !p2.currentDrawing.style.extendRight, 'default channel must stay un-extended');
+  console.log('✓ channel infinite-extend creation option passed');
+}
+
 function testMagnetDragSnaps() {
   const p = makePane();
   p.options.magnetMode = true;
@@ -586,4 +610,5 @@ testDrawingManagementApi();
 testHideAllDrawings();
 testNewLineTools();
 testSelectedDrawingHitTestPriority();
+testChannelExtendInfiniteOnCreation();
 console.log('\nALL DRAWING TOOLS TESTS PASSED!');

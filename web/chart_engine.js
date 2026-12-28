@@ -11128,12 +11128,18 @@ class ChartPane {
       if (is3Pt) {
         pts.push({ barIndex: barIdx, price, time: curTime });
       }
+      const baseStyle = { color: '#3b82f6', lineWidth: 1.8 };
+      // ოფცია: პარალელური არხი უკვე პრევიუზევე გაგრძელებული იყოს ორივე მხარეს
+      if (tool === 'channel' && this.options.channelExtendInfinite) {
+        baseStyle.extendLeft = true;
+        baseStyle.extendRight = true;
+      }
       this.currentDrawing = {
         id: newId,
         symbol: this.options.symbol,
         toolType: tool,
         points: pts,
-        style: { color: '#3b82f6', lineWidth: 1.8 }
+        style: baseStyle
       };
     }
   }
