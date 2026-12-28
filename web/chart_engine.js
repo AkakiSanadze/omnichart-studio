@@ -11023,7 +11023,7 @@ class ChartPane {
     const chartArea = this.getChartArea();
 
     // ხატვის ხელსაწყოს რეჟიმში ორმაგი კლიკი (სწრაფი ორი წერტილის დადება) არ უნდა ცვლიდეს maximize-ს
-    if (this.activeTool !== 'cursor' || this.currentDrawing) return;
+    if ((this.activeTool && this.activeTool !== 'cursor') || this.currentDrawing) return;
 
     const subLayout = (this._lastSubpaneLayouts || []).find(l => y >= l.topY && y <= l.botY);
 

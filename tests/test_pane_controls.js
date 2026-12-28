@@ -85,6 +85,9 @@ function testDoubleClickAxisAndToolGuard() {
   p.activeTool = 'channel';
   p._onDoubleClick({ clientX: 300, clientY: 200 });
   assert.strictEqual(p.mainPaneMaximized, false, 'double-click while a drawing tool is active must not toggle maximize');
+  p.activeTool = undefined;
+  p._onDoubleClick({ clientX: 300, clientY: 200 });
+  assert.strictEqual(p.mainPaneMaximized, true, 'pane without an activeTool field must behave as cursor');
   console.log('✓ double-click axes + drawing-tool guard passed');
 }
 
